@@ -32,7 +32,7 @@ from open_webui.utils.models import get_all_models
 from open_webui.utils.vault_fetch import read_pages
 from open_webui.utils.vault_web import search_queries
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import delete, select, text, update
+from sqlalchemy import delete, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -329,6 +329,37 @@ async def finish(form: Proof, user=Depends(owner), db: AsyncSession = Depends(ge
         if checkpoint and checkpoint[0]:
             raise HTTPException(409, 'Database busy. Retry finishing migration.')
     key.migrating = False
+    await db.commit()
+    return True
+
+
+class RunLease(Proof):
+    run: str = Field(pattern=r'^[a-f0-9-]{36}$')
+    release: bool = False
+
+
+@router.post('/python')
+async def python_lease(form: RunLease, user=Depends(owner), db: AsyncSession = Depends(get_async_session)):
+    # The server coordinates simultaneous tabs and devices, never receiving code or input.
+    if not form.release and (
+        not await Config.get('code_execution.enable')
+        or (
+            user.role != 'admin'
+            and not await has_permission(user.id, 'features.code_interpreter', await Config.get('user.permissions'))
+        )
+    ):
+        raise HTTPException(403, 'Python disabled')
+    await authorize(db, user.id, form, migrating=False)
+    now = int(time.time())
+    query = update(VaultKey).filter_by(user_id=user.id)
+    if form.release:
+        query = query.filter_by(python_run=form.run).values(python_run=None, python_until=None)
+    else:
+        query = query.where(
+            or_(VaultKey.python_run == form.run, VaultKey.python_run.is_(None), VaultKey.python_until <= now)
+        ).values(python_run=form.run, python_until=now + 90)
+    if not (await db.execute(query)).rowcount and not form.release:
+        raise HTTPException(409, 'Python already running')
     await db.commit()
     return True
 

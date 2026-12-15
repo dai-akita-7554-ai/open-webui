@@ -34,6 +34,8 @@ class VaultKey(Base):
     proof_hash = Column(String(64), nullable=False)
     version = Column(Integer, nullable=False)
     migrating = Column(Boolean, nullable=False)
+    python_run = Column(String(36))
+    python_until = Column(BigInteger)
 
 
 class VaultRecord(Base):

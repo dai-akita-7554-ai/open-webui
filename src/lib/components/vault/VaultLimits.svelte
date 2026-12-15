@@ -43,18 +43,24 @@
 			{#each Object.keys(schema) as key}
 				<label class="flex gap-3 items-center justify-between"
 					>{$i18n.t('vault.limit.' + key)}
-					<input
-						class="w-24 p-2 bg-base-100 dark:bg-base-800 rounded-lg"
-						type="number"
-						min="1"
-						max={schema[key].maximum}
-						step="1"
-						bind:value={limits[key]}
-						on:keydown={(e) => {
-							if (e.key === 'Enter') e.preventDefault();
-						}}
-					/>
-				</label>
+					{#if key === 'pythonExtend'}
+						<select class="p-2 rounded-lg bg-base-100 dark:bg-base-800" bind:value={limits[key]}
+							><option value={1}>ON</option><option value={0}>OFF</option></select
+						>
+					{:else}
+						<input
+							class="w-24 p-2 bg-base-100 dark:bg-base-800 rounded-lg"
+							type="number"
+							min="1"
+							max={schema[key].maximum}
+							step="1"
+							bind:value={limits[key]}
+							on:keydown={(e) => {
+								if (e.key === 'Enter') e.preventDefault();
+							}}
+						/>
+					{/if}</label
+				>
 			{/each}
 		</div>
 		<button

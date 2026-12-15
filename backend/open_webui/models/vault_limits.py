@@ -23,6 +23,12 @@ class VaultLimits(BaseModel):
     webPdfMB: int = Field(100, ge=1, le=250)
     pages: int = Field(10, ge=1, le=30)
     parallel: int = Field(3, ge=1, le=8)
+    pythonSeconds: int = Field(300, ge=1, le=3600)
+    pythonExtend: int = Field(1, ge=0, le=1)
+    pythonInputMB: int = Field(200, ge=1, le=500)
+    pythonOutputMB: int = Field(100, ge=1, le=200)
+    stdoutMB: int = Field(1, ge=1, le=10)
+    plots: int = Field(20, ge=1, le=100)
 
 
 async def vault_limits() -> VaultLimits:

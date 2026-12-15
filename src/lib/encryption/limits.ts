@@ -17,4 +17,10 @@ export type Limits = {
 	webPdfMB: number;
 	pages: number;
 	parallel: number;
+	pythonSeconds: number;
+	pythonExtend: number;
+	pythonInputMB: number;
+	pythonOutputMB: number;
+	stdoutMB: number;
+	plots: number;
 };

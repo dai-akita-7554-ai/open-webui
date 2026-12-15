@@ -14,6 +14,11 @@
 	import { user } from '$lib/stores';
 	import { toast } from 'svelte-sonner';
 
+	import Python from './Python.svelte';
+	import Plot from './Plot.svelte';
+	import { pythonBlock } from '$lib/encryption/python';
+	let python: Python;
+	let pythonMode = false;
 	import WebConsent from './WebConsent.svelte';
 	import {
 		proposal,
@@ -54,6 +59,7 @@
 		files?: { id?: string; file?: { id?: string }; name?: string }[];
 		model?: string;
 		timestamp?: number;
+		python?: string;
 		research?: { queries: string[]; sources: Source[] };
 	};
 	type History = { currentId: string | null; messages: Record<string, ChatMessage> };
@@ -90,6 +96,7 @@
 	}
 
 	function newChat() {
+		pythonMode = false;
 		webUrls = '';
 		expand = false;
 		web = { enabled: false, remember: false };
@@ -172,10 +179,11 @@
 		} else await scroll();
 	}
 
-	async function attach(file: File) {
-		if (!limits) return;
+	async function storeFile(file: File, generated = false) {
+		if (!limits) throw Error('Loading');
 		const max = uploadLimit(file, limits);
-		if (file.size > max * 1e6) throw new Error($i18n.t('vault.tooLarge') + ' ' + max + ' MB');
+		if (!generated && file.size > max * 1e6)
+			throw new Error($i18n.t('vault.tooLarge') + ' ' + max + ' MB');
 		const ref = { id: crypto.randomUUID(), kind: 'file' as const };
 		const value = {
 			filename: file.name,
@@ -185,6 +193,10 @@
 		const saved = await saveRecord(session, ref, 0, file.name, value);
 		const entry = { ...ref, label: file.name, revision: saved.revision };
 		entries = [entry, ...entries];
+		return entry;
+	}
+	async function attach(file: File) {
+		const entry = await storeFile(file);
 		attached = [...attached, entry];
 	}
 
@@ -218,7 +230,8 @@
 		role: string,
 		content: string,
 		references: Entry[] = [],
-		research?: ChatMessage['research']
+		research?: ChatMessage['research'],
+		pythonCode?: string
 	) {
 		const id = crypto.randomUUID();
 		const data = structuredClone(documentData);
@@ -230,6 +243,7 @@
 			content,
 			model,
 			research,
+			python: pythonCode,
 			timestamp: Math.floor(Date.now() / 1000),
 			parentId: h.currentId,
 			childrenIds: [],
@@ -308,13 +322,26 @@
 		return { queries, sources };
 	}
 
+	async function savePython(code: string, text: string, outputs: File[]) {
+		const saved: Entry[] = [];
+		for (const file of outputs) saved.push(await storeFile(file, true));
+		await append('assistant', text || $i18n.t('vault.pythonDone'), saved, undefined, code);
+		attached = [];
+		pythonMode = false;
+	}
 	async function send() {
 		if (!draft.trim() || !model) return;
 		const parts: [
 			{ type: 'text'; text: string },
 			...{ type: 'image_url'; image_url: { url: string } }[]
 		] = [{ type: 'text', text: draft }];
-		for (const entry of attached) {
+		if (pythonMode) {
+			parts[0].text +=
+				'\nWrite a single fenced python code block to perform the task in Pyodide. Inputs in /input: ' +
+				JSON.stringify(attached.map((f) => f.label)) +
+				'. Use numpy, scipy, pandas, matplotlib (Agg), openpyxl or standard library. Save outputs to /output. Show the code, do not claim to have run it.';
+		}
+		for (const entry of pythonMode ? [] : attached) {
 			const file = await loadFile(entry);
 			if (['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(file.type)) {
 				parts.push({
@@ -366,6 +393,14 @@
 </script>
 
 <WebConsent bind:this={consent} />
+{#if limits}<Python
+		bind:this={python}
+		proof={session.proof}
+		{limits}
+		{files}
+		{loadFile}
+		save={savePython}
+	/>{/if}
 <aside
 	class="{showList
 		? 'flex absolute inset-y-0 left-0 z-20 shadow-xl'
@@ -481,7 +516,7 @@
 			{#if !messages.length}
 				<h1 class="text-2xl font-semibold pt-16">{$i18n.t('vault.title')}</h1>
 			{/if}
-			{#each messages as message}
+			{#each messages as message, mi}
 				<div
 					class={message.role === 'user'
 						? 'ml-auto bg-base-100 dark:bg-base-800 rounded-2xl px-4 py-3 w-fit max-w-[90%]'
@@ -517,8 +552,28 @@
 							{/each}
 						</details>
 					{/if}
+					{#if message.python}
+						<details>
+							<summary class="cursor-pointer">Python</summary>
+							<pre class="overflow-x-auto">{message.python}</pre>
+						</details>
+					{/if}
+					{#if message.role === 'assistant' && (message.python || (typeof message.content === 'string' && pythonBlock(message.content)))}
+						<button
+							class={button + ' underline'}
+							disabled={busy}
+							on:click={() =>
+								python.open(
+									message.python || pythonBlock(message.content),
+									(messages[mi - 1]?.files ?? []).map((f) => f.id || f.file?.id || '')
+								)}>{$i18n.t('vault.review')}</button
+						>
+					{/if}
 					{#each message.files ?? [] as file}
 						{@const entry = files.find((e) => e.id === (file.id ?? file.file?.id))}
+						{#if entry && message.python && /\.png$/i.test(entry.label)}
+							<Plot {entry} {loadFile} />
+						{/if}
 						{#if entry}<button
 								class="underline text-sm block mb-2"
 								on:click={() => run(() => download(entry))}>{entry.label}</button
@@ -543,6 +598,20 @@
 	</div>
 	<div class="w-full max-w-3xl mx-auto px-4 pb-5 space-y-2">
 		<div class="flex items-center flex-wrap gap-3 text-sm">
+			<button
+				class="underline"
+				disabled={busy || !limits}
+				on:click={() =>
+					python.open(
+						'',
+						attached.map((f) => f.id)
+					)}>Python</button
+			>
+			<label
+				><input type="checkbox" disabled={busy} bind:checked={pythonMode} />
+				{$i18n.t('vault.writeCode')}</label
+			>
+			{#if pythonMode}<p class="text-xs">{$i18n.t('vault.inputNames')}</p>{/if}
 			<label
 				><input
 					type="checkbox"
