@@ -236,7 +236,7 @@ class AuditLoggingMiddleware:
 
         request.state.audit_request_id = str(uuid.uuid4())
         request.state.audit_level = self.audit_level.value
-        capture_body = not (request.url.path.startswith('/api/v1/auths') or request.url.path.startswith('/oauth/'))
+        capture_body = not request.scope['path'].startswith(('/api/v1/auths', '/oauth/', '/api/v1/vault/'))
         async with self._audit_context(request) as context:
 
             async def send_wrapper(message: ASGISendEvent) -> None:
@@ -346,6 +346,11 @@ class AuditLoggingMiddleware:
     async def _log_audit_entry(self, request: Request, context: AuditContext):
         try:
             user = await self._get_authenticated_user(request)
+
+            # A stale tab may still submit to a legacy endpoint during the switch.
+            if user and user.encrypted_storage:
+                context.request_body.clear()
+                context.response_body.clear()
 
             user = user.model_dump(include={'id', 'name', 'email', 'role'}) if user else {}
 

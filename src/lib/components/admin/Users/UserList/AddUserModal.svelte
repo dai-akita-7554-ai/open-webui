@@ -22,6 +22,7 @@
 	let inputFiles;
 
 	let _user = {
+		encrypted_storage: false,
 		name: '',
 		email: '',
 		password: '',
@@ -30,6 +31,7 @@
 
 	$: if (show) {
 		_user = {
+			encrypted_storage: false,
 			name: '',
 			email: '',
 			password: '',
@@ -52,7 +54,8 @@
 				_user.email,
 				_user.password,
 				_user.role,
-				generateInitialsImage(_user.name)
+				generateInitialsImage(_user.name),
+				_user.encrypted_storage
 			).catch((error) => {
 				toast.error(`${error}`);
 			});
@@ -191,6 +194,11 @@
 					<div class="px-1">
 						{#if tab === ''}
 							<div class="flex flex-col w-full mb-3">
+								<label class="flex items-center gap-2 text-sm py-2">
+									<input type="checkbox" bind:checked={_user.encrypted_storage} />
+									{$i18n.t('vault.enable')}
+								</label>
+								<p class="mb-3 text-xs text-base-500">{$i18n.t('vault.ownerSetup')}</p>
 								<div class=" mb-1 text-xs text-base-500">{$i18n.t('Role')}</div>
 
 								<div class="flex-1">

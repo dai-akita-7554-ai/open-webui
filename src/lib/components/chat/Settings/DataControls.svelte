@@ -17,7 +17,7 @@
 	import UserSettingRow from './UserSettingRow.svelte';
 	import UserSettingSection from './UserSettingSection.svelte';
 
-	const i18n = getContext('i18n');
+	const i18n = getContext<typeof import('$lib/i18n').default>('i18n');
 
 	export let saveSettings: Function;
 
@@ -155,6 +155,12 @@
 			accept=".json"
 			hidden
 		/>
+
+		{#if !$user?.encrypted_storage}
+			<a href="/?setup-encryption=1" data-sveltekit-reload class="block mb-4 text-sm font-medium underline">
+				{$i18n.t('vault.enable')}
+			</a>
+		{/if}
 
 		<UserSettingSection
 			title={$i18n.t('settings.personal.dataControls.sections.chats.title')}

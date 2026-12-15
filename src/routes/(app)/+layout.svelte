@@ -50,6 +50,10 @@
 	} from '$lib/stores';
 
 	import Sidebar from '$lib/components/layout/Sidebar.svelte';
+	import AccountVault from '$lib/components/vault/AccountVault.svelte';
+	$: useVault =
+		($user?.encrypted_storage || $page.url.searchParams.has('setup-encryption')) &&
+		!($user?.role === 'admin' && $page.url.pathname.startsWith('/admin'));
 	import Chat from '$lib/components/chat/Chat.svelte';
 	import { pageTabKey } from '$lib/components/chat/Tabs/tabs';
 	import ChangelogModal from '$lib/components/ChangelogModal.svelte';
@@ -259,6 +263,7 @@
 		}
 
 		clearChatInputStorage();
+		if (useVault) return;
 		// Requested beside settings. The page is drawn once settings are in;
 		// each of these shows up when it arrives.
 		void setBanners().catch((e) => console.error('Failed to load banners:', e));
@@ -518,6 +523,8 @@
 		>
 			{#if !['user', 'admin'].includes($user?.role)}
 				<AccountPending />
+			{:else if useVault}
+				{#key $user.id}<AccountVault owner={$user.id} />{/key}
 			{:else}
 				<Sidebar />
 

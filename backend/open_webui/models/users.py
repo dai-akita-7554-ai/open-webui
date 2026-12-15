@@ -161,6 +161,8 @@ class User(Base):  # identity & profile
     role = Column(String, default='pending')  # permissions role
     name = Column(String, nullable=False)  # display name
 
+    encrypted_storage = Column(Boolean, nullable=False, default=False)
+
     # Profile
     profile_image_url = Column(Text)  # data-uri, path, or external URL
     profile_banner_image_url = Column(Text, nullable=True)
@@ -192,6 +194,7 @@ _DEFAULT_PROFILE_IMAGE_URL = '/api/v1/users/{user_id}/profile/image'
 
 
 class UserModel(BaseModel):
+    encrypted_storage: bool = False
     id: str
 
     email: str
@@ -375,6 +378,7 @@ class UserRoleUpdateForm(BaseModel):
 
 
 class UserUpdateForm(BaseModel):
+    encrypted_storage: bool = False
     role: str | None = None
     name: str | None = None
     email: str | None = None
@@ -389,6 +393,16 @@ class UserUpdateForm(BaseModel):
         return validate_image_url(v)
 
 
+async def require_plain_storage(db: AsyncSession, user_id: str):
+    """Check after flushing new rows so an in-flight insert cannot follow a vault migration."""
+    from fastapi import HTTPException
+
+    await db.flush()
+    if await db.scalar(select(User.encrypted_storage).filter_by(id=user_id).with_for_update()):
+        await db.rollback()
+        raise HTTPException(403, 'Encrypted account storage required.')
+
+
 class UsersTable:
     async def insert_new_user(
         self,
@@ -400,6 +414,7 @@ class UsersTable:
         username: str | None = None,
         oauth: dict | None = None,
         db: AsyncSession | None = None,
+        encrypted_storage: bool = False,
     ) -> UserModel | None:
         try:
             profile_image_url = validate_image_url(profile_image_url)
@@ -419,6 +434,7 @@ class UsersTable:
                     'updated_at': int(time.time()),
                     'username': username,
                     'oauth': oauth,
+                    'encrypted_storage': encrypted_storage,
                 }
             )
             result = User(**user.model_dump())
@@ -887,6 +903,10 @@ class UsersTable:
             from open_webui.models.access_grants import AccessGrant
 
             await session.execute(delete(AccessGrant).filter_by(principal_type='user', principal_id=id))
+            from open_webui.models.vault import VaultKey, VaultRecord
+
+            await session.execute(delete(VaultRecord).where(VaultRecord.user_id == id))
+            await session.execute(delete(VaultKey).where(VaultKey.user_id == id))
             await session.execute(delete(User).where(User.id == id))
             await session.commit()
             return True

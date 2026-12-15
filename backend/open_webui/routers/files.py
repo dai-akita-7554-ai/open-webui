@@ -347,6 +347,8 @@ async def upload_file_handler(
     background_tasks: Optional[BackgroundTasks] = None,
     db: Optional[AsyncSession] = None,
 ):
+    if user.encrypted_storage:
+        raise HTTPException(403, 'Encrypted account storage required.')
     log.info('file.content_type: %s %s', file.content_type, process)
 
     if isinstance(metadata, str):
@@ -441,27 +443,31 @@ async def upload_file_handler(
             lambda: hashlib.sha256(contents).hexdigest()
         )
 
-        file_item = await Files.insert_new_file(
-            user.id,
-            FileForm(
-                **{
-                    'id': id,
-                    'filename': name,
-                    'path': file_path,
-                    'data': {
-                        **({'status': 'pending'} if process else {}),
-                    },
-                    'meta': {
-                        'name': name,
-                        'content_type': (file.content_type if isinstance(file.content_type, str) else None),
-                        'size': len(contents),
-                        'file_hash': file_hash,
-                        'data': file_metadata,
-                    },
-                }
-            ),
-            db=db,
-        )
+        try:
+            file_item = await Files.insert_new_file(
+                user.id,
+                FileForm(
+                    **{
+                        'id': id,
+                        'filename': name,
+                        'path': file_path,
+                        'data': {
+                            **({'status': 'pending'} if process else {}),
+                        },
+                        'meta': {
+                            'name': name,
+                            'content_type': (file.content_type if isinstance(file.content_type, str) else None),
+                            'size': len(contents),
+                            'file_hash': file_hash,
+                            'data': file_metadata,
+                        },
+                    }
+                ),
+                db=db,
+            )
+        except HTTPException:
+            await asyncio.to_thread(Storage.delete_file, file_path)
+            raise
 
         if 'channel_id' in file_metadata:
             channel = await Channels.get_channel_by_id_and_user_id(file_metadata['channel_id'], user.id, db=db)

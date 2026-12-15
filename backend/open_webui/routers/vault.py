@@ -1,0 +1,362 @@
+"""Owner-only encrypted storage. Plaintext enters only legacy reads and transient inference."""
+
+import base64
+import binascii
+import hashlib
+import secrets
+import time
+from typing import Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from open_webui.internal.db import get_async_session
+from open_webui.models.chats import Chats
+from open_webui.models.config import Config
+from open_webui.models.users import User
+from open_webui.models.vault import (
+    VaultKey,
+    VaultRecord,
+    check_migration,
+    check_setup,
+    legacy_list,
+    legacy_snapshot,
+    retire_chat,
+    retire_file,
+)
+from open_webui.tasks import has_active_tasks
+from open_webui.utils.access_control import has_permission
+from open_webui.utils.auth import get_human_user
+from open_webui.utils.chat import dispatch_chat_completion
+from open_webui.utils.models import get_all_models
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from sqlalchemy import delete, select, text, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+
+async def owner(response: Response, user=Depends(get_human_user)):
+    response.headers['Cache-Control'] = 'no-store'
+    if user.role not in ('admin', 'user'):
+        raise HTTPException(403)
+    return user
+
+
+router = APIRouter()
+Kind = Literal['chat', 'file']
+
+
+def decoded_size(value):
+    try:
+        return len(base64.b64decode(value, validate=True))
+    except (ValueError, binascii.Error):
+        raise ValueError('Invalid binary data') from None
+
+
+class Envelope(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    format: Literal[1]
+    salt: str = Field(max_length=24)
+    password: str = Field(max_length=80)
+    recovery: str = Field(max_length=80)
+
+    @field_validator('salt', 'password', 'recovery')
+    @classmethod
+    def check_sizes(cls, value, info):
+        if decoded_size(value) != (16 if info.field_name == 'salt' else 60):
+            raise ValueError('Invalid key envelope')
+        return value
+
+
+class Proof(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    proof: str = Field(pattern=r'^[0-9a-f]{64}$')
+
+    def digest(self):
+        return hashlib.sha256(self.proof.encode()).hexdigest()
+
+
+class KeyForm(Proof):
+    owner: str
+    version: int = Field(ge=0)
+    envelope: Envelope
+
+
+class Revision(Proof):
+    revision: int = Field(ge=0)
+
+
+class RecordForm(Revision):
+    label: str = Field(max_length=1024 * 1024)
+    payload: str
+    source_hash: str | None = Field(default=None, pattern=r'^[0-9a-f]{64}$')
+
+    @field_validator('label', 'payload')
+    @classmethod
+    def check_ciphertext(cls, value):
+        if decoded_size(value) < 29:
+            raise ValueError('Invalid encrypted record')
+        return value
+
+
+def conflict():
+    raise HTTPException(409, 'Storage changed. Reload to continue.')
+
+
+async def authorize(db, uid, form, *, migrating=None):
+    key = await db.scalar(select(VaultKey).filter_by(user_id=uid).with_for_update())
+    if not key or not secrets.compare_digest(key.proof_hash, form.digest()):
+        raise HTTPException(403)
+    if migrating is not None and key.migrating != migrating:
+        conflict()
+    return key
+
+
+async def commit(db):
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        conflict()
+
+
+@router.get('/status')
+async def status(user=Depends(owner), db: AsyncSession = Depends(get_async_session)):
+    key = await db.get(VaultKey, user.id)
+    if not key:
+        return {'version': 0, 'required': user.encrypted_storage}
+    return {'version': key.version, 'envelope': key.envelope, 'migrating': key.migrating}
+
+
+@router.put('/key')
+async def save_key(form: KeyForm, user=Depends(owner), db: AsyncSession = Depends(get_async_session)):
+    if form.owner != user.id:
+        raise HTTPException(403)
+    if form.version == 0:
+        if await db.get(VaultKey, user.id):
+            conflict()
+        await check_setup(db, user.id)
+        await db.execute(update(User).filter_by(id=user.id).values(encrypted_storage=True))
+        migrating = bool(await legacy_list(db, user.id))
+        db.add(
+            VaultKey(
+                user_id=user.id,
+                version=1,
+                envelope=form.envelope.model_dump(),
+                proof_hash=form.digest(),
+                migrating=migrating,
+            )
+        )
+    else:
+        await authorize(db, user.id, form)
+        result = await db.execute(
+            update(VaultKey)
+            .filter_by(user_id=user.id, version=form.version)
+            .values(envelope=form.envelope.model_dump(), version=form.version + 1)
+        )
+        if not result.rowcount:
+            conflict()
+    await commit(db)
+    return {'version': form.version + 1}
+
+
+@router.get('/records')
+async def records(user=Depends(owner), db: AsyncSession = Depends(get_async_session)):
+    query = select(
+        VaultRecord.kind,
+        VaultRecord.id,
+        VaultRecord.label,
+        VaultRecord.revision,
+        VaultRecord.updated_at,
+        VaultRecord.cleaning,
+        VaultRecord.source_hash,
+    )
+    result = await db.execute(query.filter_by(user_id=user.id).order_by(VaultRecord.updated_at.desc()))
+    return result.mappings().all()
+
+
+@router.get('/records/{kind}/{item_id}')
+async def read_record(kind: Kind, item_id: str, user=Depends(owner), db: AsyncSession = Depends(get_async_session)):
+    record = await db.get(VaultRecord, (user.id, kind, item_id))
+    if not record:
+        raise HTTPException(404)
+    return {'payload': record.payload, 'label': record.label, 'revision': record.revision}
+
+
+@router.put('/records/{kind}/{item_id}')
+async def save_record(
+    kind: Kind, item_id: str, form: RecordForm, user=Depends(owner), db: AsyncSession = Depends(get_async_session)
+):
+    if not form.source_hash:
+        await Chats.require_chat_creation_permission(user.id)
+        if kind == 'file':
+            if user.role != 'admin' and not await has_permission(
+                user.id, 'chat.file_upload', await Config.get('user.permissions')
+            ):
+                raise HTTPException(403)
+            limit = await Config.get('rag.file.max_size')
+            if limit and decoded_size(form.payload) > (int(limit) * 1024 * 1024 * 4 // 3 + 4096):
+                raise HTTPException(413, 'Attachment too large')
+    await authorize(db, user.id, form, migrating=bool(form.source_hash))
+    if form.source_hash:
+        snapshot = await legacy_snapshot(db, user.id, kind, item_id)
+        if snapshot['source_hash'] != form.source_hash:
+            conflict()
+    values = dict(
+        label=form.label,
+        payload=form.payload,
+        revision=form.revision + 1,
+        source_hash=form.source_hash,
+        updated_at=time.time_ns() // 1000000,
+    )
+    if form.revision == 0:
+        db.add(VaultRecord(user_id=user.id, kind=kind, id=item_id, **values))
+    else:
+        query = update(VaultRecord).filter_by(
+            user_id=user.id, kind=kind, id=item_id, revision=form.revision, cleaning=False
+        )
+        if not (await db.execute(query.values(**values))).rowcount:
+            conflict()
+    await commit(db)
+    return {'revision': form.revision + 1}
+
+
+@router.delete('/records/{kind}/{item_id}')
+async def remove_record(
+    kind: Kind, item_id: str, form: Revision, user=Depends(owner), db: AsyncSession = Depends(get_async_session)
+):
+    if user.role != 'admin' and not await has_permission(user.id, 'chat.delete', await Config.get('user.permissions')):
+        raise HTTPException(403)
+    await authorize(db, user.id, form, migrating=False)
+    result = await db.execute(
+        delete(VaultRecord).filter_by(user_id=user.id, kind=kind, id=item_id, revision=form.revision)
+    )
+    if not result.rowcount:
+        conflict()
+    await db.commit()
+    return True
+
+
+@router.get('/legacy')
+async def pending(user=Depends(owner), db: AsyncSession = Depends(get_async_session)):
+    key = await db.get(VaultKey, user.id)
+    if not key or not key.migrating:
+        raise HTTPException(403)
+    return await legacy_list(db, user.id)
+
+
+@router.post('/legacy/{kind}/{item_id}')
+async def source(
+    kind: Kind, item_id: str, form: Proof, user=Depends(owner), db: AsyncSession = Depends(get_async_session)
+):
+    await authorize(db, user.id, form, migrating=True)
+    return await legacy_snapshot(db, user.id, kind, item_id)
+
+
+@router.post('/legacy/{kind}/{item_id}/confirm')
+async def confirm(
+    request: Request,
+    kind: Kind,
+    item_id: str,
+    form: Revision,
+    user=Depends(owner),
+    db: AsyncSession = Depends(get_async_session),
+):
+    # The browser has read back, authenticated and compared the encrypted copy.
+    await authorize(db, user.id, form, migrating=True)
+    record = await db.get(VaultRecord, (user.id, kind, item_id))
+    if not record or not record.source_hash or record.revision != form.revision:
+        conflict()
+    await check_migration(db, user.id)
+    if not record.cleaning:
+        snapshot = await legacy_snapshot(db, user.id, kind, item_id)
+        if snapshot['source_hash'] != record.source_hash:
+            conflict()
+    if db.get_bind().dialect.name == 'sqlite':
+        await db.execute(text('PRAGMA secure_delete=ON'))
+    if kind == 'chat':
+        if await has_active_tasks(getattr(request.app.state, 'redis', None), item_id):
+            raise HTTPException(409, 'Wait for the active reply to finish.')
+        await retire_chat(db, item_id)
+    else:
+        if not record.cleaning:
+            # Commit the cleanup intent before touching non-transactional storage.
+            record.cleaning = True
+            await db.commit()
+            await db.refresh(record)
+            if db.get_bind().dialect.name == 'sqlite':
+                await db.execute(text('PRAGMA secure_delete=ON'))
+        await retire_file(db, record)
+    record.source_hash = None
+    record.cleaning = False
+    await db.commit()
+    return True
+
+
+@router.post('/finish')
+async def finish(form: Proof, user=Depends(owner), db: AsyncSession = Depends(get_async_session)):
+    key = await authorize(db, user.id, form, migrating=True)
+    if await legacy_list(db, user.id) or await db.scalar(
+        select(VaultRecord.id).filter_by(user_id=user.id).where(VaultRecord.source_hash.is_not(None)).limit(1)
+    ):
+        conflict()
+    if db.get_bind().dialect.name == 'sqlite':
+        # Retiring an old row also leaves its previous pages in a WAL until a checkpoint.
+        await db.commit()
+        checkpoint = (await db.execute(text('PRAGMA wal_checkpoint(TRUNCATE)'))).first()
+        if checkpoint and checkpoint[0]:
+            raise HTTPException(409, 'Database busy. Retry finishing migration.')
+    key.migrating = False
+    await db.commit()
+    return True
+
+
+class TextPart(BaseModel):
+    type: Literal['text']
+    text: str
+
+
+class InlineImage(BaseModel):
+    url: str = Field(pattern=r'^data:image/(jpeg|png|webp|gif);base64,[A-Za-z0-9+/]+=*$')
+
+
+class ImagePart(BaseModel):
+    type: Literal['image_url']
+    image_url: InlineImage
+
+
+class Message(BaseModel):
+    role: Literal['user', 'assistant']
+    content: str | list[TextPart | ImagePart]
+
+
+class Inference(Proof):
+    model: str
+    messages: list[Message] = Field(min_length=1)
+
+
+@router.post('/infer')
+async def infer(request: Request, form: Inference, user=Depends(owner), db: AsyncSession = Depends(get_async_session)):
+    await authorize(db, user.id, form, migrating=False)
+    await db.rollback()
+    # No persisted turn, task, search, tool, telemetry body or shared history.
+    request.state.vault_inference = True
+    if form.model not in request.app.state.MODELS:
+        await get_all_models(request, user=user)
+    model = request.app.state.MODELS.get(form.model)
+    if not model or model.get('pipe') or model.get('pipeline') or model.get('owned_by') == 'router':
+        raise HTTPException(400, 'Select a direct model.')
+    try:
+        result = await dispatch_chat_completion(
+            request,
+            {
+                'model': form.model,
+                'stream': False,
+                'messages': [m.model_dump() for m in form.messages],
+            },
+            user,
+        )
+        content = result['choices'][0]['message']['content']
+        if not isinstance(content, str):
+            raise ValueError()
+        return {'content': content}
+    except Exception:
+        raise HTTPException(502, 'Inference failed. Check model access and availability.') from None

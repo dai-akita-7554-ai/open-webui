@@ -43,11 +43,13 @@
 	const init = () => {
 		rotatedAPIKey = '';
 		if (selectedUser) {
+			encryptedStorage = !!selectedUser.encrypted_storage;
 			_user = { ...selectedUser, password: '' };
 			loadUserGroups();
 		}
 	};
 
+	let encryptedStorage = false;
 	let _user = {
 		profile_image_url: '',
 		role: 'pending',
@@ -59,7 +61,10 @@
 	let userGroups: any[] | null = null;
 
 	const submitHandler = async () => {
-		const res = await updateUserById(localStorage.token, selectedUser.id, _user).catch((error) => {
+		const res = await updateUserById(localStorage.token, selectedUser.id, {
+			..._user,
+			encrypted_storage: encryptedStorage
+		}).catch((error) => {
 			toast.error(`${error}`);
 		});
 
@@ -201,6 +206,15 @@
 									{/if}
 
 									<div class="flex flex-col w-full">
+										<label class="flex items-center gap-2 text-sm py-2">
+											<input
+												type="checkbox"
+												bind:checked={encryptedStorage}
+												disabled={selectedUser.encrypted_storage}
+											/>
+											{$i18n.t('vault.enable')}
+										</label>
+										<p class="mb-3 text-xs text-base-500">{$i18n.t('vault.ownerSetup')}</p>
 										<div class=" mb-1 text-xs text-base-500">{$i18n.t('Role')}</div>
 
 										<div class="flex-1">

@@ -244,6 +244,7 @@ async def get_session_user(
         'status_emoji': user.status_emoji,
         'status_message': user.status_message,
         'status_expires_at': user.status_expires_at,
+        'encrypted_storage': user.encrypted_storage,
         'permissions': user_permissions,
     }
 
@@ -1085,6 +1086,7 @@ async def add_user(
             form_data.name,
             form_data.profile_image_url,
             form_data.role,
+            encrypted_storage=form_data.encrypted_storage,
             db=db,
         )
 
@@ -1104,7 +1106,7 @@ async def add_user(
             )
 
             expires_delta = parse_duration(await Config.get('auth.jwt_expiry'))
-            if (await get_mfa_config()).ENABLE_MFA:
+            if user.encrypted_storage or (await get_mfa_config()).ENABLE_MFA:
                 return user.model_dump()
             auth = await Auths.get_auth_by_id(user.id, db=db)
             token = create_token(

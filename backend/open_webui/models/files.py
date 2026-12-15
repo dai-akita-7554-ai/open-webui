@@ -138,14 +138,20 @@ class FilesTable:
                 }
             )
 
+            from fastapi import HTTPException
+            from open_webui.models.users import require_plain_storage
+
             try:
                 result = File(**file.model_dump())
                 db.add(result)
+                await require_plain_storage(db, user_id)
                 await db.commit()
                 if result:
                     return FileModel.model_validate(result)
                 else:
                     return None
+            except HTTPException:
+                raise
             except Exception as e:
                 log.exception(f'Error inserting a new file: {e}')
                 return None  # insertion failed

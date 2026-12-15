@@ -1663,7 +1663,7 @@ async def generate_chat_completion(
                 log.error(
                     'Provider returned HTTP %d with SSE content-type: %s',
                     r.status,
-                    error_body[:1000],
+                    '[redacted]' if getattr(request.state, 'vault_inference', False) else error_body[:1000],
                 )
                 try:
                     error_json = JSONCodec.loads(error_body)
@@ -1705,7 +1705,8 @@ async def generate_chat_completion(
             try:
                 response = await r.json(loads=JSONCodec.loads)
             except Exception as e:
-                log.error(e)
+                if not getattr(request.state, 'vault_inference', False):
+                    log.error(e)
                 response = await r.text()
 
             if r.status >= 400:
@@ -1731,7 +1732,8 @@ async def generate_chat_completion(
 
             return response
     except Exception as e:
-        log.exception(e)
+        if not getattr(request.state, 'vault_inference', False):
+            log.exception(e)
 
         raise HTTPException(
             status_code=r.status if r else 500,

@@ -1,0 +1,406 @@
+<script lang="ts">
+	import { createEventDispatcher, getContext, onMount, tick } from 'svelte';
+	import { getModels } from '$lib/apis';
+	import {
+		listRecords,
+		readRecord,
+		removeRecord,
+		saveRecord,
+		vaultRequest,
+		type Entry
+	} from '$lib/apis/vault';
+	import { decode, encode, type Unlock } from '$lib/encryption/vault';
+	import { extractContentFromFile } from '$lib/utils';
+	import { user } from '$lib/stores';
+	import { toast } from 'svelte-sonner';
+
+	export let session: Unlock;
+	const i18n: any = getContext('i18n');
+	const dispatch = createEventDispatcher();
+	let entries: Entry[] = [];
+	let models: { id: string; name: string }[] = [];
+	let model = '';
+	let query = '';
+	let current: Entry;
+	type ChatMessage = {
+		id: string;
+		role: string;
+		content: string;
+		parentId: string | null;
+		childrenIds: string[];
+		files?: { id?: string; file?: { id?: string }; name?: string }[];
+		model?: string;
+		timestamp?: number;
+	};
+	type History = { currentId: string | null; messages: Record<string, ChatMessage> };
+	let documentData: {
+		title?: string;
+		chat: { history: History; title?: string; models?: string[] };
+	};
+	let draft = '';
+	let busy = false;
+	let attached: Entry[] = [];
+	let messagesPane: HTMLElement;
+	let showList = false;
+	let error = '';
+	const button =
+		'rounded-xl px-3 py-2 text-sm hover:bg-base-100 dark:hover:bg-base-800 disabled:opacity-50';
+	$: history = documentData?.chat?.history;
+	$: messages = branch(history);
+	$: files = entries.filter((e) => e.kind === 'file');
+	$: chats = entries.filter(
+		(e) => e.kind === 'chat' && e.label.toLowerCase().includes(query.toLowerCase())
+	);
+
+	function branch(history: History) {
+		const items: ChatMessage[] = [];
+		const seen = new Set();
+		let id = history?.currentId;
+		while (id && history.messages[id] && !seen.has(id)) {
+			seen.add(id);
+			items.push(history.messages[id]);
+			id = history.messages[id].parentId;
+		}
+		return items.reverse();
+	}
+
+	function newChat() {
+		current = { id: crypto.randomUUID(), kind: 'chat', label: '', revision: 0 };
+		documentData = { chat: { history: { currentId: null, messages: {} } } };
+		draft = '';
+		attached = [];
+		showList = false;
+		error = '';
+	}
+
+	async function scroll() {
+		await tick();
+		if (messagesPane) messagesPane.scrollTop = messagesPane.scrollHeight;
+	}
+
+	async function run(action: () => Promise<void>) {
+		if (busy) return;
+		error = '';
+		busy = true;
+		try {
+			await action();
+		} catch (e) {
+			error =
+				e instanceof DOMException
+					? $i18n.t('vault.invalid')
+					: e instanceof Error
+						? e.message
+						: $i18n.t('vault.failed');
+		} finally {
+			busy = false;
+		}
+	}
+
+	onMount(() => {
+		newChat();
+		void run(async () => {
+			entries = await listRecords(session);
+			const available: {
+				id: string;
+				name: string;
+				pipe?: unknown;
+				pipeline?: unknown;
+				owned_by?: string;
+			}[] = await getModels(localStorage.token, false, false, { machineId: null });
+			models = available.filter((m) => !m.pipe && !m.pipeline && m.owned_by !== 'router');
+			model = models[0]?.id ?? '';
+		});
+	});
+
+	async function selectChat(entry: Entry) {
+		const record = await readRecord(session, entry);
+		newChat();
+		current = { ...entry, revision: record.revision, label: record.label };
+		documentData = record.value;
+		const previous = documentData.chat.models?.[0];
+		if (previous && models.some((m) => m.id === previous)) model = previous;
+		await scroll();
+	}
+
+	async function attach(file: File) {
+		const ref = { id: crypto.randomUUID(), kind: 'file' as const };
+		const value = {
+			filename: file.name,
+			meta: { content_type: file.type },
+			bytes: encode(new Uint8Array(await file.arrayBuffer()))
+		};
+		const saved = await saveRecord(session, ref, 0, file.name, value);
+		const entry = { ...ref, label: file.name, revision: saved.revision };
+		entries = [entry, ...entries];
+		attached = [...attached, entry];
+	}
+
+	async function loadFile(entry: Entry) {
+		const { value } = await readRecord(session, entry);
+		return new File([decode(value.bytes)], value.filename, {
+			type: value.meta?.content_type || ''
+		});
+	}
+
+	async function download(entry: Entry) {
+		const file = await loadFile(entry);
+		const url = URL.createObjectURL(file);
+		const link = document.createElement('a');
+		link.download = file.name;
+		link.href = url;
+		link.click();
+		setTimeout(() => URL.revokeObjectURL(url), 30000);
+	}
+
+	async function erase(entry: Entry) {
+		if (!confirm($i18n.t('vault.delete') + ' ' + entry.label)) return;
+		await removeRecord(session, entry);
+		entries = entries.filter((e) => e !== entry);
+		attached = attached.filter((e) => e.id !== entry.id);
+		if (current.id === entry.id) newChat();
+	}
+
+	async function append(role: string, content: string, references: Entry[] = []) {
+		const id = crypto.randomUUID();
+		const data = structuredClone(documentData);
+		const h = data.chat.history;
+		const parent = h.currentId ? h.messages[h.currentId] : null;
+		h.messages[id] = {
+			id,
+			role,
+			content,
+			model,
+			timestamp: Math.floor(Date.now() / 1000),
+			parentId: h.currentId,
+			childrenIds: [],
+			files: references.map((e) => ({ id: e.id, name: e.label }))
+		};
+		if (parent) parent.childrenIds = [...(parent.childrenIds ?? []), id];
+		h.currentId = id;
+		data.chat.models = [model];
+		data.title = data.chat.title = current.label || content.slice(0, 70);
+		const saved = await saveRecord(session, current, current.revision, data.title, data);
+		documentData = data;
+		current = { ...current, label: data.title, revision: saved.revision };
+		entries = [current, ...entries.filter((e) => e.id !== current.id || e.kind !== 'chat')];
+		await scroll();
+	}
+
+	async function send() {
+		if (!draft.trim() || !model) return;
+		const parts: [
+			{ type: 'text'; text: string },
+			...{ type: 'image_url'; image_url: { url: string } }[]
+		] = [{ type: 'text', text: draft }];
+		for (const entry of attached) {
+			const file = await loadFile(entry);
+			if (['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(file.type)) {
+				parts.push({
+					type: 'image_url',
+					image_url: {
+						url: 'data:' + file.type + ';base64,' + encode(new Uint8Array(await file.arrayBuffer()))
+					}
+				});
+			} else {
+				const text = await extractContentFromFile(file);
+				if (!text || typeof text !== 'string' || text.includes('\u0000'))
+					throw new Error($i18n.t('vault.unsupported'));
+				parts[0].text += '\n\n' + text;
+			}
+		}
+		const context: { role: string; content: string | typeof parts }[] = messages
+			.filter((m) => ['user', 'assistant'].includes(m.role) && typeof m.content === 'string')
+			.map(({ role, content }) => ({ role, content }));
+		context.push({ role: 'user', content: parts.length === 1 ? parts[0].text : parts });
+		await append('user', draft, attached);
+		draft = '';
+		attached = [];
+		const reply = await vaultRequest<{ content: string }>('infer', 'POST', {
+			proof: session.proof,
+			model,
+			messages: context
+		});
+		try {
+			await append('assistant', reply.content);
+		} catch (e) {
+			toast.error($i18n.t('vault.unsaved'));
+			draft = reply.content;
+			throw e;
+		}
+	}
+</script>
+
+<aside
+	class="{showList
+		? 'flex absolute inset-y-0 left-0 z-20 shadow-xl'
+		: 'hidden'} md:static md:flex w-64 flex-col p-3 gap-2 bg-base-50 dark:bg-base-950"
+>
+	<div class="flex items-center justify-between">
+		<button class={button} disabled={busy} on:click={newChat}>＋ {$i18n.t('New Chat')}</button>
+		<button class="md:hidden p-2" on:click={() => (showList = false)} aria-label={$i18n.t('Close')}
+			>✕</button
+		>
+	</div>
+	<input
+		class="bg-transparent rounded-lg p-2 text-sm border border-base-200 dark:border-base-700"
+		bind:value={query}
+		placeholder={$i18n.t('vault.search')}
+	/>
+	<div class="overflow-auto flex-1">
+		{#each chats as entry}
+			<div
+				class="flex items-center rounded-xl {current?.id === entry.id
+					? 'bg-base-200 dark:bg-base-800'
+					: ''}"
+			>
+				<button
+					class="{button} flex-1 text-left truncate"
+					disabled={busy}
+					title={entry.label}
+					on:click={() => run(() => selectChat(entry))}>{entry.label}</button
+				>
+				<button
+					class={button}
+					aria-label={$i18n.t('Delete')}
+					disabled={busy}
+					on:click={() => run(() => erase(entry))}>×</button
+				>
+			</div>
+		{/each}
+		{#if files.length}
+			<h2 class="text-xs text-base-500 mt-5 px-3">{$i18n.t('Files')}</h2>
+			{#each files as entry}
+				<div class="flex items-center">
+					<button
+						class="{button} flex-1 text-left truncate"
+						title={entry.label}
+						disabled={busy}
+						on:click={() => run(() => download(entry))}>{entry.label}</button
+					>
+					<button
+						class={button}
+						aria-label={$i18n.t('vault.attach')}
+						disabled={busy || attached.includes(entry)}
+						on:click={() => {
+							attached = [...attached, entry];
+							showList = false;
+						}}>＋</button
+					>
+					<button
+						class={button}
+						aria-label={$i18n.t('Delete')}
+						disabled={busy}
+						on:click={() => run(() => erase(entry))}>×</button
+					>
+				</div>
+			{/each}
+		{/if}
+	</div>
+	<button class="{button} text-left" disabled={busy} on:click={() => dispatch('rotate')}
+		>{$i18n.t('vault.rotate')}</button
+	>
+	{#if $user?.role === 'admin'}
+		<a href="/admin/users/overview" data-sveltekit-reload class="{button} text-left"
+			>{$i18n.t('Admin Panel')}</a
+		>
+	{/if}
+	<button class="{button} text-left" on:click={() => dispatch('settings')}
+		>{$i18n.t('Settings')}</button
+	>
+	<button class="{button} text-left" on:click={() => dispatch('signout')}
+		>{$i18n.t('Sign Out')} · {$user?.name}</button
+	>
+</aside>
+
+<main class="min-w-0 flex-1 flex flex-col">
+	<header class="flex p-3 gap-3 items-center">
+		<button class="p-2 md:hidden" aria-label={$i18n.t('Chats')} on:click={() => (showList = true)}
+			>☰</button
+		>
+		<select
+			class="min-w-0 bg-transparent p-2 font-medium"
+			aria-label={$i18n.t('Model')}
+			disabled={busy}
+			bind:value={model}
+		>
+			{#each models as m}<option value={m.id}>{m.name || m.id}</option>{/each}
+		</select>
+		<button class="{button} ml-auto" on:click={() => dispatch('lock')}
+			>{$i18n.t('vault.lock')}</button
+		>
+	</header>
+	<div class="flex-1 overflow-auto" bind:this={messagesPane}>
+		<div class="max-w-3xl mx-auto p-5 space-y-6">
+			{#if !messages.length}
+				<h1 class="text-2xl font-semibold pt-16">{$i18n.t('vault.title')}</h1>
+			{/if}
+			{#each messages as message}
+				<div
+					class={message.role === 'user'
+						? 'ml-auto bg-base-100 dark:bg-base-800 rounded-2xl px-4 py-3 w-fit max-w-[90%]'
+						: ''}
+				>
+					{#each message.files ?? [] as file}
+						{@const entry = files.find((e) => e.id === (file.id ?? file.file?.id))}
+						{#if entry}<button
+								class="underline text-sm block mb-2"
+								on:click={() => run(() => download(entry))}>{entry.label}</button
+							>{/if}
+					{/each}
+					<div class="whitespace-pre-wrap break-words">
+						{typeof message.content === 'string'
+							? message.content
+							: JSON.stringify(message.content)}
+					</div>
+				</div>
+			{/each}
+		</div>
+	</div>
+	<div class="w-full max-w-3xl mx-auto px-4 pb-5 space-y-2">
+		{#if error}<p role="alert" class="text-red-500 text-sm">{error}</p>{/if}
+		{#if busy}<p role="status" class="text-sm">{$i18n.t('vault.working')}</p>
+		{:else if !model}<p class="text-sm">{$i18n.t('vault.noModel')}</p>{/if}
+		<div class="rounded-2xl border border-base-200 dark:border-base-700 p-3 shadow-sm">
+			{#each attached as entry}
+				<button
+					class={button}
+					disabled={busy}
+					on:click={() => (attached = attached.filter((e) => e !== entry))}>{entry.label} ×</button
+				>
+			{/each}
+			<textarea
+				class="w-full resize-none p-2 bg-transparent outline-hidden"
+				placeholder={$i18n.t('Send a Message')}
+				bind:value={draft}
+				disabled={busy}
+				on:keydown={(e) => {
+					if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+						e.preventDefault();
+						run(send);
+					}
+				}}
+			></textarea>
+			<div class="flex justify-between">
+				<label class={button}
+					>{$i18n.t('vault.attach')}
+					<input
+						class="hidden"
+						type="file"
+						disabled={busy}
+						on:change={(event) => {
+							const file = event.currentTarget.files?.[0];
+							event.currentTarget.value = '';
+							if (file) run(() => attach(file));
+						}}
+					/>
+				</label>
+				<button
+					class="rounded-xl px-4 py-2 bg-base-900 text-base-0 dark:bg-base-50 dark:text-base-900 disabled:opacity-40"
+					disabled={busy || !model || !draft.trim()}
+					on:click={() => run(send)}>{$i18n.t('Send')}</button
+				>
+			</div>
+		</div>
+		<p class="text-xs text-base-500">{$i18n.t('vault.inference')}</p>
+	</div>
+</main>

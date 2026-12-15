@@ -395,6 +395,20 @@ def get_http_authorization_cred(auth_header: str | None):
         return None
 
 
+def check_storage_route(request, user):
+    if not user.encrypted_storage or request.method in ('GET', 'HEAD', 'OPTIONS'):
+        return
+    path = request.scope['path']
+    if path.startswith(('/api/v1/vault/', '/api/v1/auths/', '/api/v1/users/')):
+        return
+    if user.role == 'admin' and not path.startswith((
+        '/api/v1/chats', '/api/v1/files', '/api/v1/retrieval', '/api/chat', '/api/v1/chat/',
+        '/openai/', '/ollama/', '/api/v1/tasks/', '/api/v1/images/', '/api/v1/audio/',
+    )):
+        return
+    raise HTTPException(403, 'Use encrypted chat storage for this account.')
+
+
 async def get_current_user(
     request: Request,
     response: Response,
@@ -435,6 +449,7 @@ async def get_current_user(
         # Scope-backed, so outer middleware (audit) can reuse the resolved user
         request.state.user = user
         request.state.auth_type = 'api_key'
+        check_storage_route(request, user)
         return user
 
     # auth by jwt token
@@ -488,6 +503,7 @@ async def get_current_user(
             request.state.user = user
             request.state.auth_type = 'jwt'
             request.state.claims = data
+            check_storage_route(request, user)
             return user
         else:
             raise HTTPException(
@@ -495,6 +511,8 @@ async def get_current_user(
                 detail=ERROR_MESSAGES.UNAUTHORIZED,
             )
     except Exception as e:
+        if isinstance(e, HTTPException) and e.status_code == 403:
+            raise
         # Delete the token cookie
         if request.cookies.get('token'):
             response.delete_cookie('token')
@@ -764,6 +782,7 @@ async def create_session_response(
         'name': user.name,
         'role': user.role,
         'profile_image_url': f'/api/v1/users/{user.id}/profile/image',
+        'encrypted_storage': user.encrypted_storage,
         'permissions': await get_permissions(user.id, await Config.get('user.permissions'), db=db),
     }
 

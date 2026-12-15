@@ -12,6 +12,7 @@ from typing import Any, Literal
 
 # local imports
 from open_webui.models.chat_views import ChatViewState
+from open_webui.models.users import require_plain_storage
 from open_webui.models.notifications import emit_changes
 from open_webui.env import ENABLE_ADMIN_CHAT_ACCESS
 from open_webui.models.comments import delete_resource_comments
@@ -741,7 +742,7 @@ class ChatTable:
 
             chat_item = Chat(**{**chat.model_dump(), 'chat': self._without_history(chat.chat)})
             session.add(chat_item)
-            await session.flush()
+            await require_plain_storage(session, user_id)
             ChatMessages.insert_messages(id, self._history_messages(chat.chat, user_id), db=session)
             await session.commit()
             return chat
@@ -883,7 +884,7 @@ class ChatTable:
 
             chats = [self._chat_import_form_to_chat_model(user_id, form_data) for form_data in chat_import_forms]
             session.add_all(Chat(**{**chat.model_dump(), 'chat': self._without_history(chat.chat)}) for chat in chats)
-            await session.flush()
+            await require_plain_storage(session, user_id)
             for chat in chats:
                 ChatMessages.insert_messages(chat.id, self._history_messages(chat.chat, user_id), db=session)
             await session.commit()

@@ -1312,6 +1312,9 @@ async def publish_model_provider_request_failed(
     api_key: str | None = None,
     upstream_error: Any = None,
 ) -> None:
+    # An upstream error can quote the entire prompt. Keep it out of logs and webhooks.
+    if request is not None and getattr(request.state, 'vault_inference', False):
+        upstream_error = None
     error = upstream_error.get('error') if isinstance(upstream_error, dict) else upstream_error
     error_code = None
     if isinstance(error, dict):

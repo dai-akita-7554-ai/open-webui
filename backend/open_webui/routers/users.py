@@ -1014,6 +1014,14 @@ async def update_user_by_id(
                     detail=ERROR_MESSAGES.EMAIL_TAKEN,
                 )
 
+        # Admins may request setup. Only the owner supplies the keys.
+        update_data = {}
+        if form_data.encrypted_storage and not user.encrypted_storage:
+            from open_webui.models.vault import check_setup
+
+            await check_setup(db, user.id)
+            update_data['encrypted_storage'] = True
+
         if form_data.password:
             try:
                 validate_password(form_data.password)
@@ -1026,8 +1034,6 @@ async def update_user_by_id(
 
                 await disconnect_user_sessions(user_id)
 
-        # Build update dict from only the provided fields
-        update_data = {}
         if form_data.role is not None:
             update_data['role'] = form_data.role
         if form_data.name is not None:

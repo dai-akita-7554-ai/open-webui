@@ -538,6 +538,7 @@ type PromptSuggestion = {
 };
 
 export type SessionUser = {
+	encrypted_storage?: boolean;
 	permissions: any;
 	id: string;
 	email: string;

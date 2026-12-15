@@ -139,7 +139,8 @@ async def send_request(
             except HTTPException:
                 raise
             except Exception as e:
-                log.error(f'Failed to parse error response: {e}')
+                if request is None or not getattr(request.state, 'vault_inference', False):
+                    log.error(f'Failed to parse error response: {e}')
                 await publish_model_provider_request_failed(
                     request,
                     actor=user,
@@ -1152,7 +1153,8 @@ async def generate_chat_completion(
     try:
         form_data = GenerateChatCompletionForm(**form_data)
     except Exception as exc:
-        log.exception(exc)
+        if not getattr(request.state, 'vault_inference', False):
+            log.exception(exc)
         raise HTTPException(status_code=400, detail=str(exc))
 
     if isinstance(form_data, BaseModel):

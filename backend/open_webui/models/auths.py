@@ -103,6 +103,7 @@ class SigninResponse(Token, UserProfileImageResponse):
 
 
 class SessionUserResponse(Token, UserProfileImageResponse):
+    encrypted_storage: bool = False
     expires_at: int | None = None
     permissions: dict | None = None
 
@@ -204,6 +205,7 @@ class SignupForm(BaseModel):
 
 
 class AddUserForm(SignupForm):
+    encrypted_storage: bool = False
     role: str | None = 'pending'
 
 
@@ -294,6 +296,7 @@ class AuthsTable:
         role: str = 'pending',
         oauth: dict | None = None,
         db: AsyncSession | None = None,
+        encrypted_storage: bool = False,
     ) -> UserModel | None:
         """Create an Auth + User pair inside a single transaction."""
         async with get_async_db_context(db) as session:
@@ -318,6 +321,7 @@ class AuthsTable:
                     profile_image_url,
                     role,
                     oauth=oauth,
+                    encrypted_storage=encrypted_storage,
                     db=session,
                 )
                 await session.commit()
