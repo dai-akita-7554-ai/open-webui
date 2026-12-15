@@ -1,4 +1,4 @@
-"""Owner-only encrypted storage. Plaintext enters only legacy reads and transient inference."""
+"""Owner-only encrypted storage and transient inference, search and embedding requests."""
 
 import asyncio
 import base64
@@ -7,8 +7,9 @@ import hashlib
 import secrets
 import time
 from typing import Literal
+from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from open_webui.internal.db import get_async_session
 from open_webui.models.chats import Chats
 from open_webui.models.config import Config
@@ -29,6 +30,7 @@ from open_webui.utils.access_control import has_permission
 from open_webui.utils.auth import get_admin_user, get_human_user
 from open_webui.utils.chat import dispatch_chat_completion
 from open_webui.utils.models import get_all_models
+from open_webui.utils.vault_embedding import embed
 from open_webui.utils.vault_fetch import read_pages
 from open_webui.utils.vault_web import search_queries
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -189,7 +191,11 @@ async def records(user=Depends(owner), db: AsyncSession = Depends(get_async_sess
         VaultRecord.cleaning,
         VaultRecord.source_hash,
     )
-    result = await db.execute(query.filter_by(user_id=user.id).order_by(VaultRecord.updated_at.desc()))
+    result = await db.execute(
+        query.filter_by(user_id=user.id)
+        .where(VaultRecord.kind.in_(['chat', 'file']))
+        .order_by(VaultRecord.updated_at.desc())
+    )
     return result.mappings().all()
 
 
@@ -458,3 +464,135 @@ async def infer(request: Request, form: Inference, user=Depends(owner), db: Asyn
         return {'content': content}
     except Exception:
         raise HTTPException(502, 'Inference failed. Check model access and availability.') from None
+
+
+class EmbedForm(Proof):
+    texts: list[str] = Field(min_length=1, max_length=16)
+    query: bool = False
+
+
+async def require_documents(user):
+    await Chats.require_chat_creation_permission(user.id)
+    if user.role != 'admin' and not await has_permission(
+        user.id, 'chat.file_upload', await Config.get('user.permissions')
+    ):
+        raise HTTPException(403)
+
+
+@router.post('/embed')
+async def embeddings(form: EmbedForm, user=Depends(owner), db: AsyncSession = Depends(get_async_session)):
+    if any(not text.strip() or len(text) > 4096 for text in form.texts):
+        raise HTTPException(422, 'Invalid embedding input')
+    await require_documents(user)
+    await authorize(db, user.id, form, migrating=False)
+    await db.rollback()
+    try:
+        return await embed(form.texts, form.query, (await vault_limits()).embedSeconds)
+    except TimeoutError:
+        raise HTTPException(504, 'Embedding timeout') from None
+    except Exception:
+        raise HTTPException(502, 'Check the local embedding service and model.') from None
+
+
+Piece = Literal['block', 'vectors', 'excerpt']
+
+
+class DocumentPart(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    kind: Piece
+    position: int = Field(ge=0, lt=1_000_000)
+    ciphertext: str = Field(max_length=4_000_000)
+
+
+class DocumentWrite(Revision):
+    manifest: str = Field(max_length=65536)
+    parts: list[DocumentPart] = Field(max_length=17)
+
+
+@router.get('/documents')
+async def documents(user=Depends(owner), db: AsyncSession = Depends(get_async_session)):
+    query = select(VaultRecord.id, VaultRecord.revision, VaultRecord.payload).filter_by(user_id=user.id, kind='doc')
+    return (await db.execute(query.order_by(VaultRecord.updated_at.desc()))).mappings().all()
+
+
+@router.put('/documents/{doc}')
+async def store_document(
+    doc: UUID, form: DocumentWrite, user=Depends(owner), db: AsyncSession = Depends(get_async_session)
+):
+    """Publish each batch and its authenticated resume point in the same transaction."""
+    await require_documents(user)
+    if decoded_size(form.manifest) < 29 or sum(len(p.ciphertext) for p in form.parts) > 5_000_000:
+        raise HTTPException(413)
+    await authorize(db, user.id, form, migrating=False)
+    now = time.time_ns() // 1_000_000
+    values = dict(payload=form.manifest, revision=form.revision + 1, updated_at=now)
+    if form.revision == 0:
+        db.add(VaultRecord(user_id=user.id, kind='doc', id=str(doc), label='', **values))
+    else:
+        query = update(VaultRecord).filter_by(user_id=user.id, kind='doc', id=str(doc), revision=form.revision)
+        if not (await db.execute(query.values(**values))).rowcount:
+            conflict()
+    maximum = (await vault_limits()).documentMB * 1_000_000
+    for part in form.parts:
+        length = decoded_size(part.ciphertext)
+        if length < 29:
+            raise HTTPException(422, 'Invalid ciphertext')
+        if part.kind == 'block' and (
+            part.position * 2_000_000 + (length - 30) * 3 // 4 > maximum + 2 or length > 2_666_700
+        ):
+            raise HTTPException(413)
+        db.add(
+            VaultRecord(
+                user_id=user.id,
+                kind=part.kind,
+                id=f'{doc}.{part.position:06d}',
+                revision=1,
+                label='',
+                payload=part.ciphertext,
+                updated_at=now,
+            )
+        )
+    await commit(db)
+    return {'revision': form.revision + 1}
+
+
+@router.get('/documents/{doc}/{kind}')
+async def document_parts(
+    doc: UUID,
+    kind: Piece,
+    first: int = Query(ge=0, lt=1_000_000),
+    count: int = Query(ge=1, le=64),
+    user=Depends(owner),
+    db: AsyncSession = Depends(get_async_session),
+):
+    if kind != 'vectors' and count != 1:
+        raise HTTPException(422)
+    query = (
+        select(VaultRecord.id, VaultRecord.payload)
+        .filter_by(user_id=user.id, kind=kind)
+        .where(VaultRecord.id.between(f'{doc}.{first:06d}', f'{doc}.{first + count - 1:06d}'))
+        .order_by(VaultRecord.id)
+    )
+    results = (await db.execute(query)).mappings().all()
+    if len(results) != count or any(row['id'] != f'{doc}.{first + i:06d}' for i, row in enumerate(results)):
+        raise HTTPException(404)
+    return [row['payload'] for row in results]
+
+
+@router.delete('/documents/{doc}')
+async def remove_document(
+    doc: UUID, form: Revision, user=Depends(owner), db: AsyncSession = Depends(get_async_session)
+):
+    if user.role != 'admin' and not await has_permission(user.id, 'chat.delete', await Config.get('user.permissions')):
+        raise HTTPException(403)
+    await authorize(db, user.id, form, migrating=False)
+    query = delete(VaultRecord).filter_by(user_id=user.id, kind='doc', id=str(doc), revision=form.revision)
+    if not (await db.execute(query)).rowcount:
+        conflict()
+    await db.execute(
+        delete(VaultRecord)
+        .filter_by(user_id=user.id)
+        .where(VaultRecord.kind.in_(['vectors', 'excerpt', 'block']), VaultRecord.id.startswith(str(doc) + '.'))
+    )
+    await db.commit()
+    return True

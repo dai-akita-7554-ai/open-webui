@@ -10,7 +10,10 @@
 		type Entry
 	} from '$lib/apis/vault';
 	import { decode, encode, type Unlock } from '$lib/encryption/vault';
-	import { extractContentFromFile } from '$lib/utils';
+	import { extract, selectAttachment } from '$lib/encryption/knowledge';
+	import Knowledge from './Knowledge.svelte';
+	let knowledge: Knowledge;
+	let selection: string[] = [];
 	import { user } from '$lib/stores';
 	import { toast } from 'svelte-sonner';
 
@@ -65,6 +68,7 @@
 	type History = { currentId: string | null; messages: Record<string, ChatMessage> };
 	let documentData: {
 		vaultWeb?: WebState;
+		vaultDocuments?: string[];
 		title?: string;
 		chat: { history: History; title?: string; models?: string[] };
 	};
@@ -96,6 +100,7 @@
 	}
 
 	function newChat() {
+		selection = [];
 		pythonMode = false;
 		webUrls = '';
 		expand = false;
@@ -161,6 +166,7 @@
 		newChat();
 		current = { ...entry, revision: record.revision, label: record.label };
 		documentData = record.value;
+		selection = documentData.vaultDocuments ?? [];
 		web = {
 			enabled: documentData.vaultWeb?.enabled === true,
 			remember: documentData.vaultWeb?.remember === true
@@ -258,6 +264,7 @@
 	}
 	async function persist(data: typeof documentData) {
 		data.vaultWeb = { ...web };
+		data.vaultDocuments = [...selection];
 		const saved = await saveRecord(
 			session,
 			current,
@@ -341,6 +348,7 @@
 				JSON.stringify(attached.map((f) => f.label)) +
 				'. Use numpy, scipy, pandas, matplotlib (Agg), openpyxl or standard library. Save outputs to /output. Show the code, do not claim to have run it.';
 		}
+		const documents: Source[] = [];
 		for (const entry of pythonMode ? [] : attached) {
 			const file = await loadFile(entry);
 			if (['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(file.type)) {
@@ -352,15 +360,21 @@
 				});
 			} else {
 				progress = file.name;
-				const text = await within(limits.extractSeconds, task.signal, () =>
-					extractContentFromFile(file)
-				);
-				if (!text || typeof text !== 'string' || text.includes('\u0000'))
-					throw new Error($i18n.t('vault.unsupported'));
-				parts[0].text += '\n\n' + text;
+				const pages = await within(limits.extractSeconds, task.signal, (s) => extract(file, s));
+				if (!pages.length) throw Error($i18n.t('vault.unsupported'));
+				if (pages.length > 12 || pages.reduce((n, p) => n + p.text.length, 0) > 12000) {
+					documents.push(...(await selectAttachment(pages, entry.label, draft, limits.topK)));
+				} else {
+					parts[0].text += '\n\n' + pages.map((p) => p.text).join('\n');
+				}
 			}
 		}
+		if (selection.length) {
+			progress = $i18n.t('vault.knowledge');
+			documents.push(...(await knowledge.lookup(draft, task.signal, (v) => (progress = v))));
+		}
 		const evidence = await research();
+		evidence.sources = [...documents, ...evidence.sources];
 		parts[0].text += sourceContext(evidence.sources, draft);
 		const context: { role: string; content: string | typeof parts }[] = messages
 			.filter((m) => ['user', 'assistant'].includes(m.role) && typeof m.content === 'string')
@@ -572,7 +586,7 @@
 					{#each message.files ?? [] as file}
 						{@const entry = files.find((e) => e.id === (file.id ?? file.file?.id))}
 						{#if entry && message.python && /\.png$/i.test(entry.label)}
-							<Plot {entry} {loadFile} />
+							{#key entry.id}<Plot {entry} {loadFile} />{/key}
 						{/if}
 						{#if entry}<button
 								class="underline text-sm block mb-2"
@@ -598,6 +612,13 @@
 	</div>
 	<div class="w-full max-w-3xl mx-auto px-4 pb-5 space-y-2">
 		<div class="flex items-center flex-wrap gap-3 text-sm">
+			{#if limits}<Knowledge
+					bind:this={knowledge}
+					bind:selection
+					{session}
+					{limits}
+					disabled={busy}
+				/>{/if}
 			<button
 				class="underline"
 				disabled={busy || !limits}

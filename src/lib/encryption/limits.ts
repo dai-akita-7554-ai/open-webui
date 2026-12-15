@@ -23,4 +23,10 @@ export type Limits = {
 	pythonOutputMB: number;
 	stdoutMB: number;
 	plots: number;
+	documentMB: number;
+	batchMB: number;
+	indexSeconds: number;
+	embedSeconds: number;
+	retrieveSeconds: number;
+	topK: number;
 };

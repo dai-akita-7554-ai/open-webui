@@ -29,6 +29,12 @@ class VaultLimits(BaseModel):
     pythonOutputMB: int = Field(100, ge=1, le=200)
     stdoutMB: int = Field(1, ge=1, le=10)
     plots: int = Field(20, ge=1, le=100)
+    documentMB: int = Field(200, ge=1, le=500)
+    batchMB: int = Field(1000, ge=1, le=5000)
+    indexSeconds: int = Field(1800, ge=1, le=7200)
+    embedSeconds: int = Field(120, ge=1, le=600)
+    retrieveSeconds: int = Field(60, ge=1, le=600)
+    topK: int = Field(6, ge=1, le=30)
 
 
 async def vault_limits() -> VaultLimits:
