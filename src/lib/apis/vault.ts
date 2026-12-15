@@ -16,6 +16,7 @@ export type VaultStatus = {
 export type Entry = Ref & {
 	label: string;
 	revision: number;
+	updated_at?: number;
 	cleaning?: boolean;
 	source_hash?: string;
 };
@@ -27,12 +28,14 @@ function path(ref: Ref) {
 export async function vaultRequest<T>(
 	endpoint: string,
 	method = 'GET',
-	body?: unknown
+	body?: unknown,
+	signal?: AbortSignal
 ): Promise<T> {
 	const response = await fetch(WEBUI_API_BASE_URL + '/vault/' + endpoint, {
 		method,
 		headers: { Authorization: 'Bearer ' + localStorage.token, 'Content-Type': 'application/json' },
 		cache: 'no-store',
+		signal,
 		body: body === undefined ? undefined : JSON.stringify(body)
 	});
 	if (!response.ok) {
@@ -54,8 +57,13 @@ export async function listRecords(session: Unlock) {
 	);
 }
 
-export async function readRecord(session: Unlock, ref: Ref) {
-	const row = await vaultRequest<Entry & { payload: string }>('records/' + path(ref));
+export async function readRecord(session: Unlock, ref: Ref, signal?: AbortSignal) {
+	const row = await vaultRequest<Entry & { payload: string }>(
+		'records/' + path(ref),
+		'GET',
+		undefined,
+		signal
+	);
 	const value = await decryptField(session, ref, row.revision, 'payload', row.payload);
 	const label = await decryptField(session, ref, row.revision, 'label', row.label);
 	return { value, revision: row.revision, label };

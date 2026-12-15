@@ -127,7 +127,7 @@ export async function prepareKeys(
 }
 
 export type Ref = { kind: 'chat' | 'file'; id: string };
-type Field = 'label' | 'payload';
+type Field = 'label' | 'payload' | 'search';
 
 export function encryptField(
 	unlocked: Unlock,

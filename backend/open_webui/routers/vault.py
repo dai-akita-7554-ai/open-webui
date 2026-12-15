@@ -22,9 +22,10 @@ from open_webui.models.vault import (
     retire_chat,
     retire_file,
 )
+from open_webui.models.vault_limits import VaultLimits, vault_limits
 from open_webui.tasks import has_active_tasks
 from open_webui.utils.access_control import has_permission
-from open_webui.utils.auth import get_human_user
+from open_webui.utils.auth import get_admin_user, get_human_user
 from open_webui.utils.chat import dispatch_chat_completion
 from open_webui.utils.models import get_all_models
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -118,6 +119,22 @@ async def commit(db):
         conflict()
 
 
+@router.get('/limits')
+async def limits(user=Depends(owner)):
+    return await vault_limits()
+
+
+@router.get('/limits/schema')
+async def limits_schema(user=Depends(get_admin_user)):
+    return VaultLimits.model_json_schema()['properties']
+
+
+@router.put('/limits')
+async def update_limits(form: VaultLimits, user=Depends(get_admin_user)):
+    await Config.upsert({'vault.limits': form.model_dump()})
+    return form
+
+
 @router.get('/status')
 async def status(user=Depends(owner), db: AsyncSession = Depends(get_async_session)):
     key = await db.get(VaultKey, user.id)
@@ -193,7 +210,11 @@ async def save_record(
             ):
                 raise HTTPException(403)
             limit = await Config.get('rag.file.max_size')
-            if limit and decoded_size(form.payload) > (int(limit) * 1024 * 1024 * 4 // 3 + 4096):
+            configured = await vault_limits()
+            maximum = max(configured.pdfMB, configured.textMB, configured.imageMB, configured.sheetMB) * 1_000_000
+            if limit:
+                maximum = min(maximum, int(limit) * 1024 * 1024)
+            if decoded_size(form.payload) > maximum * 4 // 3 + 4096:
                 raise HTTPException(413, 'Attachment too large')
     await authorize(db, user.id, form, migrating=bool(form.source_hash))
     if form.source_hash:

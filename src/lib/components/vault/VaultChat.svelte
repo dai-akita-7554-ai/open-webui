@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { createEventDispatcher, getContext, onMount, tick } from 'svelte';
+	import { createEventDispatcher, getContext, onMount, onDestroy, tick } from 'svelte';
 	import { getModels } from '$lib/apis';
 	import {
 		listRecords,
@@ -14,6 +14,17 @@
 	import { user } from '$lib/stores';
 	import { toast } from 'svelte-sonner';
 
+	import Search from './Search.svelte';
+	import { highlight } from '$lib/encryption/search';
+	import { discard } from '$lib/encryption/cache';
+	import type { Limits } from '$lib/encryption/limits';
+	import { uploadLimit, within } from '$lib/encryption/operations';
+	let task = new AbortController();
+	let progress = '';
+	onDestroy(() => task.abort());
+	let limits: Limits;
+	let focusId = '';
+	let focusQuery = '';
 	export let session: Unlock;
 	const i18n: any = getContext('i18n');
 	const dispatch = createEventDispatcher();
@@ -65,6 +76,7 @@
 	}
 
 	function newChat() {
+		focusId = focusQuery = '';
 		current = { id: crypto.randomUUID(), kind: 'chat', label: '', revision: 0 };
 		documentData = { chat: { history: { currentId: null, messages: {} } } };
 		draft = '';
@@ -81,10 +93,16 @@
 	async function run(action: () => Promise<void>) {
 		if (busy) return;
 		error = '';
+		task = new AbortController();
 		busy = true;
 		try {
 			await action();
 		} catch (e) {
+			if (task.signal.aborted) return;
+			if (e instanceof DOMException && e.name === 'TimeoutError') {
+				error = $i18n.t('vault.timeout');
+				return;
+			}
 			error =
 				e instanceof DOMException
 					? $i18n.t('vault.invalid')
@@ -93,12 +111,14 @@
 						: $i18n.t('vault.failed');
 		} finally {
 			busy = false;
+			progress = '';
 		}
 	}
 
 	onMount(() => {
 		newChat();
 		void run(async () => {
+			limits = await vaultRequest<Limits>('limits');
 			entries = await listRecords(session);
 			const available: {
 				id: string;
@@ -112,17 +132,29 @@
 		});
 	});
 
-	async function selectChat(entry: Entry) {
+	async function selectChat(entry: Entry, id = '', words = '') {
 		const record = await readRecord(session, entry);
 		newChat();
 		current = { ...entry, revision: record.revision, label: record.label };
 		documentData = record.value;
+		if (id && documentData.chat.history.messages[id]) {
+			if (!branch(documentData.chat.history).some((m) => m.id === id))
+				documentData.chat.history.currentId = id;
+			focusId = id;
+			focusQuery = words;
+		}
 		const previous = documentData.chat.models?.[0];
 		if (previous && models.some((m) => m.id === previous)) model = previous;
-		await scroll();
+		if (focusId) {
+			await tick();
+			messagesPane.querySelector('[data-found]')?.scrollIntoView({ block: 'center' });
+		} else await scroll();
 	}
 
 	async function attach(file: File) {
+		if (!limits) return;
+		const max = uploadLimit(file, limits);
+		if (file.size > max * 1e6) throw new Error($i18n.t('vault.tooLarge') + ' ' + max + ' MB');
 		const ref = { id: crypto.randomUUID(), kind: 'file' as const };
 		const value = {
 			filename: file.name,
@@ -155,6 +187,7 @@
 	async function erase(entry: Entry) {
 		if (!confirm($i18n.t('vault.delete') + ' ' + entry.label)) return;
 		await removeRecord(session, entry);
+		await discard(session, entry);
 		entries = entries.filter((e) => e !== entry);
 		attached = attached.filter((e) => e.id !== entry.id);
 		if (current.id === entry.id) newChat();
@@ -181,7 +214,7 @@
 		data.title = data.chat.title = current.label || content.slice(0, 70);
 		const saved = await saveRecord(session, current, current.revision, data.title, data);
 		documentData = data;
-		current = { ...current, label: data.title, revision: saved.revision };
+		current = { ...current, updated_at: Date.now(), label: data.title, revision: saved.revision };
 		entries = [current, ...entries.filter((e) => e.id !== current.id || e.kind !== 'chat')];
 		await scroll();
 	}
@@ -202,7 +235,10 @@
 					}
 				});
 			} else {
-				const text = await extractContentFromFile(file);
+				progress = file.name;
+				const text = await within(limits.extractSeconds, task.signal, () =>
+					extractContentFromFile(file)
+				);
 				if (!text || typeof text !== 'string' || text.includes('\u0000'))
 					throw new Error($i18n.t('vault.unsupported'));
 				parts[0].text += '\n\n' + text;
@@ -211,6 +247,8 @@
 		const context: { role: string; content: string | typeof parts }[] = messages
 			.filter((m) => ['user', 'assistant'].includes(m.role) && typeof m.content === 'string')
 			.map(({ role, content }) => ({ role, content }));
+		task.signal.throwIfAborted();
+		progress = '';
 		context.push({ role: 'user', content: parts.length === 1 ? parts[0].text : parts });
 		await append('user', draft, attached);
 		draft = '';
@@ -246,6 +284,17 @@
 		bind:value={query}
 		placeholder={$i18n.t('vault.search')}
 	/>
+	{#if limits}
+		{#key entries}
+			<Search
+				{session}
+				chats={entries.filter((e) => e.kind === 'chat')}
+				seconds={limits.searchSeconds}
+				disabled={busy}
+				jump={(entry, id, words) => run(() => selectChat(entry, id, words))}
+			/>
+		{/key}
+	{/if}
 	<div class="overflow-auto flex-1">
 		{#each chats as entry}
 			<div
@@ -347,10 +396,18 @@
 								on:click={() => run(() => download(entry))}>{entry.label}</button
 							>{/if}
 					{/each}
-					<div class="whitespace-pre-wrap break-words">
-						{typeof message.content === 'string'
-							? message.content
-							: JSON.stringify(message.content)}
+					<div
+						data-found={focusId === message.id ? 'yes' : undefined}
+						class="whitespace-pre-wrap break-words"
+					>
+						{#if focusId === message.id && typeof message.content === 'string'}
+							{#each highlight(message.content, focusQuery) as part}{#if part.hit}<mark
+										>{part.text}</mark
+									>{:else}{part.text}{/if}{/each}
+						{:else}
+							{typeof message.content === 'string'
+								? message.content
+								: JSON.stringify(message.content)}{/if}
 					</div>
 				</div>
 			{/each}
@@ -358,7 +415,13 @@
 	</div>
 	<div class="w-full max-w-3xl mx-auto px-4 pb-5 space-y-2">
 		{#if error}<p role="alert" class="text-red-500 text-sm">{error}</p>{/if}
-		{#if busy}<p role="status" class="text-sm">{$i18n.t('vault.working')}</p>
+		{#if busy}<p role="status" class="text-sm">
+				{$i18n.t('vault.working')}
+				{progress}
+				{#if progress}<button class={button} on:click={() => task.abort()}
+						>{$i18n.t('Cancel')}</button
+					>{/if}
+			</p>
 		{:else if !model}<p class="text-sm">{$i18n.t('vault.noModel')}</p>{/if}
 		<div class="rounded-2xl border border-base-200 dark:border-base-700 p-3 shadow-sm">
 			{#each attached as entry}

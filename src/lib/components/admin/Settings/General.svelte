@@ -1,4 +1,5 @@
 <script lang="ts">
+	import VaultLimits from '$lib/components/vault/VaultLimits.svelte';
 	import DOMPurify from 'dompurify';
 	import { v4 as uuidv4 } from 'uuid';
 
@@ -684,6 +685,7 @@
 					<Banners bind:banners locale={bannerLocale} />
 				</div>
 			</AdminSettingSection>
+			<VaultLimits />
 		{/if}
 	</div>
 
