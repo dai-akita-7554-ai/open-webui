@@ -12,6 +12,10 @@ class VaultLimits(BaseModel):
     sheetMB: int = Field(200, ge=1, le=500)
     imageMB: int = Field(30, ge=1, le=100)
     extractSeconds: int = Field(300, ge=1, le=1800)
+    webSeconds: int = Field(30, ge=1, le=300)
+    queries: int = Field(5, ge=1, le=20)
+    results: int = Field(10, ge=1, le=50)
+    webTotal: int = Field(300, ge=1, le=1800)
 
 
 async def vault_limits() -> VaultLimits:

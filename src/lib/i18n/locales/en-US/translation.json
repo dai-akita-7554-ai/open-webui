@@ -5256,5 +5256,16 @@
 	"vault.until": "To",
 	"vault.hits": "Matches",
 	"vault.timeout": "Time limit reached.",
-	"vault.tooLarge": "File size limit"
+	"vault.tooLarge": "File size limit",
+	"vault.limit.webSeconds": "Web search timeout (s)",
+	"vault.limit.queries": "Queries per turn",
+	"vault.limit.results": "Results per query",
+	"vault.limit.webTotal": "Web time per turn (s)",
+	"vault.ask": "Search for {{terms}}?",
+	"vault.external": "These terms will be sent to the external search provider.",
+	"vault.acceptThread": "OK (don’t ask again in this thread)",
+	"vault.askAgain": "Ask before searching again",
+	"vault.web": "Web search",
+	"vault.badPlan": "No valid search proposal. Retry or turn off web search.",
+	"vault.sources": "Searches and sources"
 }

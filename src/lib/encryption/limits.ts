@@ -6,4 +6,8 @@ export type Limits = {
 	sheetMB: number;
 	imageMB: number;
 	extractSeconds: number;
+	webSeconds: number;
+	queries: number;
+	results: number;
+	webTotal: number;
 };

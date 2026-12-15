@@ -5243,5 +5243,16 @@
 	"vault.until": "終了日",
 	"vault.hits": "検索結果",
 	"vault.timeout": "制限時間を超えました。",
-	"vault.tooLarge": "ファイルサイズの上限"
+	"vault.tooLarge": "ファイルサイズの上限",
+	"vault.limit.webSeconds": "Web検索（秒）",
+	"vault.limit.queries": "質問ごとの検索回数",
+	"vault.limit.results": "検索ごとの結果数",
+	"vault.limit.webTotal": "検索・取得の合計（秒）",
+	"vault.ask": "{{terms}}で検索してもいいですか？",
+	"vault.external": "表示された検索語を外部の検索サービスに送信します。",
+	"vault.acceptThread": "OK（このスレッドでは以後確認しない）",
+	"vault.askAgain": "以後の検索を再び確認する",
+	"vault.web": "Web検索",
+	"vault.badPlan": "検索語を生成できませんでした。再試行するか、Web検索をオフにしてください。",
+	"vault.sources": "検索語と出典"
 }

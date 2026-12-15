@@ -14,6 +14,16 @@
 	import { user } from '$lib/stores';
 	import { toast } from 'svelte-sonner';
 
+	import WebConsent from './WebConsent.svelte';
+	import {
+		proposal,
+		queriesFromReply,
+		sourceContext,
+		type Source,
+		type WebState
+	} from '$lib/encryption/web';
+	let consent: WebConsent;
+	let web: WebState = { enabled: false, remember: false };
 	import Search from './Search.svelte';
 	import { highlight } from '$lib/encryption/search';
 	import { discard } from '$lib/encryption/cache';
@@ -42,9 +52,11 @@
 		files?: { id?: string; file?: { id?: string }; name?: string }[];
 		model?: string;
 		timestamp?: number;
+		research?: { queries: string[]; sources: Source[] };
 	};
 	type History = { currentId: string | null; messages: Record<string, ChatMessage> };
 	let documentData: {
+		vaultWeb?: WebState;
 		title?: string;
 		chat: { history: History; title?: string; models?: string[] };
 	};
@@ -76,6 +88,7 @@
 	}
 
 	function newChat() {
+		web = { enabled: false, remember: false };
 		focusId = focusQuery = '';
 		current = { id: crypto.randomUUID(), kind: 'chat', label: '', revision: 0 };
 		documentData = { chat: { history: { currentId: null, messages: {} } } };
@@ -137,6 +150,10 @@
 		newChat();
 		current = { ...entry, revision: record.revision, label: record.label };
 		documentData = record.value;
+		web = {
+			enabled: documentData.vaultWeb?.enabled === true,
+			remember: documentData.vaultWeb?.remember === true
+		};
 		if (id && documentData.chat.history.messages[id]) {
 			if (!branch(documentData.chat.history).some((m) => m.id === id))
 				documentData.chat.history.currentId = id;
@@ -193,7 +210,12 @@
 		if (current.id === entry.id) newChat();
 	}
 
-	async function append(role: string, content: string, references: Entry[] = []) {
+	async function append(
+		role: string,
+		content: string,
+		references: Entry[] = [],
+		research?: ChatMessage['research']
+	) {
 		const id = crypto.randomUUID();
 		const data = structuredClone(documentData);
 		const h = data.chat.history;
@@ -203,6 +225,7 @@
 			role,
 			content,
 			model,
+			research,
 			timestamp: Math.floor(Date.now() / 1000),
 			parentId: h.currentId,
 			childrenIds: [],
@@ -212,11 +235,63 @@
 		h.currentId = id;
 		data.chat.models = [model];
 		data.title = data.chat.title = current.label || content.slice(0, 70);
-		const saved = await saveRecord(session, current, current.revision, data.title, data);
-		documentData = data;
-		current = { ...current, updated_at: Date.now(), label: data.title, revision: saved.revision };
-		entries = [current, ...entries.filter((e) => e.id !== current.id || e.kind !== 'chat')];
+		await persist(data);
 		await scroll();
+	}
+	async function persist(data: typeof documentData) {
+		data.vaultWeb = { ...web };
+		const saved = await saveRecord(
+			session,
+			current,
+			current.revision,
+			data.title ?? current.label,
+			data
+		);
+		documentData = data;
+		current = {
+			...current,
+			updated_at: Date.now(),
+			label: data.title ?? current.label,
+			revision: saved.revision
+		};
+		entries = [current, ...entries.filter((e) => e.id !== current.id || e.kind !== 'chat')];
+	}
+	async function webSetting(enabled: boolean) {
+		web = { enabled, remember: false };
+		if (current.revision) await persist(structuredClone(documentData));
+	}
+	async function research(): Promise<NonNullable<ChatMessage['research']>> {
+		let queries: string[] = [];
+		if (web.enabled) {
+			progress = $i18n.t('vault.web');
+			const plan = await vaultRequest<{ content: string }>(
+				'infer',
+				'POST',
+				{
+					proof: session.proof,
+					model,
+					messages: [{ role: 'user', content: proposal(draft, limits) }]
+				},
+				task.signal
+			);
+			try {
+				queries = queriesFromReply(plan.content, limits.queries);
+			} catch {
+				throw new Error($i18n.t('vault.badPlan'));
+			}
+			if (queries.length && !web.remember) {
+				const decision = await consent.ask(queries);
+				if (decision === 'cancel') queries = [];
+				if (decision === 'thread') web = { ...web, remember: true };
+			}
+		}
+		task.signal.throwIfAborted();
+		if (!queries.length) return { queries, sources: [] };
+		progress = $i18n.t('vault.web');
+		const sources = await within(limits.webTotal, task.signal, (signal) =>
+			vaultRequest<Source[]>('web', 'POST', { proof: session.proof, queries }, signal)
+		);
+		return { queries, sources };
 	}
 
 	async function send() {
@@ -244,20 +319,27 @@
 				parts[0].text += '\n\n' + text;
 			}
 		}
+		const evidence = await research();
+		parts[0].text += sourceContext(evidence.sources);
 		const context: { role: string; content: string | typeof parts }[] = messages
 			.filter((m) => ['user', 'assistant'].includes(m.role) && typeof m.content === 'string')
 			.map(({ role, content }) => ({ role, content }));
 		task.signal.throwIfAborted();
 		progress = '';
 		context.push({ role: 'user', content: parts.length === 1 ? parts[0].text : parts });
-		await append('user', draft, attached);
+		await append('user', draft, attached, evidence);
 		draft = '';
 		attached = [];
-		const reply = await vaultRequest<{ content: string }>('infer', 'POST', {
-			proof: session.proof,
-			model,
-			messages: context
-		});
+		const reply = await vaultRequest<{ content: string }>(
+			'infer',
+			'POST',
+			{
+				proof: session.proof,
+				model,
+				messages: context
+			},
+			task.signal
+		);
 		try {
 			await append('assistant', reply.content);
 		} catch (e) {
@@ -268,6 +350,7 @@
 	}
 </script>
 
+<WebConsent bind:this={consent} />
 <aside
 	class="{showList
 		? 'flex absolute inset-y-0 left-0 z-20 shadow-xl'
@@ -389,6 +472,29 @@
 						? 'ml-auto bg-base-100 dark:bg-base-800 rounded-2xl px-4 py-3 w-fit max-w-[90%]'
 						: ''}
 				>
+					{#if message.research?.queries.length || message.research?.sources.length}
+						<details class="text-sm py-2">
+							<summary class="cursor-pointer"
+								>{$i18n.t('vault.sources')} ({message.research.sources.length})</summary
+							>
+							<div class="py-2 break-words">{message.research.queries.join(' · ')}</div>
+							{#each message.research.sources as source, i}
+								<details class="pb-2 break-words">
+									<summary>[{i + 1}] {source.title}</summary>
+									{#if /^https?:\/\//i.test(source.url)}
+										<a
+											class="underline break-all"
+											rel="noopener noreferrer"
+											referrerpolicy="no-referrer"
+											target="_blank"
+											href={source.url}>{source.url}</a
+										>
+									{/if}
+									<p class="whitespace-pre-line">{source.text}</p>
+								</details>
+							{/each}
+						</details>
+					{/if}
 					{#each message.files ?? [] as file}
 						{@const entry = files.find((e) => e.id === (file.id ?? file.file?.id))}
 						{#if entry}<button
@@ -414,6 +520,22 @@
 		</div>
 	</div>
 	<div class="w-full max-w-3xl mx-auto px-4 pb-5 space-y-2">
+		<div class="flex items-center flex-wrap gap-3 text-sm">
+			<label
+				><input
+					type="checkbox"
+					checked={web.enabled}
+					disabled={busy}
+					on:change={(e) => run(() => webSetting(!web.enabled))}
+				/>
+				{$i18n.t('vault.web')}</label
+			>
+			{#if web.remember}<button
+					class="underline"
+					disabled={busy}
+					on:click={() => run(() => webSetting(true))}>{$i18n.t('vault.askAgain')}</button
+				>{/if}
+		</div>
 		{#if error}<p role="alert" class="text-red-500 text-sm">{error}</p>{/if}
 		{#if busy}<p role="status" class="text-sm">
 				{$i18n.t('vault.working')}
