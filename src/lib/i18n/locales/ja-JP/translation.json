@@ -5289,7 +5289,7 @@
 	"vault.plus5": "5分延長",
 	"vault.plus30": "30分延長",
 	"vault.clipped": "出力上限に達しました",
-	"vault.limit.documentMB": "ナレッジPDF（MB）",
+	"vault.limit.documentMB": "ナレッジの1ファイル（MB）",
 	"vault.limit.batchMB": "ナレッジ一括登録（MB）",
 	"vault.limit.indexSeconds": "1ファイル登録（秒）",
 	"vault.limit.embedSeconds": "ベクトル生成（秒）",
@@ -5304,5 +5304,6 @@
 	"vault.batchLimit": "ナレッジ名と一括登録の上限をご確認ください。",
 	"vault.missingDoc": "資料が見つかりません。選択し直してください。",
 	"vault.continue": "再開",
-	"vault.reselect": "再開には同じ原本を選択してください。"
+	"vault.reselect": "再開には同じ原本を選択してください。",
+	"vault.noWebResults": "検索結果を取得できませんでした。質問を言い換えるか、Web検索をオフにして再送してください。"
 }

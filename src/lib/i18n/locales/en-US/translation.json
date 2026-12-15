@@ -5302,7 +5302,7 @@
 	"vault.plus5": "Add 5 min",
 	"vault.plus30": "Add 30 min",
 	"vault.clipped": "Output truncated",
-	"vault.limit.documentMB": "Knowledge PDF (MB)",
+	"vault.limit.documentMB": "Knowledge file (MB)",
 	"vault.limit.batchMB": "Knowledge upload total (MB)",
 	"vault.limit.indexSeconds": "Indexing per file (s)",
 	"vault.limit.embedSeconds": "Embedding batch (s)",
@@ -5317,5 +5317,6 @@
 	"vault.batchLimit": "Check the collection name and upload limit.",
 	"vault.missingDoc": "One or more documents are missing. Reselect the collection.",
 	"vault.continue": "Resume",
-	"vault.reselect": "Reselect the original to resume."
+	"vault.reselect": "Reselect the original to resume.",
+	"vault.noWebResults": "No searchable text was returned. Try rephrasing or turn off web search to answer without it."
 }

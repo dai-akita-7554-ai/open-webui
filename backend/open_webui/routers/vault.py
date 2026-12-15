@@ -559,6 +559,7 @@ class Message(BaseModel):
 
 class Inference(Proof):
     model: str
+    purpose: Literal['answer', 'web_queries'] = 'answer'
     messages: list[Message] = Field(min_length=1)
 
 
@@ -573,10 +574,18 @@ async def infer(request: Request, form: Inference, user=Depends(owner), db: Asyn
     model = request.app.state.MODELS.get(form.model)
     if not model or model.get('pipe') or model.get('pipeline') or model.get('owned_by') == 'router':
         raise HTTPException(400, 'Select a direct model.')
+    # Restrict short, structured query planning to a single turn on compatible servers.
+    options = {}
+    if form.purpose == 'web_queries':
+        if len(form.messages) != 1 or form.messages[0].role != 'user' or not isinstance(form.messages[0].content, str):
+            raise HTTPException(422, 'Expected one search planning request')
+        if (model.get('openai') or {}).get('owned_by') == 'llamacpp' or model.get('provider') == 'llama.cpp':
+            options = {'chat_template_kwargs': {'enable_thinking': False}, 'temperature': 0}
     try:
         result = await dispatch_chat_completion(
             request,
             {
+                **options,
                 'model': form.model,
                 'stream': False,
                 'messages': [m.model_dump() for m in form.messages],

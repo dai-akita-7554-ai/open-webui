@@ -299,6 +299,7 @@
 				{
 					proof: session.proof,
 					model,
+					purpose: 'web_queries',
 					messages: [{ role: 'user', content: proposal(draft, limits) }]
 				},
 				task.signal
@@ -326,7 +327,8 @@
 			)
 		);
 		if (sources.some((s) => s.failed)) toast.warning($i18n.t('vault.pageFailed'));
-		if (urls.length && !sources.some((s) => s.text)) throw new Error($i18n.t('vault.pageFailed'));
+		if (!sources.some((s) => s.text.trim()))
+			throw new Error($i18n.t(urls.length ? 'vault.pageFailed' : 'vault.noWebResults'));
 		return { queries, sources };
 	}
 
