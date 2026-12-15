@@ -9,3 +9,12 @@ it('only forwards the exact distinct proposals within the limit', () => {
 	).toThrow();
 	expect(sourceContext([])).toBe('');
 });
+
+it('selects relevant passages far from the start of long documents', () => {
+	const test = {
+		title: 'paper',
+		url: 'https://example.org/',
+		text: 'x'.repeat(72000) + ' UNIQUEKEY'
+	};
+	expect(sourceContext([test], 'uniquekey')).toContain('UNIQUEKEY');
+});

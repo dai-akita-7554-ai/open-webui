@@ -29,6 +29,7 @@ from open_webui.utils.access_control import has_permission
 from open_webui.utils.auth import get_admin_user, get_human_user
 from open_webui.utils.chat import dispatch_chat_completion
 from open_webui.utils.models import get_all_models
+from open_webui.utils.vault_fetch import read_pages
 from open_webui.utils.vault_web import search_queries
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import delete, select, text, update
@@ -333,6 +334,8 @@ async def finish(form: Proof, user=Depends(owner), db: AsyncSession = Depends(ge
 
 
 class WebForm(Proof):
+    urls: list[str] = Field(default_factory=list, max_length=30)
+    expand: bool = False
     queries: list[str] = Field(max_length=20)
 
     @field_validator('queries')
@@ -359,13 +362,14 @@ async def web(form: WebForm, user=Depends(owner), db: AsyncSession = Depends(get
     ):
         raise HTTPException(403, 'Web access disabled')
     limits = await vault_limits()
-    if not form.queries or len(form.queries) > limits.queries:
+    if (not form.queries and not form.urls) or len(form.queries) > limits.queries or len(form.urls) > limits.pages:
         raise HTTPException(422, 'Check search limits')
-    if config.get('web.search.engine') != 'duckduckgo':
+    if form.queries and config.get('web.search.engine') != 'duckduckgo':
         raise HTTPException(409, 'Configure DuckDuckGo for encrypted search.')
     try:
         async with asyncio.timeout(limits.webTotal):
-            return await search_queries(form.queries, config, limits)
+            results = await search_queries(form.queries, config, limits)
+            return await read_pages(form.urls, results, form.expand, limits)
     except TimeoutError:
         raise HTTPException(504, 'Web timeout') from None
     except Exception:

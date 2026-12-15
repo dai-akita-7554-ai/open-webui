@@ -5267,5 +5267,18 @@
 	"vault.askAgain": "Ask before searching again",
 	"vault.web": "Web search",
 	"vault.badPlan": "No valid search proposal. Retry or turn off web search.",
-	"vault.sources": "Searches and sources"
+	"vault.sources": "Searches and sources",
+	"vault.limit.connectSeconds": "Web connection (s)",
+	"vault.limit.pageSeconds": "HTML download (s)",
+	"vault.limit.webPdfSeconds": "PDF download (s)",
+	"vault.limit.pageMB": "HTML per page (MB)",
+	"vault.limit.webPdfMB": "Web PDF (MB)",
+	"vault.limit.pages": "Pages per turn",
+	"vault.limit.parallel": "Simultaneous downloads",
+	"vault.expand": "Read result pages",
+	"vault.invalidUrls": "Enter HTTP(S) addresses. Maximum",
+	"vault.urls": "Read URLs",
+	"vault.enterUrls": "Space-separated URLs",
+	"vault.urlPrivacy": "Only the specified addresses are requested, including any redirects.",
+	"vault.pageFailed": "Some pages were unavailable or exceeded a limit."
 }

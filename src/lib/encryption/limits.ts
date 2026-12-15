@@ -10,4 +10,11 @@ export type Limits = {
 	queries: number;
 	results: number;
 	webTotal: number;
+	connectSeconds: number;
+	pageSeconds: number;
+	webPdfSeconds: number;
+	pageMB: number;
+	webPdfMB: number;
+	pages: number;
+	parallel: number;
 };

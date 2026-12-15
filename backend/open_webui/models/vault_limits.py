@@ -16,6 +16,13 @@ class VaultLimits(BaseModel):
     queries: int = Field(5, ge=1, le=20)
     results: int = Field(10, ge=1, le=50)
     webTotal: int = Field(300, ge=1, le=1800)
+    connectSeconds: int = Field(10, ge=1, le=60)
+    pageSeconds: int = Field(60, ge=1, le=600)
+    webPdfSeconds: int = Field(180, ge=1, le=900)
+    pageMB: int = Field(10, ge=1, le=50)
+    webPdfMB: int = Field(100, ge=1, le=250)
+    pages: int = Field(10, ge=1, le=30)
+    parallel: int = Field(3, ge=1, le=8)
 
 
 async def vault_limits() -> VaultLimits:

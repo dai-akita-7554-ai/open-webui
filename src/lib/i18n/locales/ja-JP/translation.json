@@ -5254,5 +5254,18 @@
 	"vault.askAgain": "以後の検索を再び確認する",
 	"vault.web": "Web検索",
 	"vault.badPlan": "検索語を生成できませんでした。再試行するか、Web検索をオフにしてください。",
-	"vault.sources": "検索語と出典"
+	"vault.sources": "検索語と出典",
+	"vault.limit.connectSeconds": "Web接続（秒）",
+	"vault.limit.pageSeconds": "HTML取得（秒）",
+	"vault.limit.webPdfSeconds": "Web PDF取得（秒）",
+	"vault.limit.pageMB": "HTML（MB）",
+	"vault.limit.webPdfMB": "Web PDF（MB）",
+	"vault.limit.pages": "質問ごとの取得ページ数",
+	"vault.limit.parallel": "同時取得数",
+	"vault.expand": "検索結果のページも取得",
+	"vault.invalidUrls": "HTTP(S)のURLを入力してください。最大件数",
+	"vault.urls": "Webページ取得",
+	"vault.enterUrls": "URLをスペースで区切って入力",
+	"vault.urlPrivacy": "入力したURLとそのリダイレクト先にサーバーがアクセスします。",
+	"vault.pageFailed": "取得できないページがありました。URLと上限をご確認ください。"
 }

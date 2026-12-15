@@ -22,6 +22,8 @@
 		type Source,
 		type WebState
 	} from '$lib/encryption/web';
+	let webUrls = '';
+	let expand = false;
 	let consent: WebConsent;
 	let web: WebState = { enabled: false, remember: false };
 	import Search from './Search.svelte';
@@ -88,6 +90,8 @@
 	}
 
 	function newChat() {
+		webUrls = '';
+		expand = false;
 		web = { enabled: false, remember: false };
 		focusId = focusQuery = '';
 		current = { id: crypto.randomUUID(), kind: 'chat', label: '', revision: 0 };
@@ -261,6 +265,9 @@
 		if (current.revision) await persist(structuredClone(documentData));
 	}
 	async function research(): Promise<NonNullable<ChatMessage['research']>> {
+		const urls = webUrls.trim().split(/\s+/).filter(Boolean);
+		if (urls.length > limits.pages || urls.some((u) => !/^https?:\/\//i.test(u)))
+			throw new Error($i18n.t('vault.invalidUrls') + ' ' + limits.pages);
 		let queries: string[] = [];
 		if (web.enabled) {
 			progress = $i18n.t('vault.web');
@@ -286,11 +293,18 @@
 			}
 		}
 		task.signal.throwIfAborted();
-		if (!queries.length) return { queries, sources: [] };
+		if (!queries.length && !urls.length) return { queries, sources: [] };
 		progress = $i18n.t('vault.web');
 		const sources = await within(limits.webTotal, task.signal, (signal) =>
-			vaultRequest<Source[]>('web', 'POST', { proof: session.proof, queries }, signal)
+			vaultRequest<Source[]>(
+				'web',
+				'POST',
+				{ proof: session.proof, queries, urls, expand: expand && queries.length > 0 },
+				signal
+			)
 		);
+		if (sources.some((s) => s.failed)) toast.warning($i18n.t('vault.pageFailed'));
+		if (urls.length && !sources.some((s) => s.text)) throw new Error($i18n.t('vault.pageFailed'));
 		return { queries, sources };
 	}
 
@@ -320,7 +334,7 @@
 			}
 		}
 		const evidence = await research();
-		parts[0].text += sourceContext(evidence.sources);
+		parts[0].text += sourceContext(evidence.sources, draft);
 		const context: { role: string; content: string | typeof parts }[] = messages
 			.filter((m) => ['user', 'assistant'].includes(m.role) && typeof m.content === 'string')
 			.map(({ role, content }) => ({ role, content }));
@@ -328,6 +342,7 @@
 		progress = '';
 		context.push({ role: 'user', content: parts.length === 1 ? parts[0].text : parts });
 		await append('user', draft, attached, evidence);
+		webUrls = '';
 		draft = '';
 		attached = [];
 		const reply = await vaultRequest<{ content: string }>(
@@ -480,7 +495,14 @@
 							<div class="py-2 break-words">{message.research.queries.join(' · ')}</div>
 							{#each message.research.sources as source, i}
 								<details class="pb-2 break-words">
-									<summary>[{i + 1}] {source.title}</summary>
+									<summary
+										>[{i + 1}] {source.title}
+										{source.failed
+											? $i18n.t('vault.pageFailed')
+											: source.truncated
+												? '…'
+												: ''}</summary
+									>
 									{#if /^https?:\/\//i.test(source.url)}
 										<a
 											class="underline break-all"
@@ -530,6 +552,24 @@
 				/>
 				{$i18n.t('vault.web')}</label
 			>
+			{#if web.enabled}<label
+					><input type="checkbox" disabled={busy} bind:checked={expand} />
+					{$i18n.t('vault.expand')}</label
+				>{/if}
+			<details class="min-w-0 flex-auto">
+				<summary class="cursor-pointer">{$i18n.t('vault.urls')}{webUrls.trim() ? ' ✓' : ''}</summary
+				>
+				<input
+					type="text"
+					disabled={busy}
+					class="w-full mt-2 bg-transparent p-2 rounded-lg border"
+					bind:value={webUrls}
+					placeholder={$i18n.t('vault.enterUrls')}
+					autocomplete="off"
+					spellcheck="false"
+				/>
+				<p class="text-xs my-1">{$i18n.t('vault.urlPrivacy')}</p>
+			</details>
 			{#if web.remember}<button
 					class="underline"
 					disabled={busy}
