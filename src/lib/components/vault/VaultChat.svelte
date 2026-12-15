@@ -9,7 +9,8 @@
 		vaultRequest,
 		type Entry
 	} from '$lib/apis/vault';
-	import { decode, encode, type Unlock } from '$lib/encryption/vault';
+	import { saveAttachment, readAttachment } from '$lib/encryption/attachment';
+	import { encode, type Unlock } from '$lib/encryption/vault';
 	import { extract, selectAttachment } from '$lib/encryption/knowledge';
 	import Knowledge from './Knowledge.svelte';
 	let knowledge: Knowledge;
@@ -191,12 +192,15 @@
 		if (!generated && file.size > max * 1e6)
 			throw new Error($i18n.t('vault.tooLarge') + ' ' + max + ' MB');
 		const ref = { id: crypto.randomUUID(), kind: 'file' as const };
-		const value = {
-			filename: file.name,
-			meta: { content_type: file.type },
-			bytes: encode(new Uint8Array(await file.arrayBuffer()))
-		};
-		const saved = await saveRecord(session, ref, 0, file.name, value);
+		const saved = await saveAttachment(
+			session,
+			ref,
+			file,
+			(percent) => {
+				progress = file.name + ' · ' + percent + '%';
+			},
+			generated ? undefined : task.signal
+		);
 		const entry = { ...ref, label: file.name, revision: saved.revision };
 		entries = [entry, ...entries];
 		return entry;
@@ -207,10 +211,7 @@
 	}
 
 	async function loadFile(entry: Entry) {
-		const { value } = await readRecord(session, entry);
-		return new File([decode(value.bytes)], value.filename, {
-			type: value.meta?.content_type || ''
-		});
+		return readAttachment(session, entry);
 	}
 
 	async function download(entry: Entry) {

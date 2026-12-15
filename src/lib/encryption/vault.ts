@@ -157,3 +157,23 @@ export async function decryptField(
 	);
 	return JSON.parse(new TextDecoder().decode(bytes));
 }
+
+export function sealChunk(
+	session: Unlock,
+	id: string,
+	index: number,
+	size: number,
+	bytes: Uint8Array
+) {
+	return seal(session.key, context([session.owner, 'attachment', id, index, size]), bytes);
+}
+
+export function openChunk(
+	session: Unlock,
+	id: string,
+	index: number,
+	size: number,
+	packet: string
+) {
+	return open(session.key, context([session.owner, 'attachment', id, index, size]), packet);
+}

@@ -207,6 +207,133 @@ async def read_record(kind: Kind, item_id: str, user=Depends(owner), db: AsyncSe
     return {'payload': record.payload, 'label': record.label, 'revision': record.revision}
 
 
+async def attachment_limit(user):
+    if user.role != 'admin' and not await has_permission(
+        user.id, 'chat.file_upload', await Config.get('user.permissions')
+    ):
+        raise HTTPException(403)
+    limit = await Config.get('rag.file.max_size')
+    configured = await vault_limits()
+    maximum = max(configured.pdfMB, configured.textMB, configured.imageMB, configured.sheetMB) * 1_000_000
+    return min(maximum, int(limit) * 1024 * 1024) if limit else maximum
+
+
+CHUNK_BYTES = 2_000_000
+
+
+class AttachmentChunk(Proof):
+    position: int = Field(ge=0, lt=250)
+    size: int = Field(gt=0, le=500_000_000)
+    ciphertext: str = Field(max_length=2_666_704)
+    label: str | None = Field(default=None, max_length=8192)
+    manifest: str | None = Field(default=None, max_length=65536)
+
+    @field_validator('ciphertext', 'label', 'manifest')
+    @classmethod
+    def valid_packet(cls, value):
+        if value is not None and decoded_size(value) < 29:
+            raise ValueError('Invalid encrypted attachment')
+        return value
+
+
+def chunk_id(file_id, position):
+    return f'{file_id}.{position:03d}'
+
+
+@router.put('/attachments/{file_id}')
+async def store_chunk(
+    file_id: UUID, form: AttachmentChunk, user=Depends(owner), db: AsyncSession = Depends(get_async_session)
+):
+    # Only publish the file after every encrypted part arrived.
+    await Chats.require_chat_creation_permission(user.id)
+    if form.size > await attachment_limit(user):
+        raise HTTPException(413, 'Attachment too large')
+    remaining = form.size - form.position * CHUNK_BYTES
+    final = remaining <= CHUNK_BYTES
+    if remaining <= 0 or decoded_size(form.ciphertext) != min(remaining, CHUNK_BYTES) + 28:
+        raise HTTPException(422, 'Invalid chunk size')
+    if (form.label is not None) != final or (form.manifest is not None) != final:
+        raise HTTPException(422, 'Invalid file manifest')
+    await authorize(db, user.id, form, migrating=False)
+    now = time.time_ns() // 1_000_000
+    if not form.position:
+        await db.execute(
+            delete(VaultRecord)
+            .filter_by(user_id=user.id, kind='staging')
+            .where(VaultRecord.updated_at < now - 86_400_000)
+        )
+    if final:
+        parts = (
+            (
+                await db.execute(
+                    select(VaultRecord.id)
+                    .filter_by(user_id=user.id, kind='staging', revision=form.size)
+                    .where(VaultRecord.id.startswith(str(file_id) + '.'))
+                    .order_by(VaultRecord.id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if parts != [chunk_id(file_id, i) for i in range(form.position)]:
+            conflict()
+        if parts:
+            promoted = await db.execute(
+                update(VaultRecord)
+                .filter_by(user_id=user.id, kind='staging', revision=form.size)
+                .where(VaultRecord.id.in_(parts))
+                .values(kind='chunk', revision=1)
+            )
+            if promoted.rowcount != len(parts):
+                conflict()
+        db.add(
+            VaultRecord(
+                user_id=user.id,
+                kind='file',
+                id=str(file_id),
+                revision=1,
+                label=form.label,
+                payload=form.manifest,
+                updated_at=now,
+            )
+        )
+    db.add(
+        VaultRecord(
+            user_id=user.id,
+            kind='chunk' if final else 'staging',
+            id=chunk_id(file_id, form.position),
+            revision=1 if final else form.size,
+            label='',
+            payload=form.ciphertext,
+            updated_at=now,
+        )
+    )
+    await commit(db)
+    return True
+
+
+@router.get('/attachments/{file_id}/{position}')
+async def read_chunk(file_id: UUID, position: int, user=Depends(owner), db: AsyncSession = Depends(get_async_session)):
+    part = await db.get(VaultRecord, (user.id, 'chunk', chunk_id(file_id, position)))
+    if not part:
+        raise HTTPException(404)
+    return part.payload
+
+
+@router.delete('/attachments/{file_id}')
+async def abandon_upload(
+    file_id: UUID, form: Proof, user=Depends(owner), db: AsyncSession = Depends(get_async_session)
+):
+    await authorize(db, user.id, form, migrating=False)
+    await db.execute(
+        delete(VaultRecord)
+        .filter_by(user_id=user.id, kind='staging')
+        .where(VaultRecord.id.startswith(str(file_id) + '.'))
+    )
+    await db.commit()
+    return True
+
+
 @router.put('/records/{kind}/{item_id}')
 async def save_record(
     kind: Kind, item_id: str, form: RecordForm, user=Depends(owner), db: AsyncSession = Depends(get_async_session)
@@ -214,15 +341,7 @@ async def save_record(
     if not form.source_hash:
         await Chats.require_chat_creation_permission(user.id)
         if kind == 'file':
-            if user.role != 'admin' and not await has_permission(
-                user.id, 'chat.file_upload', await Config.get('user.permissions')
-            ):
-                raise HTTPException(403)
-            limit = await Config.get('rag.file.max_size')
-            configured = await vault_limits()
-            maximum = max(configured.pdfMB, configured.textMB, configured.imageMB, configured.sheetMB) * 1_000_000
-            if limit:
-                maximum = min(maximum, int(limit) * 1024 * 1024)
+            maximum = await attachment_limit(user)
             if decoded_size(form.payload) > maximum * 4 // 3 + 4096:
                 raise HTTPException(413, 'Attachment too large')
     await authorize(db, user.id, form, migrating=bool(form.source_hash))
@@ -261,6 +380,12 @@ async def remove_record(
     )
     if not result.rowcount:
         conflict()
+    if kind == 'file':
+        await db.execute(
+            delete(VaultRecord)
+            .filter_by(user_id=user.id, kind='chunk')
+            .where(VaultRecord.id.startswith(item_id + '.', autoescape=True))
+        )
     await db.commit()
     return True
 
