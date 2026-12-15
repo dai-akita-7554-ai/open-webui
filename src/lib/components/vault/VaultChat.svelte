@@ -309,7 +309,7 @@
 			}
 			if (queries.length && !web.remember) {
 				const decision = await consent.ask(queries);
-				if (decision === 'cancel') queries = [];
+				if (decision === 'cancel') return { queries: [], sources: [] };
 				if (decision === 'thread') web = { ...web, remember: true };
 			}
 		}
