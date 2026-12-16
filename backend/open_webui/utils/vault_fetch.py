@@ -126,10 +126,10 @@ async def fetch_one(value, limits):
             await proc.wait()
 
 
-async def read_pages(urls, results, expand, limits):
+async def read_pages(urls, results, limits):
     budget = asyncio.Semaphore(limits.parallel)
     sources = {row['url']: row for row in results}
-    selected = list(dict.fromkeys([*urls, *(sources if expand else [])]))[: limits.pages]
+    selected = list(dict.fromkeys([*urls, *sources]))[: limits.pages]
 
     async def read(url):
         async with budget:

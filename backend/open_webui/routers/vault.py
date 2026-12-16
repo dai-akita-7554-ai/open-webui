@@ -498,7 +498,8 @@ async def python_lease(form: RunLease, user=Depends(owner), db: AsyncSession = D
 
 class WebForm(Proof):
     urls: list[str] = Field(default_factory=list, max_length=30)
-    expand: bool = False
+    # Accept older clients that still send this flag. Fetching result pages is automatic.
+    expand: bool = Field(default=True, deprecated=True)
     queries: list[str] = Field(max_length=20)
 
     @field_validator('queries')
@@ -532,7 +533,7 @@ async def web(form: WebForm, user=Depends(owner), db: AsyncSession = Depends(get
     try:
         async with asyncio.timeout(limits.webTotal):
             results = await search_queries(form.queries, config, limits)
-            return await read_pages(form.urls, results, form.expand, limits)
+            return await read_pages(form.urls, results, limits)
     except TimeoutError:
         raise HTTPException(504, 'Web timeout') from None
     except Exception:

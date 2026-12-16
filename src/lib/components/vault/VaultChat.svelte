@@ -34,7 +34,6 @@
 		type WebState
 	} from '$lib/encryption/web';
 	let webUrls = '';
-	let expand = false;
 	let consent: WebConsent;
 	let web: WebState = { enabled: false, remember: false };
 	import Search from './Search.svelte';
@@ -107,7 +106,6 @@
 		selection = [];
 		pythonMode = false;
 		webUrls = '';
-		expand = false;
 		web = { enabled: false, remember: false };
 		focusId = focusQuery = '';
 		current = { id: crypto.randomUUID(), kind: 'chat', label: '', revision: 0 };
@@ -325,7 +323,7 @@
 			vaultRequest<Source[]>(
 				'web',
 				'POST',
-				{ proof: session.proof, queries, urls, expand: expand && queries.length > 0 },
+				{ proof: session.proof, queries, urls },
 				signal
 			)
 		);
@@ -669,12 +667,8 @@
 					disabled={busy}
 					on:change={(e) => run(() => webSetting(!web.enabled))}
 				/>
-				{$i18n.t('vault.web')}</label
+				{$i18n.t('vault.webWithPages')}</label
 			>
-			{#if web.enabled}<label
-					><input type="checkbox" disabled={busy} bind:checked={expand} />
-					{$i18n.t('vault.expand')}</label
-				>{/if}
 			<details class="min-w-0 flex-auto">
 				<summary class="cursor-pointer">{$i18n.t('vault.urls')}{webUrls.trim() ? ' ✓' : ''}</summary
 				>
