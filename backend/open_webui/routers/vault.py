@@ -33,7 +33,9 @@ from open_webui.utils import system_guide
 from open_webui.utils.models import check_model_access, get_all_models
 from open_webui.utils.vault_embedding import embed
 from open_webui.utils.vault_fetch import read_pages
+from open_webui.utils.vault_stream import answer_stream
 from open_webui.utils.vault_web import search_queries
+from starlette.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import delete, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
@@ -560,6 +562,7 @@ class Message(BaseModel):
 
 
 class Inference(Proof):
+    stream: bool = False
     model: str
     purpose: Literal['answer', 'web_queries', 'guide'] = 'answer'
     messages: list[Message] = Field(min_length=1)
@@ -600,11 +603,15 @@ async def infer(request: Request, form: Inference, user=Depends(owner), db: Asyn
             {
                 **options,
                 'model': form.model,
-                'stream': False,
+                'stream': form.stream and form.purpose == 'answer',
                 'messages': messages,
             },
             user,
         )
+        if isinstance(result, StreamingResponse):
+            if not form.stream or result.status_code >= 400:
+                raise ValueError()
+            return answer_stream(result)
         content = result['choices'][0]['message']['content']
         if not isinstance(content, str):
             raise ValueError()

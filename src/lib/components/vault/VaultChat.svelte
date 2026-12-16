@@ -2,6 +2,7 @@
 	import { createEventDispatcher, getContext, onMount, onDestroy, tick } from 'svelte';
 	import { getModels } from '$lib/apis';
 	import {
+		streamAnswer,
 		listRecords,
 		readRecord,
 		removeRecord,
@@ -55,19 +56,39 @@
 	let model = '';
 	let query = '';
 	let current: Entry;
-	type ChatMessage = {
-		id: string;
-		role: string;
-		content: string;
-		parentId: string | null;
-		childrenIds: string[];
-		files?: { id?: string; file?: { id?: string }; name?: string }[];
-		model?: string;
-		timestamp?: number;
-		python?: string;
-		research?: { queries: string[]; sources: Source[] };
-	};
-	type History = { currentId: string | null; messages: Record<string, ChatMessage> };
+	import {
+		branch,
+		branches,
+		leafOf,
+		type History,
+		type ChatMessage
+	} from '$lib/encryption/history';
+	import { copyToClipboard } from '$lib/utils';
+	import Answer from './Answer.svelte';
+	import Textarea from '../common/Textarea.svelte';
+	import Selector from '../common/Selector.svelte';
+	import SendButton from '../chat/MessageInput/SendButton.svelte';
+	import Dropdown from '../common/Dropdown.svelte';
+	import DropdownMenu from '../common/DropdownMenu.svelte';
+	import ChatTitle from '../layout/Sidebar/ChatTitle.svelte';
+	import SearchInput from '../layout/Sidebar/SearchInput.svelte';
+	import Section from '../layout/Sidebar/Section.svelte';
+	import PencilSquare from '../icons/PencilSquare.svelte';
+	import Sidebar from '../icons/Sidebar.svelte';
+	import LockClosed from '../icons/LockClosed.svelte';
+	import EllipsisHorizontal from '../icons/EllipsisHorizontal.svelte';
+	import Pencil from '../icons/Pencil.svelte';
+	import Trash from '../icons/Trash.svelte';
+	import Plus from '../icons/Plus.svelte';
+	import GlobeAlt from '../icons/GlobeAlt.svelte';
+	import AdjustmentsHorizontal from '../icons/AdjustmentsHorizontal.svelte';
+	import Clipboard from '../icons/Clipboard.svelte';
+	import ArrowPath from '../icons/ArrowPath.svelte';
+	import ChevronLeft from '../icons/ChevronLeft.svelte';
+	import ChevronRight from '../icons/ChevronRight.svelte';
+	import XMark from '../icons/XMark.svelte';
+	import Settings from '../icons/Settings.svelte';
+	import Stop from '../icons/Stop.svelte';
 	let documentData: {
 		vaultWeb?: WebState;
 		vaultDocuments?: string[];
@@ -75,12 +96,25 @@
 		chat: { history: History; title?: string; models?: string[] };
 	};
 	let draft = '';
-	let composing = false;
+	let editing: ChatMessage | undefined;
+	let editText = '';
+	let renaming = '';
+	let newTitle = '';
+	let collapsed = false;
+	let toolsOpen = false;
+	let partial = '';
+	let generating = false;
+	let stopped = false;
+	let canStop = false;
+	let filePicker: HTMLInputElement;
+	$: groups = branches(history);
 	let busy = false;
 	let attached: Entry[] = [];
 	let messagesPane: HTMLElement;
 	let showList = false;
 	let error = '';
+	const icon =
+		'inline-flex shrink-0 items-center justify-center rounded-lg size-8 hover:bg-base-1000/5 dark:hover:bg-base-0/5 text-base-500 hover:text-base-800 dark:hover:text-base-100 disabled:opacity-40';
 	const button =
 		'rounded-xl px-3 py-2 text-sm hover:bg-base-100 dark:hover:bg-base-800 disabled:opacity-50';
 	$: history = documentData?.chat?.history;
@@ -90,19 +124,42 @@
 		(e) => e.kind === 'chat' && e.label.toLowerCase().includes(query.toLowerCase())
 	);
 
-	function branch(history: History) {
-		const items: ChatMessage[] = [];
-		const seen = new Set();
-		let id = history?.currentId;
-		while (id && history.messages[id] && !seen.has(id)) {
-			seen.add(id);
-			items.push(history.messages[id]);
-			id = history.messages[id].parentId;
+	async function rename(entry: Entry) {
+		const title = newTitle.trim();
+		if (!title) return;
+		if (current.id === entry.id) {
+			const data = structuredClone(documentData);
+			data.title = data.chat.title = title;
+			await persist(data);
+		} else {
+			const row = await readRecord(session, entry);
+			row.value.title = row.value.chat.title = title;
+			const saved = await saveRecord(session, entry, row.revision, title, row.value);
+			entries = entries.map((e) =>
+				e === entry ? { ...entry, label: title, revision: saved.revision } : e
+			);
 		}
-		return items.reverse();
+		renaming = '';
+		query = '';
+	}
+
+	async function navigate(id: string) {
+		const data = structuredClone(documentData);
+		data.chat.history.currentId = leafOf(groups, id);
+		await persist(data);
+		focusId = '';
+		editing = undefined;
+		editText = '';
+	}
+
+	async function copy(text: string) {
+		if (await copyToClipboard(text)) toast.success($i18n.t('Copied to clipboard'));
 	}
 
 	function newChat() {
+		editing = editParent = undefined;
+		editText = renaming = newTitle = partial = '';
+		toolsOpen = stopped = false;
 		selection = [];
 		pythonMode = false;
 		webUrls = '';
@@ -126,6 +183,7 @@
 		error = '';
 		task = new AbortController();
 		busy = true;
+		stopped = false;
 		try {
 			await action();
 		} catch (e) {
@@ -141,8 +199,18 @@
 						? e.message
 						: $i18n.t('vault.failed');
 		} finally {
-			busy = false;
-			progress = '';
+			busy = generating = canStop = false;
+			progress = partial = '';
+			await tick();
+			if (
+				!showList &&
+				!editing &&
+				!toolsOpen &&
+				window.matchMedia('(pointer: fine)').matches &&
+				!document.querySelector('dialog[open]')
+			) {
+				document.getElementById('chat-input')?.focus({ preventScroll: true });
+			}
 		}
 	}
 
@@ -207,6 +275,7 @@
 		return entry;
 	}
 	async function attach(file: File) {
+		canStop = true;
 		const entry = await storeFile(file);
 		attached = [...attached, entry];
 	}
@@ -239,12 +308,14 @@
 		content: string,
 		references: Entry[] = [],
 		research?: ChatMessage['research'],
-		pythonCode?: string
+		pythonCode?: string,
+		parentId = documentData.chat.history.currentId,
+		original?: ChatMessage
 	) {
 		const id = crypto.randomUUID();
 		const data = structuredClone(documentData);
 		const h = data.chat.history;
-		const parent = h.currentId ? h.messages[h.currentId] : null;
+		const parent = parentId ? h.messages[parentId] : null;
 		h.messages[id] = {
 			id,
 			role,
@@ -253,9 +324,11 @@
 			research,
 			python: pythonCode,
 			timestamp: Math.floor(Date.now() / 1000),
-			parentId: h.currentId,
+			parentId,
+			...(role === 'user' ? { pythonMode, urls: webUrls } : {}),
+			...(original ? { model: original.model } : {}),
 			childrenIds: [],
-			files: references.map((e) => ({ id: e.id, name: e.label }))
+			files: original?.files ?? references.map((e) => ({ id: e.id, name: e.label }))
 		};
 		if (parent) parent.childrenIds = [...(parent.childrenIds ?? []), id];
 		h.currentId = id;
@@ -320,12 +393,7 @@
 		if (!queries.length && !urls.length) return { queries, sources: [] };
 		progress = $i18n.t('vault.web');
 		const sources = await within(limits.webTotal, task.signal, (signal) =>
-			vaultRequest<Source[]>(
-				'web',
-				'POST',
-				{ proof: session.proof, queries, urls },
-				signal
-			)
+			vaultRequest<Source[]>('web', 'POST', { proof: session.proof, queries, urls }, signal)
 		);
 		if (sources.some((s) => s.failed)) toast.warning($i18n.t('vault.pageFailed'));
 		if (!sources.some((s) => s.text.trim()))
@@ -340,10 +408,60 @@
 		attached = [];
 		pythonMode = false;
 	}
-	async function send() {
-		if (!draft.trim() || !model) return;
+	async function saveEdit(message: ChatMessage) {
+		if (!editText.trim()) return;
+		if (message.role === 'user') {
+			if (draft.trim() || attached.length || webUrls.trim())
+				throw Error($i18n.t('vault.draftBusy'));
+			attached = references(message);
+			draft = editText;
+			webUrls = message.urls ?? '';
+			pythonMode = message.pythonMode ?? false;
+			editing = undefined;
+			editText = '';
+			editParent = message;
+			await send();
+		} else {
+			await append('assistant', editText, [], undefined, undefined, message.parentId, message);
+			editing = undefined;
+			editText = '';
+		}
+	}
+
+	function references(message: ChatMessage) {
+		return (message.files ?? []).map((ref) => {
+			const entry = files.find((e) => e.id === (ref.id ?? ref.file?.id));
+			if (!entry) throw Error($i18n.t('vault.missingFile'));
+			return entry;
+		});
+	}
+
+	let editParent: ChatMessage | undefined;
+	async function send(retry?: ChatMessage) {
+		const question = retry?.content ?? draft;
+		if (typeof question !== 'string') throw Error($i18n.t('vault.invalid'));
+		if (!question.trim() || !model) return;
+		const inputs = retry ? references(retry) : attached;
+		const codeMode = retry ? retry.pythonMode : pythonMode;
+		const parentId = retry ? retry.parentId : editParent ? editParent.parentId : history.currentId;
+		const previous = branch(history, parentId);
+		focusId = '';
+		canStop = true;
+		toolsOpen = false;
+		async function saveQuestion(evidence?: ChatMessage['research']) {
+			task.signal.throwIfAborted();
+			if (retry) return;
+			canStop = false;
+			await append('user', question, inputs, evidence, undefined, parentId);
+			editParent = undefined;
+			webUrls = draft = '';
+			attached = [];
+		}
 		// Resolve help before external searches or opening selected private material.
-		if (web.enabled || webUrls.trim() || selection.length || attached.length || pythonMode) {
+		if (
+			!retry &&
+			(web.enabled || webUrls.trim() || selection.length || inputs.length || codeMode)
+		) {
 			const { content } = await vaultRequest<{ content: string }>(
 				'infer',
 				'POST',
@@ -351,13 +469,12 @@
 					proof: session.proof,
 					model,
 					purpose: 'guide',
-					messages: [{ role: 'user', content: draft }]
+					messages: [{ role: 'user', content: question }]
 				},
 				task.signal
 			);
 			if (content) {
-				await append('user', draft);
-				draft = '';
+				await saveQuestion();
 				await append('assistant', content);
 				return;
 			}
@@ -365,15 +482,15 @@
 		const parts: [
 			{ type: 'text'; text: string },
 			...{ type: 'image_url'; image_url: { url: string } }[]
-		] = [{ type: 'text', text: draft }];
-		if (pythonMode) {
+		] = [{ type: 'text', text: question }];
+		if (codeMode) {
 			parts[0].text +=
 				'\nWrite a single fenced python code block to perform the task in Pyodide. Inputs in /input: ' +
-				JSON.stringify(attached.map((f) => f.label)) +
+				JSON.stringify(inputs.map((f) => f.label)) +
 				'. Use numpy, scipy, pandas, matplotlib (Agg), openpyxl or standard library. Save outputs to /output. Show the code, do not claim to have run it.';
 		}
 		const documents: Source[] = [];
-		for (const entry of pythonMode ? [] : attached) {
+		for (const entry of codeMode ? [] : inputs) {
 			const file = await loadFile(entry);
 			if (['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(file.type)) {
 				parts.push({
@@ -387,49 +504,69 @@
 				const pages = await within(limits.extractSeconds, task.signal, (s) => extract(file, s));
 				if (!pages.length) throw Error($i18n.t('vault.unsupported'));
 				if (pages.length > 12 || pages.reduce((n, p) => n + p.text.length, 0) > 12000) {
-					documents.push(...(await selectAttachment(pages, entry.label, draft, limits.topK)));
+					documents.push(...(await selectAttachment(pages, entry.label, question, limits.topK)));
 				} else {
 					parts[0].text += '\n\n' + pages.map((p) => p.text).join('\n');
 				}
 			}
 		}
-		if (selection.length) {
+		if (!retry && selection.length) {
 			progress = $i18n.t('vault.knowledge');
-			documents.push(...(await knowledge.lookup(draft, task.signal, (v) => (progress = v))));
+			documents.push(...(await knowledge.lookup(question, task.signal, (v) => (progress = v))));
 		}
-		const evidence = await research();
-		evidence.sources = [...documents, ...evidence.sources];
-		parts[0].text += sourceContext(evidence.sources, draft);
-		const context: { role: string; content: string | typeof parts }[] = messages
+		const evidence = retry
+			? { queries: retry.research?.queries ?? [], sources: retry.research?.sources ?? [] }
+			: await research();
+		if (!retry) evidence.sources = [...documents, ...evidence.sources];
+		parts[0].text += sourceContext(evidence.sources, question);
+		const context: { role: string; content: string | typeof parts }[] = previous
 			.filter((m) => ['user', 'assistant'].includes(m.role) && typeof m.content === 'string')
 			.map(({ role, content }) => ({ role, content }));
 		task.signal.throwIfAborted();
 		progress = '';
 		context.push({ role: 'user', content: parts.length === 1 ? parts[0].text : parts });
-		await append('user', draft, attached, evidence);
-		webUrls = '';
-		draft = '';
-		attached = [];
-		const reply = await vaultRequest<{ content: string }>(
-			'infer',
-			'POST',
-			{
-				proof: session.proof,
-				model,
-				messages: context
-			},
-			task.signal
-		);
+		await saveQuestion(evidence);
+		const target = retry?.id ?? documentData.chat.history.currentId;
+		task.signal.throwIfAborted();
+		generating = canStop = true;
+		await scroll();
+		let answer = '';
 		try {
-			await append('assistant', reply.content);
+			answer = await streamAnswer(
+				{ proof: session.proof, model, messages: context },
+				task.signal,
+				(text) => {
+					const follow =
+						messagesPane &&
+						messagesPane.scrollHeight - messagesPane.clientHeight - messagesPane.scrollTop < 96;
+					partial = text;
+					if (follow) void scroll();
+				}
+			);
+		} catch (e) {
+			if (!task.signal.aborted) throw e;
+			stopped = true;
+			return;
+		}
+		canStop = generating = false;
+		try {
+			await append('assistant', answer, [], undefined, undefined, target);
 		} catch (e) {
 			toast.error($i18n.t('vault.unsaved'));
-			draft = reply.content;
+			if (!draft) draft = answer;
 			throw e;
 		}
 	}
 </script>
 
+<svelte:window
+	on:keydown={(e) => {
+		if (e.key === 'Escape' && !document.querySelector('dialog[open]')) {
+			toolsOpen = false;
+			showList = false;
+		}
+	}}
+/>
 <WebConsent bind:this={consent} />
 {#if limits}<Python
 		bind:this={python}
@@ -439,22 +576,42 @@
 		{loadFile}
 		save={savePython}
 	/>{/if}
+{#if showList}
+	<button
+		aria-label={$i18n.t('Close')}
+		class="absolute inset-0 z-20 bg-black/30 md:hidden"
+		on:click={() => (showList = false)}
+	></button>
+{/if}
 <aside
-	class="{showList
-		? 'flex absolute inset-y-0 left-0 z-20 shadow-xl'
-		: 'hidden'} md:static md:flex w-64 flex-col p-3 gap-2 bg-base-50 dark:bg-base-950"
+	class="h-full shrink-0 flex-col bg-base-50 dark:bg-base-950 border-e border-base-200/50 dark:border-base-800 w-64 max-w-[88vw] {showList
+		? 'flex absolute inset-y-0 left-0 z-30 shadow-xl'
+		: 'hidden'} md:static md:shadow-none {collapsed ? 'md:hidden' : 'md:flex'}"
 >
-	<div class="flex items-center justify-between">
-		<button class={button} disabled={busy} on:click={newChat}>＋ {$i18n.t('New Chat')}</button>
-		<button class="md:hidden p-2" on:click={() => (showList = false)} aria-label={$i18n.t('Close')}
-			>✕</button
+	<div class="flex items-center justify-between px-3 pt-3 pb-2">
+		<span class="font-semibold px-1">Open WebUI</span>
+		<button
+			class={icon}
+			aria-label={$i18n.t('Close')}
+			on:click={() => {
+				showList = false;
+				collapsed = true;
+			}}><Sidebar className="size-5" /></button
 		>
 	</div>
-	<input
-		class="bg-transparent rounded-lg p-2 text-sm border border-base-200 dark:border-base-700"
-		bind:value={query}
-		placeholder={$i18n.t('vault.search')}
-	/>
+	<div class="px-2">
+		<button class="{button} flex items-center gap-2.5 w-full" disabled={busy} on:click={newChat}
+			><PencilSquare className="size-4" />{$i18n.t('New Chat')}</button
+		>
+		<div class="px-2">
+			<SearchInput
+				localOnly
+				showClearButton
+				bind:value={query}
+				placeholder={$i18n.t('vault.search')}
+			/>
+		</div>
+	</div>
 	{#if limits}
 		{#key entries}
 			<Search
@@ -466,281 +623,517 @@
 			/>
 		{/key}
 	{/if}
-	<div class="overflow-auto flex-1">
-		{#each chats as entry}
-			<div
-				class="flex items-center rounded-xl {current?.id === entry.id
-					? 'bg-base-200 dark:bg-base-800'
-					: ''}"
-			>
-				<button
-					class="{button} flex-1 text-left truncate"
-					disabled={busy}
-					title={entry.label}
-					on:click={() => run(() => selectChat(entry))}>{entry.label}</button
+	<div class="overflow-y-auto flex-1 min-h-0 px-1.5 text-sm">
+		<Section id="vault-chats" name={$i18n.t('Chats')} dragAndDrop={false}>
+			{#each chats as entry (entry.id)}
+				<div
+					class="flex w-full items-center rounded-xl px-2 py-0.5 hover:bg-base-200/60 dark:hover:bg-base-800/60 {current?.id ===
+					entry.id
+						? 'bg-base-200/80 dark:bg-base-800'
+						: ''}"
 				>
-				<button
-					class={button}
-					aria-label={$i18n.t('Delete')}
-					disabled={busy}
-					on:click={() => run(() => erase(entry))}>×</button
-				>
-			</div>
-		{/each}
-		{#if files.length}
-			<h2 class="text-xs text-base-500 mt-5 px-3">{$i18n.t('Files')}</h2>
-			{#each files as entry}
-				<div class="flex items-center">
-					<button
-						class="{button} flex-1 text-left truncate"
-						title={entry.label}
-						disabled={busy}
-						on:click={() => run(() => download(entry))}>{entry.label}</button
-					>
-					<button
-						class={button}
-						aria-label={$i18n.t('vault.attach')}
-						disabled={busy || attached.includes(entry)}
-						on:click={() => {
-							attached = [...attached, entry];
-							showList = false;
-						}}>＋</button
-					>
-					<button
-						class={button}
-						aria-label={$i18n.t('Delete')}
-						disabled={busy}
-						on:click={() => run(() => erase(entry))}>×</button
-					>
+					{#if renaming === entry.id}
+						<form
+							class="flex gap-1 min-w-0"
+							on:submit|preventDefault={() => run(() => rename(entry))}
+						>
+							<input
+								class="min-w-0 flex-1 bg-transparent"
+								autocomplete="off"
+								spellcheck={false}
+								aria-label={$i18n.t('Rename')}
+								maxlength="160"
+								bind:value={newTitle}
+								on:keydown={(e) => {
+									if (e.key === 'Escape') renaming = '';
+								}}
+							/>
+							<button class="text-xs" disabled={busy || !newTitle.trim()}>{$i18n.t('Save')}</button>
+							<button type="button" aria-label={$i18n.t('Cancel')} on:click={() => (renaming = '')}
+								><XMark /></button
+							>
+						</form>
+					{:else}
+						<button
+							class="flex min-w-0 flex-1 py-1.5"
+							disabled={busy}
+							title={entry.label}
+							on:click={() => run(() => selectChat(entry))}
+						>
+							<ChatTitle title={entry.label} />
+						</button>
+						<Dropdown align="end" closeOnSelect>
+							<button class={icon} disabled={busy} aria-label={$i18n.t('More')}
+								><EllipsisHorizontal /></button
+							>
+							<DropdownMenu slot="content" className="min-w-36">
+								<button
+									disabled={busy}
+									on:click={async () => {
+										renaming = entry.id;
+										newTitle = entry.label;
+										await tick();
+										document
+											.querySelector<HTMLInputElement>('aside form input[maxlength="160"]')
+											?.select();
+									}}><Pencil />{$i18n.t('Rename')}</button
+								>
+								<button
+									class="text-red-500"
+									disabled={busy}
+									on:click={() => run(() => erase(entry))}><Trash />{$i18n.t('Delete')}</button
+								>
+							</DropdownMenu>
+						</Dropdown>
+					{/if}
 				</div>
 			{/each}
+		</Section>
+		{#if files.length}
+			<Section id="vault-files" name={$i18n.t('Files')} dragAndDrop={false}>
+				{#each files as entry}
+					<div class="flex items-center">
+						<button
+							class="{button} flex-1 text-left truncate"
+							title={entry.label}
+							disabled={busy}
+							on:click={() => run(() => download(entry))}>{entry.label}</button
+						>
+						<button
+							class={button}
+							aria-label={$i18n.t('vault.attach')}
+							disabled={busy || attached.includes(entry)}
+							on:click={() => {
+								attached = [...attached, entry];
+								showList = false;
+							}}>＋</button
+						>
+						<button
+							class={button}
+							aria-label={$i18n.t('Delete')}
+							disabled={busy}
+							on:click={() => run(() => erase(entry))}>×</button
+						>
+					</div>
+				{/each}
+			</Section>
 		{/if}
 	</div>
-	<button class="{button} text-left" disabled={busy} on:click={() => dispatch('rotate')}
-		>{$i18n.t('vault.rotate')}</button
-	>
-	{#if $user?.role === 'admin'}
-		<a href="/admin/users/overview" data-sveltekit-reload class="{button} text-left"
-			>{$i18n.t('Admin Panel')}</a
-		>
-	{/if}
-	<button class="{button} text-left" on:click={() => dispatch('settings')}
-		>{$i18n.t('Settings')}</button
-	>
-	<button class="{button} text-left" on:click={() => dispatch('signout')}
-		>{$i18n.t('Sign Out')} · {$user?.name}</button
-	>
+	<div class="p-2 border-t border-base-200/60 dark:border-base-800">
+		<Dropdown side="top" closeOnSelect>
+			<button
+				class="flex items-center gap-2.5 rounded-xl p-2 hover:bg-base-200/70 dark:hover:bg-base-800 w-full text-sm"
+			>
+				<span class="flex size-7 items-center justify-center rounded-full bg-teal-700 text-white"
+					>{Array.from($user?.name ?? '?')[0]}</span
+				>
+				<span class="truncate flex-1 text-start">{$user?.name}</span><EllipsisHorizontal />
+			</button>
+			<DropdownMenu slot="content" className="min-w-52">
+				<button disabled={busy} on:click={() => dispatch('rotate')}
+					><LockClosed />{$i18n.t('vault.rotate')}</button
+				>
+				{#if $user?.role === 'admin'}<a href="/admin/users/overview" data-sveltekit-reload
+						>{$i18n.t('Admin Panel')}</a
+					>{/if}
+				<button on:click={() => dispatch('settings')}><Settings />{$i18n.t('Settings')}</button>
+				<hr />
+				<button on:click={() => dispatch('signout')}>{$i18n.t('Sign Out')}</button>
+			</DropdownMenu>
+		</Dropdown>
+	</div>
 </aside>
 
-<main class="min-w-0 flex-1 flex flex-col">
-	<header class="flex p-3 gap-3 items-center">
-		<button class="p-2 md:hidden" aria-label={$i18n.t('Chats')} on:click={() => (showList = true)}
-			>☰</button
-		>
-		<select
-			class="min-w-0 bg-transparent p-2 font-medium"
-			aria-label={$i18n.t('Model')}
-			disabled={busy}
-			bind:value={model}
-		>
-			{#each models as m}<option value={m.id}>{m.name || m.id}</option>{/each}
-		</select>
-		<button class="{button} ml-auto" on:click={() => dispatch('lock')}
-			>{$i18n.t('vault.lock')}</button
+<main class="min-w-0 flex-1 flex flex-col h-full">
+	<header class="flex items-center px-3 py-2 gap-2">
+		<div class="flex items-center gap-1 {collapsed ? '' : 'md:hidden'}">
+			<button
+				class={icon}
+				aria-label={$i18n.t('Chats')}
+				on:click={() => {
+					if (window.matchMedia('(min-width: 768px)').matches) collapsed = false;
+					else showList = true;
+				}}><Sidebar className="size-5" /></button
+			>
+			<button class={icon} disabled={busy} aria-label={$i18n.t('New Chat')} on:click={newChat}
+				><PencilSquare className="size-5" /></button
+			>
+		</div>
+		<fieldset class="min-w-0 w-72 max-w-[52vw]" disabled={busy} aria-label={$i18n.t('Model')}>
+			<Selector
+				bind:value={model}
+				items={models.map((m) => ({ value: m.id, label: m.name || m.id }))}
+			/>
+		</fieldset>
+		<button
+			class="{button} ml-auto inline-flex items-center gap-1.5 text-base-500 whitespace-nowrap"
+			title={$i18n.t('vault.title')}
+			on:click={() => dispatch('lock')}><LockClosed />{$i18n.t('vault.lock')}</button
 		>
 	</header>
-	<div class="flex-1 overflow-auto" bind:this={messagesPane}>
-		<div class="max-w-3xl mx-auto p-5 space-y-6">
+	<div class="flex-1 min-h-0 overflow-y-auto" bind:this={messagesPane}>
+		<div class="max-w-3xl mx-auto px-4 py-5 space-y-6">
 			{#if !messages.length}
-				<h1 class="text-2xl font-semibold pt-16">{$i18n.t('vault.title')}</h1>
-			{/if}
-			{#each messages as message, mi}
-				<div
-					class={message.role === 'user'
-						? 'ml-auto bg-base-100 dark:bg-base-800 rounded-2xl px-4 py-3 w-fit max-w-[90%]'
-						: ''}
-				>
-					{#if message.research?.queries.length || message.research?.sources.length}
-						<details class="text-sm py-2">
-							<summary class="cursor-pointer"
-								>{$i18n.t('vault.sources')} ({message.research.sources.length})</summary
-							>
-							<div class="py-2 break-words">{message.research.queries.join(' · ')}</div>
-							{#each message.research.sources as source, i}
-								<details class="pb-2 break-words">
-									<summary
-										>[{i + 1}] {source.title}
-										{source.failed
-											? $i18n.t('vault.pageFailed')
-											: source.truncated
-												? '…'
-												: ''}</summary
-									>
-									{#if /^https?:\/\//i.test(source.url)}
-										<a
-											class="underline break-all"
-											rel="noopener noreferrer"
-											referrerpolicy="no-referrer"
-											target="_blank"
-											href={source.url}>{source.url}</a
-										>
-									{/if}
-									<p class="whitespace-pre-line">{source.text}</p>
-								</details>
-							{/each}
-						</details>
-					{/if}
-					{#if message.python}
-						<details>
-							<summary class="cursor-pointer">Python</summary>
-							<pre class="overflow-x-auto">{message.python}</pre>
-						</details>
-					{/if}
-					{#if message.role === 'assistant' && (message.python || (typeof message.content === 'string' && pythonBlock(message.content)))}
-						<button
-							class={button + ' underline'}
-							disabled={busy}
-							on:click={() =>
-								python.open(
-									message.python || pythonBlock(message.content),
-									(messages[mi - 1]?.files ?? []).map((f) => f.id || f.file?.id || '')
-								)}>{$i18n.t('vault.review')}</button
-						>
-					{/if}
-					{#each message.files ?? [] as file}
-						{@const entry = files.find((e) => e.id === (file.id ?? file.file?.id))}
-						{#if entry && message.python && /\.png$/i.test(entry.label)}
-							{#key entry.id}<Plot {entry} {loadFile} />{/key}
-						{/if}
-						{#if entry}<button
-								class="underline text-sm block mb-2"
-								on:click={() => run(() => download(entry))}>{entry.label}</button
-							>{/if}
-					{/each}
-					<div
-						data-found={focusId === message.id ? 'yes' : undefined}
-						class="whitespace-pre-wrap break-words"
-					>
-						{#if focusId === message.id && typeof message.content === 'string'}
-							{#each highlight(message.content, focusQuery) as part}{#if part.hit}<mark
-										>{part.text}</mark
-									>{:else}{part.text}{/if}{/each}
-						{:else}
-							{typeof message.content === 'string'
-								? message.content
-								: JSON.stringify(message.content)}{/if}
+				<div class="flex flex-col items-center gap-4 pt-[15vh]">
+					<div class="flex items-center gap-1.5 text-sm text-base-500">
+						<LockClosed />{$i18n.t('vault.title')}
 					</div>
-					{#if message.role === 'assistant'}
-						<GuideLinks content={message.content} />
-					{/if}
+					<h1 class="text-xl sm:text-2xl text-center font-semibold">
+						{$i18n.t('How can I help you today?')}
+					</h1>
 				</div>
+			{/if}
+			{#each messages as message, mi (message.id)}
+				{@const mine = message.role === 'user'}
+				{@const siblings = groups.get(message.parentId ?? null) ?? []}
+				{@const index = siblings.indexOf(message.id)}
+				{@const text =
+					typeof message.content === 'string' ? message.content : JSON.stringify(message.content)}
+				<article class="group" data-role={message.role}>
+					{#if !mine}<div class="font-medium text-sm mb-2">
+							{models.find((m) => m.id === message.model)?.name || message.model || model}
+						</div>{/if}
+					<div
+						class={mine
+							? 'ml-auto bg-base-100 dark:bg-base-800 rounded-3xl px-4 py-2.5 w-fit max-w-[90%]'
+							: ''}
+					>
+						{#if message.research?.queries.length || message.research?.sources.length}
+							<details class="text-sm py-2">
+								<summary class="cursor-pointer"
+									>{$i18n.t('vault.sources')} ({message.research.sources.length})</summary
+								>
+								<div class="py-2 break-words">{message.research.queries.join(' · ')}</div>
+								{#each message.research.sources as source, i}
+									<details class="pb-2 break-words">
+										<summary
+											>[{i + 1}] {source.title}
+											{source.failed
+												? $i18n.t('vault.pageFailed')
+												: source.truncated
+													? '…'
+													: ''}</summary
+										>
+										{#if /^https?:\/\//i.test(source.url)}
+											<a
+												class="underline break-all"
+												rel="noopener noreferrer"
+												referrerpolicy="no-referrer"
+												target="_blank"
+												href={source.url}>{source.url}</a
+											>
+										{/if}
+										<p class="whitespace-pre-line">{source.text}</p>
+									</details>
+								{/each}
+							</details>
+						{/if}
+						{#if message.python}
+							<details>
+								<summary class="cursor-pointer">Python</summary>
+								<pre class="overflow-x-auto">{message.python}</pre>
+							</details>
+						{/if}
+						{#if message.role === 'assistant' && (message.python || (typeof message.content === 'string' && pythonBlock(message.content)))}
+							<button
+								class={button + ' underline'}
+								disabled={busy}
+								on:click={() =>
+									python.open(
+										message.python || pythonBlock(message.content),
+										(messages[mi - 1]?.files ?? []).map((f) => f.id || f.file?.id || '')
+									)}>{$i18n.t('vault.review')}</button
+							>
+						{/if}
+						{#each message.files ?? [] as file}
+							{@const entry = files.find((e) => e.id === (file.id ?? file.file?.id))}
+							{#if entry && message.python && /\.png$/i.test(entry.label)}
+								{#key entry.id}<Plot {entry} {loadFile} />{/key}
+							{/if}
+							{#if entry}<button
+									class="underline text-sm block mb-2"
+									on:click={() => run(() => download(entry))}>{entry.label}</button
+								>{/if}
+						{/each}
+						<div data-found={focusId === message.id ? 'yes' : undefined} class="break-words">
+							{#if editing?.id === message.id}
+								<Textarea
+									bind:value={editText}
+									autocomplete="off"
+									spellcheck={false}
+									maxSize={340}
+									ariaLabel={$i18n.t('Edit')}
+									className="resize-none w-full rounded-xl p-3 bg-base-50 dark:bg-base-850 min-w-[min(16rem,55vw)]"
+								/>
+								<div class="flex justify-end gap-2">
+									<button
+										class={button}
+										disabled={busy}
+										on:click={() => {
+											editing = undefined;
+											editText = '';
+										}}>{$i18n.t('Cancel')}</button
+									>
+									<button
+										class="{button} font-semibold"
+										disabled={busy || !editText.trim()}
+										on:click={() => run(() => saveEdit(message))}
+										>{$i18n.t(mine ? 'vault.saveSend' : 'Save')}</button
+									>
+								</div>
+							{:else if focusId === message.id}
+								<div class="whitespace-pre-wrap">
+									{#each highlight(text, focusQuery) as part}{#if part.hit}<mark>{part.text}</mark
+											>{:else}{part.text}{/if}{/each}
+								</div>
+								<button class="text-xs underline" on:click={() => (focusId = '')}
+									>{$i18n.t('Close')}</button
+								>
+							{:else if !mine && ($settings?.renderMarkdownInAssistantMessages ?? true)}
+								<Answer id={message.id} content={text} />
+							{:else}
+								<div dir="auto" class="whitespace-pre-wrap">{text}</div>
+							{/if}
+						</div>
+						{#if !mine}<GuideLinks content={message.content} />{/if}
+					</div>
+					<div class="flex items-center mt-1 {mine ? 'justify-end' : ''}">
+						{#if siblings.length > 1}
+							<button
+								class={icon}
+								disabled={busy || index <= 0}
+								aria-label={$i18n.t('Previous')}
+								on:click={() => run(() => navigate(siblings[index - 1]))}><ChevronLeft /></button
+							>
+							<span class="text-xs text-base-500">{index + 1} / {siblings.length}</span>
+							<button
+								class={icon}
+								disabled={busy || index >= siblings.length - 1}
+								aria-label={$i18n.t('Next')}
+								on:click={() => run(() => navigate(siblings[index + 1]))}><ChevronRight /></button
+							>
+						{/if}
+						<button
+							class={icon}
+							title={$i18n.t('Copy')}
+							aria-label={$i18n.t('Copy')}
+							on:click={() => copy(text)}><Clipboard /></button
+						>
+						{#if typeof message.content === 'string'}
+							<button
+								class={icon}
+								disabled={busy}
+								title={$i18n.t('Edit')}
+								aria-label={$i18n.t('Edit')}
+								on:click={() => {
+									editing = message;
+									editText = text;
+								}}><Pencil /></button
+							>
+						{/if}
+						{#if (!mine && messages[mi - 1]?.role === 'user') || (mine && mi === messages.length - 1 && !generating)}
+							<button
+								class={icon}
+								disabled={busy || !model || !!editing}
+								title={$i18n.t('Regenerate')}
+								aria-label={$i18n.t('Regenerate')}
+								on:click={() => run(() => send(mine ? message : messages[mi - 1]))}
+								><ArrowPath /></button
+							>
+						{/if}
+					</div>
+				</article>
 			{/each}
+			{#if generating}
+				<div class="font-medium text-sm">{models.find((m) => m.id === model)?.name || model}</div>
+				<div data-testid="vault-stream" class="whitespace-pre-wrap break-words">
+					{partial}<span class="inline-block size-2 rounded-full bg-current animate-pulse"></span>
+				</div>
+			{/if}
 		</div>
 	</div>
-	<div class="w-full max-w-3xl mx-auto px-4 pb-5 space-y-2">
-		<div class="flex items-center flex-wrap gap-3 text-sm">
-			{#if limits}<Knowledge
-					bind:this={knowledge}
-					bind:selection
-					{session}
-					{limits}
-					disabled={busy}
-				/>{/if}
-			<button
-				class="underline"
-				disabled={busy || !limits}
-				on:click={() =>
-					python.open(
-						'',
-						attached.map((f) => f.id)
-					)}>Python</button
-			>
-			<label
-				><input type="checkbox" disabled={busy} bind:checked={pythonMode} />
-				{$i18n.t('vault.writeCode')}</label
-			>
-			{#if pythonMode}<p class="text-xs">{$i18n.t('vault.inputNames')}</p>{/if}
-			<label
-				><input
-					type="checkbox"
-					checked={web.enabled}
-					disabled={busy}
-					on:change={(e) => run(() => webSetting(!web.enabled))}
-				/>
-				{$i18n.t('vault.webWithPages')}</label
-			>
-			<details class="min-w-0 flex-auto">
-				<summary class="cursor-pointer">{$i18n.t('vault.urls')}{webUrls.trim() ? ' ✓' : ''}</summary
-				>
-				<input
-					type="text"
-					disabled={busy}
-					class="w-full mt-2 bg-transparent p-2 rounded-lg border"
-					bind:value={webUrls}
-					placeholder={$i18n.t('vault.enterUrls')}
-					autocomplete="off"
-					spellcheck="false"
-				/>
-				<p class="text-xs my-1">{$i18n.t('vault.urlPrivacy')}</p>
-			</details>
-			{#if web.remember}<button
-					class="underline"
-					disabled={busy}
-					on:click={() => run(() => webSetting(true))}>{$i18n.t('vault.askAgain')}</button
-				>{/if}
-		</div>
-		{#if error}<p role="alert" class="text-red-500 text-sm">{error}</p>{/if}
-		{#if busy}<p role="status" class="text-sm">
+	<div class="w-full max-w-3xl mx-auto px-3 pb-3 space-y-2 shrink-0">
+		{#if error}<p role="alert" class="text-red-500 text-sm">{error}</p>
+		{:else if stopped}<p role="status" class="text-sm">{$i18n.t('vault.stopped')}</p>
+		{:else if busy && !generating}<p role="status" class="text-sm">
 				{$i18n.t('vault.working')}
 				{progress}
-				{#if progress}<button class={button} on:click={() => task.abort()}
-						>{$i18n.t('Cancel')}</button
-					>{/if}
 			</p>
-		{:else if !model}<p class="text-sm">{$i18n.t('vault.noModel')}</p>{/if}
-		<div class="rounded-2xl border border-base-200 dark:border-base-700 p-3 shadow-sm">
+		{:else if !model && !busy}<p class="text-sm">{$i18n.t('vault.noModel')}</p>{/if}
+		<div
+			class="relative rounded-[1.65rem] border border-base-200 dark:border-base-700 bg-base-0 dark:bg-base-850 shadow-sm px-3 py-2"
+		>
+			<div
+				class="{toolsOpen
+					? 'flex'
+					: 'hidden'} absolute bottom-full mb-2 start-0 z-10 flex-col gap-3 w-80 max-w-full max-h-[45dvh] overflow-y-auto bg-base-0 dark:bg-base-850 rounded-2xl shadow-lg border border-base-200 dark:border-base-700 text-sm p-4 items-start"
+				data-testid="vault-tools"
+			>
+				<button
+					class="absolute top-2 end-2"
+					aria-label={$i18n.t('Close')}
+					on:click={() => (toolsOpen = false)}><XMark /></button
+				>
+				{#if limits}<Knowledge
+						bind:this={knowledge}
+						bind:selection
+						{session}
+						{limits}
+						disabled={busy}
+					/>{/if}
+				<button
+					class="underline"
+					disabled={busy || !limits}
+					on:click={() =>
+						python.open(
+							'',
+							attached.map((f) => f.id)
+						)}>Python</button
+				>
+				<label
+					><input type="checkbox" disabled={busy} bind:checked={pythonMode} />
+					{$i18n.t('vault.writeCode')}</label
+				>
+				{#if pythonMode}<p class="text-xs">{$i18n.t('vault.inputNames')}</p>{/if}
+				<label
+					><input
+						type="checkbox"
+						checked={web.enabled}
+						disabled={busy}
+						on:change={(e) => run(() => webSetting(!web.enabled))}
+					/>
+					{$i18n.t('vault.webWithPages')}</label
+				>
+				<details class="min-w-0 flex-auto">
+					<summary class="cursor-pointer"
+						>{$i18n.t('vault.urls')}{webUrls.trim() ? ' ✓' : ''}</summary
+					>
+					<input
+						type="text"
+						disabled={busy}
+						class="w-full mt-2 bg-transparent p-2 rounded-lg border"
+						bind:value={webUrls}
+						placeholder={$i18n.t('vault.enterUrls')}
+						autocomplete="off"
+						spellcheck="false"
+					/>
+					<p class="text-xs my-1">{$i18n.t('vault.urlPrivacy')}</p>
+				</details>
+				{#if web.remember}<button
+						class="underline"
+						disabled={busy}
+						on:click={() => run(() => webSetting(true))}>{$i18n.t('vault.askAgain')}</button
+					>{/if}
+			</div>
 			{#each attached as entry}
 				<button
-					class={button}
+					class="{button} max-w-full truncate"
 					disabled={busy}
 					on:click={() => (attached = attached.filter((e) => e !== entry))}>{entry.label} ×</button
 				>
 			{/each}
-			<textarea
-				class="w-full resize-none p-2 bg-transparent outline-hidden"
-				placeholder={$i18n.t('Send a Message')}
-				bind:value={draft}
-				disabled={busy}
-				on:compositionstart={() => (composing = true)}
-				on:compositionend={() => (composing = false)}
-				on:keydown={(e) => {
-					if (!composing && shouldSendChat(e, $settings?.ctrlEnterToSend)) {
-						e.preventDefault();
-						run(send);
-					}
-				}}
-			></textarea>
-			<div class="flex justify-between">
-				<label class={button}
-					>{$i18n.t('vault.attach')}
+			<form on:submit|preventDefault={() => run(() => send())}>
+				{#key current?.id}
+					<Textarea
+						id="chat-input"
+						className="w-full block resize-none p-2 bg-transparent outline-hidden"
+						placeholder={$i18n.t('Send a Message')}
+						autocomplete="off"
+						spellcheck={false}
+						bind:value={draft}
+						maxSize={180}
+						disabled={busy || !!editing}
+						onKeydown={(e) => {
+							if (shouldSendChat(e, $settings?.ctrlEnterToSend)) {
+								e.preventDefault();
+								void run(() => send());
+							}
+						}}
+					/>
+				{/key}
+				<div class="flex items-center gap-1.5">
 					<input
 						class="hidden"
 						type="file"
+						multiple
+						bind:this={filePicker}
 						disabled={busy}
 						on:change={(event) => {
-							const file = event.currentTarget.files?.[0];
+							const pending = Array.from(event.currentTarget.files ?? []);
 							event.currentTarget.value = '';
-							if (file) run(() => attach(file));
+							void run(async () => {
+								for (const file of pending) await attach(file);
+							});
 						}}
 					/>
-				</label>
-				<button
-					class="rounded-xl px-4 py-2 bg-base-900 text-base-0 dark:bg-base-50 dark:text-base-900 disabled:opacity-40"
-					disabled={busy || !model || !draft.trim()}
-					on:click={() => run(send)}>{$i18n.t('Send')}</button
-				>
-			</div>
+					<button
+						type="button"
+						class={icon}
+						aria-label={$i18n.t('vault.attach')}
+						title={$i18n.t('vault.attach')}
+						disabled={busy}
+						on:click={() => filePicker.click()}><Plus className="size-5" /></button
+					>
+					<button
+						type="button"
+						class="{icon} {toolsOpen ? 'bg-base-100 dark:bg-base-700' : ''}"
+						title={$i18n.t('Tools')}
+						aria-label={$i18n.t('Tools')}
+						aria-expanded={toolsOpen}
+						disabled={busy}
+						on:click={() => (toolsOpen = !toolsOpen)}
+						><AdjustmentsHorizontal className="size-5" /></button
+					>
+					<button
+						type="button"
+						disabled={busy}
+						class="flex items-center gap-1.5 rounded-full p-1.5 text-xs {web.enabled
+							? 'text-blue-600 dark:text-blue-300 bg-blue-50 dark:bg-blue-900/40'
+							: 'text-base-500'}"
+						aria-label={$i18n.t('vault.webWithPages')}
+						title={$i18n.t('vault.webWithPages')}
+						aria-pressed={web.enabled}
+						on:click={() => run(() => webSetting(!web.enabled))}
+					>
+						<GlobeAlt className="size-4" />{#if web.enabled}<span class="hidden sm:inline"
+								>{$i18n.t('vault.web')}</span
+							>{/if}
+					</button>
+					{#if pythonMode || selection.length || webUrls.trim()}
+						<button
+							class="min-w-0 truncate text-xs text-blue-600 dark:text-blue-300"
+							type="button"
+							on:click={() => (toolsOpen = true)}
+						>
+							{[
+								pythonMode ? 'Python' : '',
+								selection.length ? $i18n.t('vault.knowledge') + ' ' + selection.length : '',
+								webUrls.trim() ? 'URL' : ''
+							]
+								.filter(Boolean)
+								.join(' · ')}
+						</button>
+					{/if}
+					<div class="ml-auto flex items-center">
+						{#if busy}
+							<button
+								type="button"
+								disabled={!canStop}
+								class="bg-base-900 dark:bg-base-50 text-base-0 dark:text-base-900 rounded-full p-2 disabled:opacity-40"
+								aria-label={$i18n.t('vault.stop')}
+								title={$i18n.t('vault.stop')}
+								on:click={() => {
+									task.abort();
+									stopped = true;
+								}}><Stop /></button
+							>
+						{:else}
+							<SendButton disabled={!model || !draft.trim() || !!editing} />
+						{/if}
+					</div>
+				</div>
+			</form>
 		</div>
-		<p class="text-xs text-base-500">{$i18n.t('vault.inference')}</p>
+		<p class="text-xs text-center text-base-500">{$i18n.t('vault.inference')}</p>
 	</div>
 </main>

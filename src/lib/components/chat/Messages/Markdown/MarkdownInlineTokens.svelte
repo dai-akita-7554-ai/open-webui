@@ -18,7 +18,7 @@
 		| undefined
 	>('machine-document');
 	const markdown = getContext<
-		| { allowRemoteContent: boolean; document?: boolean; parseInline?: (tokens: Token[]) => string }
+		| { localOnly?: boolean; allowRemoteContent: boolean; document?: boolean; parseInline?: (tokens: Token[]) => string }
 		| undefined
 	>('markdown');
 
@@ -109,7 +109,10 @@
 		<HtmlToken {id} {token} {onSourceClick} />
 	{:else if token.type === 'link'}
 		{@const linkToken = getLinkToken(token)}
-		{#if linkToken.noteId && !markdown?.document && markdown?.allowRemoteContent !== false}
+		{#if markdown?.localOnly}
+			<a href={linkToken.safeHref} target="_blank" rel="noreferrer noopener nofollow"
+				referrerpolicy="no-referrer" title={token.href}>{linkToken.text}</a>
+		{:else if linkToken.noteId && !markdown?.document && markdown?.allowRemoteContent !== false}
 			<NoteLinkToken noteId={linkToken.noteId} href={linkToken.href} />
 		{:else if token.tokens && !linkToken.isAutolink}
 			<a

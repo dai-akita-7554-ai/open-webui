@@ -25,12 +25,12 @@ function path(ref: Ref) {
 	return ref.kind + '/' + encodeURIComponent(ref.id);
 }
 
-export async function vaultRequest<T>(
+async function vaultResponse(
 	endpoint: string,
 	method = 'GET',
 	body?: unknown,
 	signal?: AbortSignal
-): Promise<T> {
+) {
 	const response = await fetch(WEBUI_API_BASE_URL + '/vault/' + endpoint, {
 		method,
 		headers: { Authorization: 'Bearer ' + localStorage.token, 'Content-Type': 'application/json' },
@@ -44,7 +44,53 @@ export async function vaultRequest<T>(
 			typeof error?.detail === 'string' ? error.detail : 'Storage error (' + response.status + ')'
 		);
 	}
-	return response.json();
+	return response;
+}
+
+export async function vaultRequest<T>(
+	endpoint: string,
+	method = 'GET',
+	body?: unknown,
+	signal?: AbortSignal
+): Promise<T> {
+	return (await vaultResponse(endpoint, method, body, signal)).json();
+}
+
+export async function streamAnswer(
+	body: Record<string, unknown>,
+	signal: AbortSignal,
+	update: (text: string) => void
+): Promise<string> {
+	const response = await vaultResponse('infer', 'POST', { ...body, stream: true }, signal);
+	// Guide answers and non-streaming providers return the existing JSON envelope.
+	if (!response.headers.get('content-type')?.includes('application/x-ndjson')) {
+		const { content } = await response.json();
+		if (typeof content !== 'string' || !content) throw new Error('Empty response');
+		return content;
+	}
+
+	const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
+	let pending = '';
+	let answer = '';
+	try {
+		while (true) {
+			const { value, done } = await reader.read();
+			if (done) break;
+			pending += value;
+			const lines = pending.split('\n');
+			pending = lines.pop()!;
+			for (const line of lines) {
+				const event = JSON.parse(line);
+				if (event.done && answer) return answer;
+				if (typeof event.text !== 'string') throw new Error('Incomplete response');
+				answer += event.text;
+				update(answer);
+			}
+		}
+		throw new Error('Incomplete response');
+	} finally {
+		await reader.cancel().catch(() => {});
+	}
 }
 
 export async function listRecords(session: Unlock) {

@@ -16,6 +16,7 @@
 </script>
 
 <script lang="ts">
+	import ChatTitle from './ChatTitle.svelte';
 	import { visibleControls } from '$lib/stores';
 	import { toast } from 'svelte-sonner';
 	import dayjs, { getDayjsLocale } from '$lib/dayjs';
@@ -642,18 +643,7 @@
 		</div>
 	{/if}
 
-	<div class="flex self-center flex-1 w-full min-w-0">
-		<div
-			dir="auto"
-			class="text-left self-center overflow-hidden w-full h-5 truncate {unread
-				? 'font-normal text-base-800 dark:text-base-200'
-				: ''} {($mobile || showInlineActions) && (!readonly || canRename) && !selecting
-				? 'pr-12'
-				: ''}"
-		>
-			{title}
-		</div>
-	</div>
+	<ChatTitle {title} {unread} inset={($mobile || showInlineActions) && (!readonly || canRename) && !selecting} />
 
 	{#if updatedAt ?? createdAt}
 		<span class="sr-only">

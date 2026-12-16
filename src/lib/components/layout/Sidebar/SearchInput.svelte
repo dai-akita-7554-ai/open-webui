@@ -11,6 +11,7 @@
 
 	export let placeholder = '';
 	export let value = '';
+	export let localOnly = false;
 	export let showClearButton = false;
 
 	export let onFocus = () => {};
@@ -56,7 +57,7 @@
 
 	let filteredItems = [];
 
-	$: if (lastWord && $i18n) {
+	$: if (!localOnly && lastWord && $i18n) {
 		initItems();
 	}
 
@@ -186,6 +187,7 @@
 	};
 
 	const initTags = async () => {
+		if (localOnly) return;
 		loading = true;
 
 		await tags.set(await getAllTags(localStorage.token));
@@ -210,6 +212,7 @@
 			placeholder={placeholder ? placeholder : $i18n.t('Search')}
 			autocomplete="off"
 			maxlength="500"
+			spellcheck={localOnly ? false : undefined}
 			bind:value
 			on:input={() => {
 				dispatch('input');
@@ -229,6 +232,7 @@
 				}
 			}}
 			on:keydown={(e) => {
+				if (localOnly) return onKeydown(e);
 				// Ignore keydown fired while confirming an IME composition (e.g. Japanese/Chinese/Korean)
 				// so confirming the composition with Enter doesn't trigger search actions (#26172).
 				if (e.isComposing || e.keyCode === 229) {
@@ -302,7 +306,7 @@
 		{/if}
 	</div>
 
-	{#if focused && (filteredOptions.length > 0 || filteredItems.length > 0)}
+	{#if !localOnly && focused && (filteredOptions.length > 0 || filteredItems.length > 0)}
 		<!-- svelte-ignore a11y-no-static-element-interactions -->
 		<div
 			class="absolute top-0 mt-8 left-0 right-1 border border-base-100 dark:border-base-900 bg-base-50 dark:bg-base-950 rounded-2xl z-10 shadow-lg"

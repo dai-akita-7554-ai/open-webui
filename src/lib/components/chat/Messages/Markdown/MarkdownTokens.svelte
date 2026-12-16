@@ -8,6 +8,7 @@
 	const markdown = getContext<
 		| {
 				document?: boolean;
+				localOnly?: boolean;
 				taskEnabled?: Readable<boolean>;
 				onTaskClick?: (event: {
 					item: Tokens.ListItem;
@@ -34,6 +35,7 @@
 	import { settings } from '$lib/stores';
 	import { toast } from 'svelte-sonner';
 
+	import ReadOnlyCode from './ReadOnlyCode.svelte';
 	import CodeBlock from '$lib/components/chat/Messages/CodeBlock.svelte';
 	import MarkdownInlineTokens from '$lib/components/chat/Messages/Markdown/MarkdownInlineTokens.svelte';
 	import KatexRenderer from './KatexRenderer.svelte';
@@ -218,7 +220,9 @@
 			/>
 		</svelte:element>
 	{:else if token.type === 'code'}
-		{#if markdown?.document || token.codeBlockStyle !== 'indented'}
+		{#if markdown?.localOnly}
+			<ReadOnlyCode code={token.text} language={token.lang ?? ''} />
+		{:else if markdown?.document || token.codeBlockStyle !== 'indented'}
 			<CodeBlock
 				id={`${id}-${tokenIdx}`}
 				className={markdown?.document ? 'document-code-block' : ''}
@@ -313,7 +317,7 @@
 						class="p-1 rounded-lg bg-transparent transition"
 						on:click={(e) => {
 							e.stopPropagation();
-							copyToClipboard(token.raw.trim(), null, $settings?.copyFormatted ?? false);
+							copyToClipboard(token.raw.trim(), null, !markdown?.localOnly && ($settings?.copyFormatted ?? false));
 						}}
 					>
 						<Clipboard className=" size-3.5" strokeWidth="1.5" />
@@ -335,7 +339,7 @@
 			</div>
 		</div>
 	{:else if token.type === 'blockquote'}
-		{@const alert = alertComponent(token, markdown?.lexer)}
+		{@const alert = markdown?.localOnly ? null : alertComponent(token, markdown?.lexer)}
 		{#if alert}
 			<AlertRenderer {token} {alert} {allowEmbeds} />
 		{:else}
@@ -372,7 +376,7 @@
 							<input
 								class="task-checkbox translate-y-[1px] -translate-x-1 [&:dir(rtl)]:translate-x-1 flex-shrink-0"
 								type="checkbox"
-								disabled={markdown?.document && !$taskEnabled}
+								disabled={markdown?.localOnly || (markdown?.document && !$taskEnabled)}
 								checked={item.checked}
 								aria-labelledby={`${taskId}-${tokenIdx}-${itemIdx}`}
 								on:change={(e) => {
@@ -421,7 +425,7 @@
 							<input
 								class="task-checkbox"
 								type="checkbox"
-								disabled={markdown?.document && !$taskEnabled}
+								disabled={markdown?.localOnly || (markdown?.document && !$taskEnabled)}
 								checked={item.checked}
 								aria-labelledby={`${taskId}-${tokenIdx}-${itemIdx}`}
 								on:change={(e) => {
