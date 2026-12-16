@@ -5327,5 +5327,11 @@
 	"vault.approvalRequired": "Both account types require administrator approval before use.",
 	"vault.awaitApproval": "Your account is awaiting administrator approval. Sign in again after approval.",
 	"vault.beforeSignup": "What to know about encryption",
-	"vault.signupPrivacy": "The model receives the conversation it processes in plain text. Account details remain visible. Encrypted chats cannot be shared or converted back to standard storage. Keep your recovery key safe. If you lose both your passphrase and recovery key, your data cannot be recovered."
+	"vault.signupPrivacy": "Your browser encrypts your chat history and attachments before saving them on the server. Even administrators cannot read the contents of the encrypted data stored there.",
+	"vault.signupInference": "When the model generates a response, it receives the conversation and attachment content it needs in plain text after decryption. Your chat history, including the response, is encrypted before it is saved.",
+	"vault.signupAdminAccess": "Encryption cannot prevent a server administrator from modifying the system or capturing data during processing.",
+	"vault.signupAccountInfo": "This encryption does not cover account information.",
+	"vault.signupNoSharing": "You cannot share chats.",
+	"vault.signupNoConversion": "You cannot switch to a standard account.",
+	"vault.signupRecovery": "If you lose both your passphrase and your recovery key, you cannot recover your data."
 }

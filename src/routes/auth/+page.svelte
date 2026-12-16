@@ -509,7 +509,17 @@
 														<summary class="cursor-pointer underline underline-offset-2"
 															>{$i18n.t('vault.beforeSignup')}</summary
 														>
-														<p class="pt-1">{$i18n.t('vault.signupPrivacy')}</p>
+														<div class="space-y-2 pt-2">
+															<p>{$i18n.t('vault.signupPrivacy')}</p>
+															<p>{$i18n.t('vault.signupInference')}</p>
+															<ul class="list-disc space-y-1 ps-5">
+																<li>{$i18n.t('vault.signupAdminAccess')}</li>
+																<li>{$i18n.t('vault.signupAccountInfo')}</li>
+																<li>{$i18n.t('vault.signupNoSharing')}</li>
+																<li>{$i18n.t('vault.signupNoConversion')}</li>
+																<li><strong>{$i18n.t('vault.signupRecovery')}</strong></li>
+															</ul>
+														</div>
 													</details>
 												{/if}
 											</fieldset>
