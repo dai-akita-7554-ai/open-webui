@@ -1535,7 +1535,10 @@ async def generate_chat_completion(
 
     from open_webui.utils.lan_vision import prepare_vision
 
-    await prepare_vision(request, payload)
+    from urllib.parse import urlsplit
+
+    local = not tether_model and urlsplit(url).hostname in ('127.0.0.1', 'localhost', '::1')
+    await prepare_vision(request, payload, user.id if local else None)
 
     # Add user info to the payload if the model is a pipeline
     if 'pipeline' in model and model.get('pipeline'):

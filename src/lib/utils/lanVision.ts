@@ -24,8 +24,15 @@ export async function checkImage(file: File, mb: number, t: (key: string) => str
 
 // Limit the size of a single JSON request containing up to 32 inline images.
 // Keep the uploaded original intact. Only resize the in-memory inference copy.
-export async function inlineImage(file: File): Promise<Blob> {
+export async function inlineImage(file: File, proof = '', signal?: AbortSignal): Promise<Blob> {
 	if (file.size <= 8_000_000) return file;
+	// Give OCR the original before shrinking the inference copy. Older servers still work.
+	try {
+		const { prepareInlineImage } = await import('$lib/apis/imageOCR');
+		return await prepareInlineImage(file, proof, signal);
+	} catch {
+		signal?.throwIfAborted();
+	}
 	const bitmap = await createImageBitmap(file);
 	const canvas = document.createElement('canvas');
 	try {

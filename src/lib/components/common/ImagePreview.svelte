@@ -12,6 +12,8 @@
 	import * as FocusTrap from 'focus-trap';
 	import XMark from '$lib/components/icons/XMark.svelte';
 
+	import ImageText from '../chat/ImageText.svelte';
+	export let ocrProof: string | null = null;
 	export let show = false;
 	export let src = '';
 	export let alt = '';
@@ -201,5 +203,8 @@
 		<PanzoomContainer className="flex h-full max-h-full justify-center items-center z-0">
 			<img {src} {alt} class=" mx-auto h-full object-scale-down select-none" draggable="false" />
 		</PanzoomContainer>
+		{#if ocrProof !== null}
+			{#key src}<ImageText {src} proof={ocrProof} />{/key}
+		{/if}
 	</div>
 {/if}

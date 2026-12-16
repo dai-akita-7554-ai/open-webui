@@ -5,6 +5,7 @@
 	import Image from '../common/Image.svelte';
 
 	export let entry: Entry;
+	export let proof: string;
 	export let loadFile: (entry: Entry) => Promise<File>;
 	export let compact = false;
 	const i18n: any = getContext('i18n');
@@ -37,6 +38,7 @@
 	{#if url}
 		<Image
 			src={url}
+			ocrProof={proof}
 			alt={entry.label}
 			imageClassName={compact
 				? 'h-14 w-20 rounded-xl object-contain border border-base-200 dark:border-base-700'

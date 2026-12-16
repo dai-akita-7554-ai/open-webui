@@ -519,7 +519,8 @@
 		if (!imageTypes.includes(file.type) || file.size > limits.imageMB * 1e6)
 			throw Error($i18n.t('vision.invalid'));
 		progress = $i18n.t('vision.loading');
-		const image = await inlineImage(file);
+		if (file.size > 8_000_000) progress = $i18n.t('vision.reading');
+		const image = await inlineImage(file, session.proof, task.signal);
 		const data = encode(new Uint8Array(await image.arrayBuffer()));
 		task.signal.throwIfAborted();
 		return {
@@ -1056,7 +1057,7 @@
 						{#each message.files ?? [] as file}
 							{@const entry = files.find((e) => e.id === (file.id ?? file.file?.id))}
 							{#if entry && message.role === 'user' && imageName(entry.label)}
-								{#key entry.id}<PrivateImage {entry} {loadFile} />{/key}
+								{#key entry.id}<PrivateImage {entry} {loadFile} proof={session.proof} />{/key}
 							{:else if entry && message.python && /\.png$/i.test(entry.label)}
 								{#key entry.id}<Plot {entry} {loadFile} />{/key}
 							{/if}
@@ -1267,7 +1268,7 @@
 					{#each attached as entry (entry.id)}
 						{#if imageName(entry.label)}
 							<div class="relative shrink-0">
-								<PrivateImage {entry} {loadFile} compact />
+								<PrivateImage {entry} {loadFile} proof={session.proof} compact />
 								<button
 									type="button"
 									class="absolute -right-1 -top-1 size-5 rounded-full bg-base-900 text-white text-sm"

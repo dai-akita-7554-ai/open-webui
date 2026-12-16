@@ -214,7 +214,7 @@
 									: `${WEBUI_API_BASE_URL}/files/${file.url}${file?.content_type ? '/content' : ''}`}
 							<div class={chatBubble ? (isOwn ? 'self-end' : 'self-start') : ''}>
 								{#if file.type === 'image' || isRasterImageContentType(file?.content_type)}
-									<Image src={fileUrl} imageClassName=" max-h-96 rounded-lg" />
+									<Image src={fileUrl} ocrProof="" imageClassName=" max-h-96 rounded-lg" />
 								{:else}
 									<!-- A saved view of a chat has no tabs to open a file in -->
 									<FileItem
@@ -251,7 +251,7 @@
 									<div class=" relative group">
 										<div class="relative flex items-center">
 											<Image
-												src={fileUrl}
+												src={fileUrl} ocrProof=""
 												alt="input"
 												imageClassName=" size-14 rounded-xl object-cover"
 											/>

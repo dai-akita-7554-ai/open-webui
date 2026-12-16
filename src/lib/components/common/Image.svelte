@@ -11,6 +11,7 @@
 	export let src = '';
 	export let alt = '';
 	export let allowExternal = false;
+	export let ocrProof: string | null = null;
 
 	export let className = ` w-full ${($settings?.highContrastMode ?? false) ? '' : 'outline-hidden focus:outline-hidden'}`;
 
@@ -45,7 +46,7 @@
 </script>
 
 {#if !failed}
-	<ImagePreview bind:show={showImagePreview} src={_src} {alt} />
+	<ImagePreview bind:show={showImagePreview} src={_src} {alt} {ocrProof} />
 {/if}
 
 <div class=" relative group w-fit flex items-center">

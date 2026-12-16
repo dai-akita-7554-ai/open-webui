@@ -127,6 +127,27 @@ async def commit(db):
         conflict()
 
 
+@router.post('/ocr')
+async def image_ocr(
+    request: Request, resize: bool = False, user=Depends(owner), db: AsyncSession = Depends(get_async_session)
+):
+    from open_webui.utils.lan_vision import read_attachment
+
+    limit = 30
+    if user.encrypted_storage:
+        try:
+            proof = Proof(proof=request.headers.get('X-Vault-Proof', ''))
+        except ValueError:
+            raise HTTPException(403) from None
+        await authorize(db, user.id, proof, migrating=False)
+        await db.rollback()
+        limit = (await vault_limits()).imageMB
+    result = await read_attachment(request, user.id, limit * 1_000_000, resize)
+    if resize:
+        return Response(result, media_type='image/jpeg', headers={'Cache-Control': 'no-store'})
+    return result
+
+
 @router.get('/limits')
 async def limits(user=Depends(owner)):
     return await vault_limits()

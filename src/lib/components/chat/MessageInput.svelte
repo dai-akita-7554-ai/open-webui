@@ -2364,6 +2364,7 @@
 												<div class="relative flex items-center">
 													<Image
 														src={fileUrl}
+														ocrProof={selectedModelIds.includes(visionModel) ? '' : null}
 														alt=""
 														imageClassName="h-14 w-20 rounded-xl object-contain border border-base-200 dark:border-base-700"
 													/>
