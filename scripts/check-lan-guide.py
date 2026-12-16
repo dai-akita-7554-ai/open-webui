@@ -1,0 +1,225 @@
+"""Exercise the built UI against an ephemeral WebUI, model stub and empty local DB."""
+
+import json
+import os
+import secrets
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import httpx
+from playwright.sync_api import expect, sync_playwright
+
+MODEL = 'local-test'
+QUESTION = 'この文章の要点は何ですか？'
+EVIDENCE = '復旧キーを忘れたらどうする？'
+MARKER = 'TEST_DOCUMENT_RECEIVED'
+
+
+class ModelHandler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.end_headers()
+        self.wfile.write(json.dumps({'object': 'list', 'data': [{'id': MODEL, 'owned_by': 'local'}]}).encode())
+
+    def do_POST(self):
+        payload = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        last = payload['messages'][-1]['content']
+        text = MARKER if QUESTION in last and EVIDENCE in last else 'ordinary inference'
+        result = {'model': MODEL, 'id': 'test', 'created': int(time.time())}
+        self.send_response(200)
+        if payload.get('stream'):
+            self.send_header('Content-Type', 'text/event-stream')
+            self.end_headers()
+            result.update(object='chat.completion.chunk', choices=[{'index': 0, 'delta': {'content': text}}])
+            self.wfile.write(f'data: {json.dumps(result)}\n\ndata: [DONE]\n\n'.encode())
+        else:
+            self.send_header('Content-Type', 'application/json')
+            self.end_headers()
+            result.update(
+                object='chat.completion', choices=[{'index': 0, 'message': {'role': 'assistant', 'content': text}}]
+            )
+            self.wfile.write(json.dumps(result).encode())
+
+
+@contextmanager
+def staging_server(stage):
+    with tempfile.TemporaryDirectory() as scratch, ThreadingHTTPServer(('127.0.0.1', 0), ModelHandler) as model:
+        threading.Thread(target=model.serve_forever, daemon=True).start()
+        with socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            url = f'http://127.0.0.1:{listener.getsockname()[1]}'
+            for name in ('data', 'static', 'home'):
+                (Path(scratch) / name).mkdir()
+            env = dict(
+                PATH=os.environ['PATH'],
+                LANG='C.UTF-8',
+                HOME=scratch + '/home',
+                DATA_DIR=scratch + '/data',
+                STATIC_DIR=scratch + '/static',
+                FRONTEND_BUILD_DIR=str(stage / 'build'),
+                ENV='prod',
+                WEBUI_SECRET_KEY=secrets.token_hex(32),
+                WEBUI_AUTH='true',
+                ENABLE_SIGNUP='false',
+                ENABLE_PERSISTENT_CONFIG='false',
+                ENABLE_OLLAMA_API='false',
+                ENABLE_OPENAI_API='true',
+                OPENAI_API_BASE_URL=f'http://127.0.0.1:{model.server_port}/v1',
+                OPENAI_API_KEYS='mock',
+                DEFAULT_MODELS=MODEL,
+                ENABLE_DIRECT_CONNECTIONS='false',
+                ENABLE_COMMUNITY_SHARING='false',
+                RAG_EMBEDDING_ENGINE='ollama',
+                ENABLE_VERSION_UPDATE_CHECK='false',
+                OFFLINE_MODE='true',
+                ANONYMIZED_TELEMETRY='false',
+                DO_NOT_TRACK='true',
+                ENABLE_WEBSOCKET_SUPPORT='false',
+                WEBUI_URL=url,
+                CORS_ALLOW_ORIGIN=url,
+            )
+            proc = subprocess.Popen(
+                [
+                    os.environ['LAN_CHAT_PYTHON'],
+                    '-B',
+                    '-m',
+                    'uvicorn',
+                    'open_webui.main:app',
+                    '--fd',
+                    str(listener.fileno()),
+                    '--no-access-log',
+                ],
+                cwd=stage / 'backend',
+                env=env,
+                pass_fds=(listener.fileno(),),
+            )
+            try:
+                with httpx.Client(base_url=url, timeout=1, trust_env=False) as client:
+                    for _ in range(120):
+                        if proc.poll() is not None:
+                            raise RuntimeError('Staging server failed')
+                        try:
+                            if client.get('/health/db').is_success:
+                                break
+                        except httpx.HTTPError:
+                            pass
+                        time.sleep(0.5)
+                    else:
+                        raise TimeoutError('Staging server not ready')
+                    version = client.get('/_app/version.json').raise_for_status().json()['version']
+                    if version != os.environ['APP_BUILD_HASH']:
+                        raise RuntimeError('Staging version mismatch')
+                yield url
+            finally:
+                model.shutdown()
+                proc.terminate()
+                try:
+                    proc.wait(timeout=20)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+
+
+def exercise(browser, url, admin, encrypted):
+    name = 'encrypted' if encrypted else 'ordinary'
+    password = secrets.token_urlsafe(32)
+    admin.post(
+        '/api/v1/auths/add',
+        json=dict(username=name, name=name, password=password, role='user', encrypted_storage=encrypted),
+    ).raise_for_status()
+    with httpx.Client(base_url=url, trust_env=False) as client:
+        user = (
+            client.post('/api/v1/auths/signin', json=dict(username=name, password=password)).raise_for_status().json()
+        )
+    if user['role'] != 'user' or user['encrypted_storage'] != encrypted:
+        raise RuntimeError('Invalid fixture user')
+    page = browser.new_page(locale='ja-JP', viewport={'width': 1360, 'height': 900}, service_workers='block')
+    page.route('**/*', lambda route: route.continue_() if route.request.url.startswith(url + '/') else route.abort())
+    page.add_init_script(
+        'if(window===top){localStorage.token ||= ' + json.dumps(user['token']) + ";localStorage.locale='ja-JP';}"
+    )
+    page.goto(url, wait_until='domcontentloaded')
+    if encrypted:
+        secret = secrets.token_urlsafe(25)
+        for i in range(2):
+            page.locator('form input[type=password]').nth(i).fill(secret)
+        page.locator('form button[type=submit]').click()
+        page.get_by_test_id('recovery-key').wait_for()
+        page.locator('form input[type=checkbox]').check()
+        page.locator('form button[type=submit]').click()
+    field = page.locator('main #chat-input:enabled' if encrypted else '#chat-input').first
+    field.wait_for()
+    page.wait_for_timeout(1200)
+
+    def ask(q, expected):
+        field.fill(q)
+        page.wait_for_timeout(450)
+        field.press('Control+Enter')
+        expect(page.locator('body')).to_contain_text(expected, timeout=20000)
+
+    ask(
+        'このチャットの右上にある「ロック」はどういうものですか？',
+        '別のタブや端末は個別に' if encrypted else '暗号化チャット専用',
+    )
+    if encrypted:
+        page.locator('main input[type=file]').last.set_input_files(
+            {'name': 'evidence.txt', 'mimeType': 'text/plain', 'buffer': EVIDENCE.encode()}
+        )
+        expect(page.locator('body')).to_contain_text('evidence.txt')
+        ask(QUESTION, MARKER)
+        page.get_by_role('button', name='ロック', exact=True).click()
+        page.locator('form input[type=password]').fill(secret)
+        page.locator('form button[type=submit]').click()
+        field.wait_for()
+        ask('このチャットで改行するには？', 'Shift+Enter')
+        destination = '#enter-key-behavior-label-control'
+    else:
+        ask('このアカウントを暗号化するには管理者の承認が必要ですか？', '管理者権限は不要')
+        destination = 'a[href="/?setup-encryption=1"]'
+    page.get_by_test_id('guide-links').get_by_role('button').last.click()
+    page.locator(destination).first.wait_for()
+    page.context.close()
+    print(f'PASS: {name} browser and settings', flush=True)
+
+
+if __name__ == '__main__':
+    with staging_server(Path(sys.argv[1]).resolve()) as url, sync_playwright() as p:
+        shells = sorted(
+            Path.home().glob(
+                '.cache/ms-playwright/chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell'
+            )
+        )
+        executable = os.environ.get('LAN_CHAT_CHROMIUM') or (str(shells[-1]) if shells else None)
+        browser = p.chromium.launch(
+            executable_path=executable, args=['--no-proxy-server', '--disable-background-networking']
+        )
+        try:
+            with httpx.Client(base_url=url, trust_env=False) as admin:
+                account = (
+                    admin.post(
+                        '/api/v1/auths/signup',
+                        json=dict(username='testadmin', name='Test', password=secrets.token_urlsafe(32)),
+                    )
+                    .raise_for_status()
+                    .json()
+                )
+                admin.headers['Authorization'] = 'Bearer ' + account['token']
+                grant = dict(principal_type='user', principal_id='*', permission='read')
+                admin.post(
+                    '/api/v1/models/create', json=dict(id=MODEL, name=MODEL, meta={}, params={}, access_grants=[grant])
+                ).raise_for_status()
+                for encrypted in (False, True):
+                    exercise(browser, url, admin, encrypted)
+        finally:
+            browser.close()

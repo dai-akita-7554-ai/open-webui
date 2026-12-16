@@ -57,9 +57,7 @@ AUTHORITATIVE = {'migration', 'recovery', 'privacy', 'approval', 'admin', 'lock'
 def specific_topic(q):
     # Resolve overlapping actions before falling back to the article vocabulary.
     if re.search('パスフレーズ|復旧キー|復号でき', q):
-        if 'パスワード' in q and '違い' in q:
-            return 'account'
-        return 'recovery'
+        return 'account' if 'パスワード' in q and '違い' in q else 'recovery'
     if LOCK.search(q) and not re.search('画面ロック|ファイル.{0,4}ロック|排他ロック', q):
         return 'lock'
     if re.search('共有(?:リンク|でき|する|したい|方法)|チャットの共有', q):
@@ -71,18 +69,16 @@ def specific_topic(q):
             return 'migration'
         if re.search('仕組み|違い|範囲|安全|読め|見られ|見える|保存|管理者|とは', q):
             return 'privacy'
-    if re.search('登録受付|全ユーザー|全員の|管理者設定|上限を変更|制限を変更', q):
-        return 'admin'
-    if re.search('ユーザー(?:の|を)承認|保留中.{0,10}ユーザー|ユーザーを追加', q):
-        return 'approval'
-    if re.search('再生成|回答を編集|質問を編集', q):
-        return 'branch'
-    if 'ナレッジ' in q:
-        return 'knowledge'
-    if re.search('改行|エンター|送信キー|enter', q):
-        return 'keys'
-    if '画像' in q and re.search('何枚|枚数|上限', q):
-        return 'files'
+    for topic, pattern in (
+        ('admin', '登録受付|全ユーザー|全員の|管理者設定|上限を変更|制限を変更'),
+        ('approval', 'ユーザー(?:の|を)承認|保留中.{0,10}ユーザー|ユーザーを追加'),
+        ('branch', '再生成|回答を編集|質問を編集'),
+        ('knowledge', 'ナレッジ'),
+        ('keys', '改行|エンター|送信キー|enter'),
+        ('files', '画像.{0,8}(?:何枚|枚数|上限)'),
+    ):
+        if re.search(pattern, q):
+            return topic
 
 
 def best_article(q):
@@ -98,6 +94,18 @@ def best_article(q):
         return max(scores, key=scores.get)
     if re.search('使い方|操作方法|機能一覧|何ができ|できること|使える機能|利用可能な機能', q):
         return 'overview'
+
+
+def is_help_request(q, local, screen):
+    if WORK.search(q) or re.search('データベース|排他ロック|ファイル.{0,4}ロック|ミューテックス|コードブロック', q):
+        return False
+    if not local and (FOREIGN.search(q) or '://' in q):
+        return False
+    if re.search('(?:python|パイソン)(?:で|の)', q) and not re.search(
+        '実行(?:環境|結果|上限|時間制限|するには)|使えるライブラリ|入力ファイル|コードを生成', q
+    ):
+        return False
+    return local or screen or CONTROL.search(q) or (SHORT.search(q) and HOW.search(q))
 
 
 def retrieve(question):
@@ -116,23 +124,14 @@ def retrieve(question):
 
     local = bool(LOCAL.search(q))
     screen = bool(SCREEN.search(q))
-    if not command:
-        if WORK.search(q) or re.search('データベース|排他ロック|ファイル.{0,4}ロック|ミューテックス|コードブロック', q):
-            return (), False
-        if not local and (FOREIGN.search(q) or '://' in q):
-            return (), False
-        if not (local or screen or CONTROL.search(q) or SHORT.search(q)):
-            return (), False
-        if not (local or screen or HOW.search(q) or CONTROL.search(q)):
-            return (), False
-        if re.search(r'(?:python|パイソン)(?:で|の)', q) and not re.search(
-            '実行(?:環境|結果|上限|時間|するには)|使えるライブラリ|入力ファイル|コードを生成', q
-        ):
-            return (), False
+    if not command and not is_help_request(q, local, screen):
+        return (), False
 
     # An account qualifier alone does not make a question about migration.
-    subject = re.sub('暗号化アカウント(?:で|の)', '', q)
-    topic = specific_topic(q) or best_article(subject)
+    subject = re.sub(
+        '暗号化アカウント(?:で|の)(?=.{0,6}(?:モデル|画像|web|python|ナレッジ|履歴|送信|改行|添付))', '', q
+    )
+    topic = specific_topic(subject) or best_article(subject)
     if topic == 'overview' and screen and not command:
         return ('unknown',), True
     if not topic:
@@ -154,7 +153,10 @@ def identity(user):
 
 async def articles(user, topics):
     if topics == ('unknown',):
-        return '【操作ガイド】確認が必要です\n\nこの操作は現在のマニュアルでは確認できません。画面名と行いたい操作を教えてください。パスワードや復旧キーは入力しないでください。'
+        return (
+            '【操作ガイド】確認が必要です\n\nこの操作は現在のマニュアルでは確認できません。'
+            '画面名と行いたい操作を教えてください。パスワードや復旧キーは入力しないでください。'
+        )
     mode, role = identity(user)
     cfg = await Config.get_many(
         'user.permissions',
@@ -219,7 +221,8 @@ async def articles(user, topics):
         if cfg['ui.enable_password_change_form'] and cfg['ui.enable_login_form']
         else '現在は画面からのパスワード変更が無効です。',
         key='Ctrl+Enterで送信' if (default_keys if keys is None else keys) else 'Enterで送信',
-        interface='Enterだけで改行するには「Ctrl+Enterで送信」を選びます。「設定」→「インターフェース」→「入力」→「Enter Keyの動作」で切り替えます。個人設定が優先されます。'
+        interface='Enterだけで改行するには「Ctrl+Enterで送信」を選びます。'
+        '「設定」→「インターフェース」→「入力」→「Enter Keyの動作」で切り替えます。個人設定が優先されます。'
         if allowed('settings', 'interface')
         else 'インターフェース設定の変更は管理者に相談してください。',
         delete=(
@@ -239,7 +242,11 @@ async def articles(user, topics):
             if cfg['rag.file.allowed_extensions']
             else '拡張子の許可リストは未設定です。処理できる形式は抽出機能とモデルにも依存します。'
         ),
-        web_search='入力欄の地球アイコンで「Web検索」をオンにし、質問を送ります。検索語を確認し「キャンセル」「OK」「OK（このスレッドでは以後確認しない）」を選びます。許可した検索語が外部に送られ、サーバーが検索結果のページも自動で取得します。キャンセルすると同時に指定したURLも取得せず、通常の回答を続けます。確認を省略した後は「ツール」→「以後の検索を再び確認する」で元に戻せます。'
+        web_search='入力欄の地球アイコンで「Web検索」をオンにし、質問を送ります。'
+        '検索語を確認し「キャンセル」「OK」「OK（このスレッドでは以後確認しない）」を選びます。'
+        '許可した検索語が外部に送られ、サーバーが検索結果のページも自動で取得します。'
+        'キャンセルすると同時に指定したURLも取得せず、通常の回答を続けます。'
+        '確認を省略した後は「ツール」→「以後の検索を再び確認する」で元に戻せます。'
         if search
         else '現在の構成では暗号化チャットのWeb検索は使用できません。',
         confirmation='検索前の確認が有効です。'
@@ -261,7 +268,11 @@ async def articles(user, topics):
         else:
             body = (item.encrypted if vault and item.encrypted else item.common).format(**values)
             if topic == 'privacy':
-                body += ' 暗号化してもアカウント情報は対象外です。推論時は必要な内容が平文でモデルに渡ります。画像の文字認識はローカルサーバーで行い、Web検索では検索語が外部に送られます。システムの改変や処理中の取得を防ぐものではありません。'
+                body += (
+                    ' 暗号化してもアカウント情報は対象外です。推論時は必要な内容が平文でモデルに渡ります。'
+                    '画像の文字認識はローカルサーバーで行い、Web検索では検索語が外部に送られます。'
+                    'システムの改変や処理中の取得を防ぐものではありません。'
+                )
             if topic in ('files', 'vision') and not vault and cfg['rag.file.max_count']:
                 body += f' ファイル数の上限は{cfg["rag.file.max_count"]}件です。'
         sections.append(f'【操作ガイド】{item.title}\n\n{body}')
