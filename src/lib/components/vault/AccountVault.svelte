@@ -164,11 +164,14 @@
 								class={input}
 								type="password"
 								required
-								minlength="12"
+								aria-describedby="vault-passphrase-hint"
 								autocomplete="new-password"
 								bind:value={password}
 							/>
 						</label>
+						<p id="vault-passphrase-hint" class="text-sm text-base-600 dark:text-base-300">
+							{$i18n.t('vault.passphraseHint')}
+						</p>
 						<label class="block text-sm"
 							>{$i18n.t('vault.repeat')}
 							<input

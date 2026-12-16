@@ -19,7 +19,7 @@ class GuideTest(unittest.IsolatedAsyncioTestCase):
         msg = {'role': 'user', 'content': 'このアカウントを暗号化アカウントに変更する手順は？'}
         answer, ref = await guide.chat_guide(self.user, {'messages': [msg]}, {})
         self.assertFalse(ref)
-        for term in ('データコントロール', '12文字', '復旧キー', '戻せず'):
+        for term in ('データコントロール', '1文字以上', '12文字以上のパスフレーズを推奨', '復旧キー', '戻せず'):
             self.assertIn(term, answer)
         for question in (
             'このチャットで暗号化アカウントに変更する手順と注意点を、理由を含めて短く説明してください。',
@@ -32,6 +32,14 @@ class GuideTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('データコントロール', answer)
         response = guide.guide_response('demo', answer, True)
         self.assertTrue(''.join([s async for s in response.body_iterator]).strip().endswith('[DONE]'))
+
+    async def test_passphrase_requirements(self):
+        for encrypted in (True, False):
+            self.user.encrypted_storage = encrypted
+            answer, _ = await guide.lookup(self.user, '暗号化パスフレーズは何文字からですか？')
+            self.assertIn('1文字以上で設定できます', answer)
+            self.assertIn('ユーザー名と同じ値も使えます', answer)
+            self.assertIn('12文字以上のパスフレーズを推奨', answer)
 
     async def test_settings_and_permissions(self):
         self.assertIn('管理者専用', (await guide.lookup(self.user, 'ユーザーを承認する方法は？'))[0])

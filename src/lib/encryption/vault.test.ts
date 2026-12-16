@@ -6,6 +6,12 @@ describe('encrypted account storage', () => {
 	const password = 'synthetic test password';
 	const ref = { kind: 'chat' as const, id: 'sample' };
 
+	it('rejects empty passphrases and accepts a single character', async () => {
+		await expect(prepareKeys(owner, '')).rejects.toThrow('Enter a passphrase');
+		const { session, envelope } = await prepareKeys(owner, 'a');
+		expect((await unlock(owner, envelope, 'a')).proof).toBe(session.proof);
+	});
+
 	it('authenticates owner, purpose, revision and bytes with a fresh IV', async () => {
 		const { session, envelope } = await prepareKeys(owner, password);
 		const first = await encryptField(session, ref, 2, 'payload', { text: 'こんにちは' });
@@ -31,17 +37,18 @@ describe('encrypted account storage', () => {
 
 	it('rewraps the same key and rotates the recovery credential', async () => {
 		const original = await prepareKeys(owner, password);
-		const next = await prepareKeys(owner, password + '2', {
+		const next = await prepareKeys(owner, 'あ', {
 			envelope: original.envelope,
 			recovery: false,
 			secret: password
 		});
-		const recovered = await prepareKeys(owner, password + '3', {
+		expect((await unlock(owner, next.envelope, 'あ')).proof).toBe(original.session.proof);
+		const recovered = await prepareKeys(owner, '1', {
 			envelope: next.envelope,
 			recovery: true,
 			secret: next.recovery
 		});
-		expect(recovered.session.proof).toBe(original.session.proof);
+		expect((await unlock(owner, recovered.envelope, '1')).proof).toBe(original.session.proof);
 		await expect(unlock(owner, recovered.envelope, password)).rejects.toThrow();
 		await expect(
 			prepareKeys(owner, password, {

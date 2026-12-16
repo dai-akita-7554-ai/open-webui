@@ -106,7 +106,7 @@ export async function prepareKeys(
 	password: string,
 	previous?: { envelope: Envelope; secret: string; recovery: boolean }
 ) {
-	if (password.length < 12) throw new Error('Use at least 12 characters.');
+	if (!password) throw new Error('Enter a passphrase.');
 	const raw = previous
 		? await unwrap(owner, previous.envelope, previous.secret, previous.recovery)
 		: crypto.getRandomValues(new Uint8Array(32));
