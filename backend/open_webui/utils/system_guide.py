@@ -32,13 +32,14 @@ WORK = re.compile(
     r'翻訳|英訳|和訳|訳して|要約|添削|校正|敬語に|言い換え|抜き出|抽出して|読み取って|読み取れ|書かれて|'
     r'書いて|作って|生成して|実装|サンプルコード|コードを作|プログラムを|例文|正規表現|命名|候補を|'
     r'を設計|スクリプト|検索して|調べて|まとめて|整理でき|議論した|扱った|紹介した|話した|復習|'
-    r'ファイルの内容|資料の要点|添付.{0,12}(?:分析|抽出|読み取|記載|一覧に|検出|書かれ|探して|答えて)|'
+    r'ファイルの内容|資料の要点|添付(?:した|資料の|画像の|ファイルの中).{0,20}(?:解説して|説明して|教えて|見つけて)|'
+    r'添付.{0,12}(?:分析|抽出|読み取|記載|一覧に|検出|書かれ|探して|答えて)|'
     r'添付(?:資料|ファイル|pdf|の画像|の上限額)(?:にある|の中|から|の内容|の表示名|はいくら)|\x60{3}'
 )
 FOREIGN = re.compile(
     r'(?:chatgpt|line|discord|gmail|slack|google|github|excel|word|latex|teams|zoom|'
     r'outlook|bitlocker|ssh|postgresql|linux|windows|iphone|android|ecサイト|メール|pdf|'
-    r'データベース|ファイル)(?:で|にログイン|の(?:ロック|パス|復旧|表示名|ユーザー名|添付|送信|チャット|設定|改行))'
+    r'キーボード|スマホ|データベース|ファイル)(?:で|にログイン|の(?:右上|左下|鍵|ロック|パス|復旧|表示名|ユーザー名|添付|送信|チャット|設定|改行))'
 )
 # Short, established help requests may omit the name of this application.
 SHORT = re.compile(
@@ -73,6 +74,7 @@ def specific_topic(q):
         ('admin', '登録受付|全ユーザー|全員の|管理者設定|上限を変更|制限を変更'),
         ('approval', 'ユーザー(?:の|を)承認|保留中.{0,10}ユーザー|ユーザーを追加'),
         ('branch', '再生成|回答を編集|質問を編集'),
+        ('sources', '出典|引用番号|引用元'),
         ('knowledge', 'ナレッジ'),
         ('keys', '改行|エンター|送信キー|enter'),
         ('files', '画像.{0,8}(?:何枚|枚数|上限)'),
@@ -101,7 +103,7 @@ def is_help_request(q, local, screen):
         return False
     if not local and (FOREIGN.search(q) or '://' in q):
         return False
-    if re.search('(?:python|パイソン)(?:で|の)', q) and not re.search(
+    if re.search('(?:python|パイソン)(?:で|の|を使って|を用いて)', q) and not re.search(
         '実行(?:環境|結果|上限|時間制限|するには)|使えるライブラリ|入力ファイル|コードを生成', q
     ):
         return False

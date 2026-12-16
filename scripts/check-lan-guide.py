@@ -178,6 +178,8 @@ def exercise(browser, url, admin, encrypted):
         )
         expect(page.locator('body')).to_contain_text('evidence.txt')
         ask(QUESTION, MARKER)
+        field.wait_for()
+        expect(page.locator('[data-role=assistant]').last).to_contain_text(MARKER)
         page.get_by_role('button', name='ロック', exact=True).click()
         page.locator('form input[type=password]').fill(secret)
         page.locator('form button[type=submit]').click()

@@ -20,12 +20,12 @@ class CoverageTests(unittest.TestCase):
         self.assertFalse(missing, f'Add direct questions to guide_cases.json for {sorted(missing)}')
 
     def test_new_article_without_a_test_is_detected(self):
-        self.assertEqual(uncovered({**MANUAL, 'untested_example': None}, CASES), {'untested_example'})
+        self.assertIn('untested_example', uncovered({**MANUAL, 'untested_example': None}, CASES))
 
     def test_case_integrity(self):
         self.assertEqual(len(CASES), len({c['id'] for c in CASES}))
         self.assertEqual(len(CASES), len({c['question'] for c in CASES}))
-        self.assertTrue(set(range(1, 145)).issubset({c['id'] for c in CASES}))
+        self.assertTrue(set(range(1, 185)).issubset({c['id'] for c in CASES}))
         for case in CASES:
             with self.subTest(case=case['id']):
                 self.assertTrue(case['question'].strip())

@@ -17,11 +17,21 @@ fi
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 mkdir "$scratch"/{data,static,home}
-export APP_BUILD_HASH=${APP_BUILD_HASH:-$(git rev-parse HEAD)}
+APP_BUILD_HASH=${APP_BUILD_HASH:-$(git rev-parse HEAD)}
+export APP_BUILD_HASH
 repo=${LAN_CHAT_REPO:-$root}
-base=${LAN_CHAT_BASE:-$(git -C "$repo" describe --tags --match 'lan-chat-v*' --abbrev=0 "$APP_BUILD_HASH^" 2>/dev/null || true)}
+base=${LAN_CHAT_BASE:-}
+if [[ -z "$base" ]]; then
+    base=$(git -C "$repo" describe --tags --match 'lan-chat-v*' --abbrev=0 "$APP_BUILD_HASH^" 2>/dev/null || true)
+fi
 if [[ -n "$base" ]]; then
-    changes=$(git -C "$repo" diff --name-only "$base" "$APP_BUILD_HASH")
+    if [[ "$repo" == "$root" ]]; then
+        changes=$(git diff --name-only "$base")
+        untracked=$(git ls-files --others --exclude-standard)
+        changes+=$'\n'"$untracked"
+    else
+        changes=$(git -C "$repo" diff --name-only "$base" "$APP_BUILD_HASH")
+    fi
     if grep -Eq '^src/(lib/(components|i18n)|routes)/' <<< "$changes" &&
        ! grep -Eq '^backend/open_webui/utils/guide_manual.py$' <<< "$changes" &&
        ! grep -Eq '^backend/tests/.*guide' <<< "$changes"; then
