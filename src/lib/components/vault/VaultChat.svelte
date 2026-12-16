@@ -17,7 +17,12 @@
 	import GuideLinks from '$lib/components/common/GuideLinks.svelte';
 	let knowledge: Knowledge;
 	let selection: string[] = [];
-	import { settings, user } from '$lib/stores';
+	import RecentChats from '../chat/RecentChats.svelte';
+	import Suggestions from '../chat/Suggestions.svelte';
+	import { firstNameOf, getGreeting } from '$lib/utils/greeting';
+	import { resolveLocalizedPromptSuggestions } from '$lib/utils/localizedContent';
+	import Magnifier from '../icons/Search.svelte';
+	import { settings, user, config } from '$lib/stores';
 	import { shouldSendChat } from '$lib/utils/chatSend';
 	import { toast } from 'svelte-sonner';
 
@@ -105,12 +110,43 @@
 	let partial = '';
 	let generating = false;
 	let stopped = false;
+	let unsaved = '';
 	let canStop = false;
 	let filePicker: HTMLInputElement;
 	$: groups = branches(history);
 	let busy = false;
 	let attached: Entry[] = [];
 	let messagesPane: HTMLElement;
+	let toolsPanel: HTMLElement;
+	let dragging = false;
+	$: recent = entries
+		.filter((e) => e.kind === 'chat')
+		.slice(0, 5)
+		.map((e) => ({
+			id: e.id,
+			title: e.label,
+			updated_at: e.updated_at ? Math.floor(e.updated_at / 1000) : undefined,
+			last_read_at: e.updated_at ? Math.floor(e.updated_at / 1000) : 0
+		}));
+	$: suggestions = resolveLocalizedPromptSuggestions(
+		$config?.default_prompt_suggestions,
+		$config?.default_prompt_suggestions_i18n ?? {},
+		$i18n.language,
+		(key) => $i18n.t(key)
+	);
+	async function openSearch() {
+		collapsed = false;
+		if (!window.matchMedia('(min-width: 768px)').matches) showList = true;
+		await tick();
+		document.getElementById('search-input')?.focus();
+	}
+	function attachMany(list: FileList | null) {
+		const items = Array.from(list ?? []);
+		if (items.length)
+			void run(async () => {
+				for (const file of items) await attach(file);
+			});
+	}
 	let showList = false;
 	let error = '';
 	const icon =
@@ -227,7 +263,8 @@
 				owned_by?: string;
 			}[] = await getModels(localStorage.token, false, false, { machineId: null });
 			models = available.filter((m) => !m.pipe && !m.pipeline && m.owned_by !== 'router');
-			model = models[0]?.id ?? '';
+			const preferred = $settings?.models?.[0];
+			model = models.find((m) => m.id === preferred)?.id ?? models[0]?.id ?? '';
 		});
 	});
 
@@ -420,7 +457,18 @@
 			editing = undefined;
 			editText = '';
 			editParent = message;
-			await send();
+			try {
+				await send();
+			} finally {
+				if (editParent) {
+					// A failed attachment or cancelled preparation must not redirect the next send.
+					editing = editParent;
+					editText = draft;
+					draft = webUrls = '';
+					attached = [];
+					editParent = undefined;
+				}
+			}
 		} else {
 			await append('assistant', editText, [], undefined, undefined, message.parentId, message);
 			editing = undefined;
@@ -504,7 +552,8 @@
 				const pages = await within(limits.extractSeconds, task.signal, (s) => extract(file, s));
 				if (!pages.length) throw Error($i18n.t('vault.unsupported'));
 				if (pages.length > 12 || pages.reduce((n, p) => n + p.text.length, 0) > 12000) {
-					documents.push(...(await selectAttachment(pages, entry.label, question, limits.topK)));
+					if (!retry)
+						documents.push(...(await selectAttachment(pages, entry.label, question, limits.topK)));
 				} else {
 					parts[0].text += '\n\n' + pages.map((p) => p.text).join('\n');
 				}
@@ -552,15 +601,34 @@
 		try {
 			await append('assistant', answer, [], undefined, undefined, target);
 		} catch (e) {
-			toast.error($i18n.t('vault.unsaved'));
+			if (!draft) toast.error($i18n.t('vault.unsaved'));
 			if (!draft) draft = answer;
+			else unsaved = answer;
 			throw e;
 		}
 	}
 </script>
 
 <svelte:window
+	on:pointerdown={(e) => {
+		if (
+			toolsOpen &&
+			!toolsPanel?.contains(e.target as Node) &&
+			!(e.target as HTMLElement)?.closest('[aria-controls="vault-tools"]') &&
+			!document.querySelector('dialog[open]')
+		)
+			toolsOpen = false;
+	}}
 	on:keydown={(e) => {
+		if (
+			!busy &&
+			!document.querySelector('dialog[open],[role=dialog]') &&
+			(e.ctrlKey || e.metaKey) &&
+			e.key.toLowerCase() === 'k'
+		) {
+			e.preventDefault();
+			void openSearch();
+		}
 		if (e.key === 'Escape' && !document.querySelector('dialog[open]')) {
 			toolsOpen = false;
 			showList = false;
@@ -583,6 +651,37 @@
 		on:click={() => (showList = false)}
 	></button>
 {/if}
+{#if collapsed}
+	<nav
+		class="hidden md:flex shrink-0 w-[2.625rem] flex-col items-center gap-1 border-e border-base-100 dark:border-base-850 py-1 bg-base-50 dark:bg-base-950"
+	>
+		<button
+			class={icon}
+			aria-label={$i18n.t('Open Sidebar')}
+			title={$i18n.t('Open Sidebar')}
+			on:click={() => (collapsed = false)}><Sidebar /></button
+		>
+		<button
+			class={icon}
+			aria-label={$i18n.t('New Chat')}
+			title={$i18n.t('New Chat')}
+			disabled={busy}
+			on:click={newChat}><PencilSquare /></button
+		>
+		<button
+			class={icon}
+			aria-label={$i18n.t('Search')}
+			title={$i18n.t('Search')}
+			on:click={openSearch}><Magnifier /></button
+		>
+		<button
+			class="{icon} mt-auto"
+			aria-label={$i18n.t('Settings')}
+			title={$i18n.t('Settings')}
+			on:click={() => dispatch('settings')}><Settings /></button
+		>
+	</nav>
+{/if}
 <aside
 	class="h-full shrink-0 flex-col bg-base-50 dark:bg-base-950 border-e border-base-200/50 dark:border-base-800 w-64 max-w-[88vw] {showList
 		? 'flex absolute inset-y-0 left-0 z-30 shadow-xl'
@@ -595,7 +694,7 @@
 			aria-label={$i18n.t('Close')}
 			on:click={() => {
 				showList = false;
-				collapsed = true;
+				if (window.matchMedia('(min-width: 768px)').matches) collapsed = true;
 			}}><Sidebar className="size-5" /></button
 		>
 	</div>
@@ -744,9 +843,30 @@
 	</div>
 </aside>
 
-<main class="min-w-0 flex-1 flex flex-col h-full">
+<main
+	class="min-w-0 flex-1 flex flex-col h-full relative"
+	on:dragover={(e) => {
+		if (e.dataTransfer?.types.includes('Files')) {
+			e.preventDefault();
+			dragging = !busy;
+		}
+	}}
+	on:dragleave={(e) => {
+		if (!(e.relatedTarget instanceof Node) || !e.currentTarget.contains(e.relatedTarget))
+			dragging = false;
+	}}
+	on:drop|preventDefault={(e) => {
+		dragging = false;
+		if (!busy) attachMany(e.dataTransfer?.files ?? null);
+	}}
+>
+	{#if dragging}<div
+			class="pointer-events-none absolute inset-3 z-30 grid place-items-center border-2 border-dashed rounded-3xl bg-base-100/90 dark:bg-base-900/90"
+		>
+			{$i18n.t('vault.attach')}
+		</div>{/if}
 	<header class="flex items-center px-3 py-2 gap-2">
-		<div class="flex items-center gap-1 {collapsed ? '' : 'md:hidden'}">
+		<div class="flex items-center gap-1 md:hidden">
 			<button
 				class={icon}
 				aria-label={$i18n.t('Chats')}
@@ -759,30 +879,26 @@
 				><PencilSquare className="size-5" /></button
 			>
 		</div>
-		<fieldset class="min-w-0 w-72 max-w-[52vw]" disabled={busy} aria-label={$i18n.t('Model')}>
-			<Selector
-				bind:value={model}
-				items={models.map((m) => ({ value: m.id, label: m.name || m.id }))}
-			/>
-		</fieldset>
+		<div
+			class="truncate text-sm text-base-600 dark:text-base-300 bg-base-50 dark:bg-base-850 px-3 py-1.5 rounded-lg"
+		>
+			{current?.label || $i18n.t('New Chat')}
+		</div>
 		<button
 			class="{button} ml-auto inline-flex items-center gap-1.5 text-base-500 whitespace-nowrap"
 			title={$i18n.t('vault.title')}
-			on:click={() => dispatch('lock')}><LockClosed />{$i18n.t('vault.lock')}</button
+			aria-label={$i18n.t('vault.lock')}
+			on:click={() => dispatch('lock')}
+			><LockClosed /><span class="hidden sm:inline text-xs"
+				>{$i18n.t('vault.title')} ·
+			</span>{$i18n.t('vault.lock')}</button
 		>
 	</header>
-	<div class="flex-1 min-h-0 overflow-y-auto" bind:this={messagesPane}>
+	<div
+		class="{messages.length ? 'flex-1' : 'hidden'} min-h-0 overflow-y-auto"
+		bind:this={messagesPane}
+	>
 		<div class="max-w-3xl mx-auto px-4 py-5 space-y-6">
-			{#if !messages.length}
-				<div class="flex flex-col items-center gap-4 pt-[15vh]">
-					<div class="flex items-center gap-1.5 text-sm text-base-500">
-						<LockClosed />{$i18n.t('vault.title')}
-					</div>
-					<h1 class="text-xl sm:text-2xl text-center font-semibold">
-						{$i18n.t('How can I help you today?')}
-					</h1>
-				</div>
-			{/if}
 			{#each messages as message, mi (message.id)}
 				{@const mine = message.role === 'user'}
 				{@const siblings = groups.get(message.parentId ?? null) ?? []}
@@ -952,7 +1068,21 @@
 			{/if}
 		</div>
 	</div>
-	<div class="w-full max-w-3xl mx-auto px-3 pb-3 space-y-2 shrink-0">
+	<div
+		class="w-full max-w-3xl mx-auto px-3 pb-3 space-y-2 {messages.length
+			? 'shrink-0'
+			: 'my-auto min-h-0'}"
+	>
+		{#if !messages.length}
+			<h2 class="px-5 mx-auto max-w-xl mb-7 text-xl sm:text-2xl line-clamp-1 text-center">
+				{getGreeting((key, options) => $i18n.t(key, options), firstNameOf($user?.name))}
+			</h2>
+		{/if}
+		{#if unsaved}<div class="max-h-36 overflow-auto break-words text-sm">
+				{unsaved}
+				<button class={button} on:click={() => copy(unsaved)}>{$i18n.t('Copy')}</button>
+				<button class={button} on:click={() => (unsaved = '')}>{$i18n.t('Close')}</button>
+			</div>{/if}
 		{#if error}<p role="alert" class="text-red-500 text-sm">{error}</p>
 		{:else if stopped}<p role="status" class="text-sm">{$i18n.t('vault.stopped')}</p>
 		{:else if busy && !generating}<p role="status" class="text-sm">
@@ -961,12 +1091,14 @@
 			</p>
 		{:else if !model && !busy}<p class="text-sm">{$i18n.t('vault.noModel')}</p>{/if}
 		<div
-			class="relative rounded-[1.65rem] border border-base-200 dark:border-base-700 bg-base-0 dark:bg-base-850 shadow-sm px-3 py-2"
+			class="relative rounded-[1.65rem] border border-base-200 dark:border-base-700 bg-base-0 dark:bg-base-850 shadow-[0_4px_18px_rgba(0,0,0,0.065)] px-2 py-2"
 		>
 			<div
-				class="{toolsOpen
-					? 'flex'
-					: 'hidden'} absolute bottom-full mb-2 start-0 z-10 flex-col gap-3 w-80 max-w-full max-h-[45dvh] overflow-y-auto bg-base-0 dark:bg-base-850 rounded-2xl shadow-lg border border-base-200 dark:border-base-700 text-sm p-4 items-start"
+				class="{toolsOpen ? 'flex' : 'hidden'} absolute {messages.length
+					? 'bottom-full mb-2 max-h-[45dvh]'
+					: 'top-full mt-1 max-h-[38dvh]'} start-0 z-10 flex-col gap-3 w-80 max-w-full overflow-y-auto bg-base-0 dark:bg-base-850 rounded-2xl shadow-lg border border-base-200 dark:border-base-700 text-sm p-4 items-start"
+				id="vault-tools"
+				bind:this={toolsPanel}
 				data-testid="vault-tools"
 			>
 				<button
@@ -1032,12 +1164,20 @@
 					on:click={() => (attached = attached.filter((e) => e !== entry))}>{entry.label} ×</button
 				>
 			{/each}
-			<form on:submit|preventDefault={() => run(() => send())}>
+			<form
+				on:paste={(e) => {
+					if (e.clipboardData?.files.length && !busy) {
+						e.preventDefault();
+						attachMany(e.clipboardData.files);
+					}
+				}}
+				on:submit|preventDefault={() => run(() => send())}
+			>
 				{#key current?.id}
 					<Textarea
 						id="chat-input"
 						className="w-full block resize-none p-2 bg-transparent outline-hidden"
-						placeholder={$i18n.t('Send a Message')}
+						placeholder={$i18n.t(messages.length ? 'Send a Message' : 'How can I help you today?')}
 						autocomplete="off"
 						spellcheck={false}
 						bind:value={draft}
@@ -1059,11 +1199,8 @@
 						bind:this={filePicker}
 						disabled={busy}
 						on:change={(event) => {
-							const pending = Array.from(event.currentTarget.files ?? []);
+							attachMany(event.currentTarget.files);
 							event.currentTarget.value = '';
-							void run(async () => {
-								for (const file of pending) await attach(file);
-							});
 						}}
 					/>
 					<button
@@ -1073,16 +1210,6 @@
 						title={$i18n.t('vault.attach')}
 						disabled={busy}
 						on:click={() => filePicker.click()}><Plus className="size-5" /></button
-					>
-					<button
-						type="button"
-						class="{icon} {toolsOpen ? 'bg-base-100 dark:bg-base-700' : ''}"
-						title={$i18n.t('Tools')}
-						aria-label={$i18n.t('Tools')}
-						aria-expanded={toolsOpen}
-						disabled={busy}
-						on:click={() => (toolsOpen = !toolsOpen)}
-						><AdjustmentsHorizontal className="size-5" /></button
 					>
 					<button
 						type="button"
@@ -1114,7 +1241,29 @@
 								.join(' · ')}
 						</button>
 					{/if}
-					<div class="ml-auto flex items-center">
+					<fieldset
+						class="ml-auto min-w-0 max-w-[10rem] sm:max-w-[13rem]"
+						disabled={busy}
+						aria-label={$i18n.t('Model')}
+					>
+						<Selector
+							compact
+							bind:value={model}
+							items={models.map((m) => ({ value: m.id, label: m.name || m.id }))}
+						/>
+					</fieldset>
+					<button
+						type="button"
+						class="{icon} {toolsOpen ? 'bg-base-100 dark:bg-base-700' : ''}"
+						title={$i18n.t('Tools')}
+						aria-label={$i18n.t('Tools')}
+						aria-expanded={toolsOpen}
+						aria-controls="vault-tools"
+						disabled={busy}
+						on:click={() => (toolsOpen = !toolsOpen)}
+						><AdjustmentsHorizontal className="size-5" /></button
+					>
+					<div class="flex items-center">
 						{#if busy}
 							<button
 								type="button"
@@ -1134,6 +1283,28 @@
 				</div>
 			</form>
 		</div>
+		{#if !messages.length}
+			<div class="mx-auto max-w-2xl px-5 pt-5 min-h-44 max-h-48 overflow-auto max-[40rem]:min-h-0">
+				{#if recent.length}
+					<RecentChats
+						chats={recent}
+						onOpen={(id) => {
+							const entry = entries.find((e) => e.kind === 'chat' && e.id === id);
+							if (entry) void run(() => selectChat(entry));
+						}}
+					/>
+				{:else if !busy}
+					<Suggestions
+						suggestionPrompts={suggestions}
+						inputValue={draft}
+						onSelect={(event) => {
+							draft = event.data;
+							tick().then(() => document.getElementById('chat-input')?.focus());
+						}}
+					/>
+				{/if}
+			</div>
+		{/if}
 		<p class="text-xs text-center text-base-500">{$i18n.t('vault.inference')}</p>
 	</div>
 </main>

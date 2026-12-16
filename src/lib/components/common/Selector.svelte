@@ -9,6 +9,7 @@
 	export let value = '';
 	export let placeholder: string | undefined = undefined;
 	export let searchEnabled = true;
+	export let compact = false;
 	export let searchPlaceholder: string | undefined = undefined;
 
 	export let items = [
@@ -23,7 +24,9 @@
 	let selectRef;
 
 	$: filteredItems = searchValue
-		? items.filter((item) => item.value.toLowerCase().includes(searchValue.toLowerCase()))
+		? items.filter((item) =>
+				(item.value + ' ' + item.label).toLowerCase().includes(searchValue.toLowerCase())
+			)
 		: items;
 </script>
 
@@ -32,15 +35,23 @@
 	bind:this={selectRef}
 	{items}
 	placeholder={placeholder ?? $i18n.t('Select a model')}
-	triggerClass="relative w-full"
-	contentClass="w-full rounded-lg bg-base-0 dark:bg-base-900 dark:text-base-0 shadow-lg border border-base-300/30 dark:border-base-700/40 outline-hidden"
+	triggerClass={compact
+		? 'relative flex items-center w-full rounded-lg px-2 py-1 hover:bg-base-100 dark:hover:bg-base-800'
+		: 'relative w-full'}
+	align={compact ? 'end' : 'start'}
+	side={compact ? 'top' : 'bottom'}
+	contentClass="{compact
+		? 'w-64 max-w-[calc(100vw-2rem)]'
+		: 'w-full'} rounded-lg bg-base-0 dark:bg-base-900 dark:text-base-0 shadow-lg border border-base-300/30 dark:border-base-700/40 outline-hidden"
 	onClose={() => {
 		searchValue = '';
 	}}
 >
 	<svelte:fragment slot="trigger" let:selectedLabel>
 		<span
-			class="inline-flex h-input px-0.5 w-full outline-hidden bg-transparent truncate text-lg font-normal placeholder-base-400 focus:outline-hidden"
+			class={compact
+				? 'block pe-5 truncate text-[0.8125rem] text-base-600 dark:text-base-300'
+				: 'inline-flex h-input px-0.5 w-full outline-hidden bg-transparent truncate text-lg font-normal placeholder-base-400 focus:outline-hidden'}
 		>
 			{selectedLabel}
 		</span>
@@ -55,6 +66,8 @@
 
 					<input
 						bind:value={searchValue}
+						autocomplete="off"
+						spellcheck={false}
 						class="w-full text-sm bg-transparent outline-hidden"
 						placeholder={searchPlaceholder ?? $i18n.t('Search a model')}
 						on:click|stopPropagation

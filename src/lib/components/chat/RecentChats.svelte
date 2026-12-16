@@ -17,6 +17,8 @@
 	};
 
 	export let chats: RecentChat[] = [];
+	// Encrypted chats stay in the current view, without a history URL or link preload.
+	export let onOpen: ((id: string) => void) | undefined = undefined;
 	// Shown when there are no suggestions either, as the suggestions list would.
 	export let showIdentifier = false;
 
@@ -40,8 +42,13 @@
 		{#each chats as chat (chat.id)}
 			{@const unread = isUnread(chat)}
 			<li>
-				<a
-					href="/c/{chat.id}"
+				<svelte:element
+					this={onOpen ? 'button' : 'a'}
+					role={onOpen ? 'button' : 'link'}
+					href={onOpen ? undefined : '/c/' + chat.id}
+					on:click={onOpen ? () => onOpen?.(chat.id) : undefined}
+					class:w-full={!!onOpen}
+					class:text-left={!!onOpen}
 					class="group flex items-center gap-2 h-7 -mx-2 px-2 rounded-lg text-sm transition-colors duration-75 hover:bg-base-50 dark:hover:bg-base-850"
 					title={chat.updated_at ? formatDateDetails(chat.updated_at, $i18n.language) : undefined}
 				>
@@ -69,7 +76,7 @@
 							{formatTime(chat.updated_at)}
 						</span>
 					{/if}
-				</a>
+				</svelte:element>
 			</li>
 		{/each}
 	</ul>

@@ -6,10 +6,10 @@
 
 	const i18n = getContext('i18n');
 
-	export let suggestionPrompts = [];
+	export let suggestionPrompts: { id?: string; content: string; title?: string[] }[] = [];
 	export let className = '';
 	export let inputValue = '';
-	export let onSelect = () => {};
+	export let onSelect: (event: { type: string; data: string }) => void = () => {};
 
 	let sortedPrompts = [];
 

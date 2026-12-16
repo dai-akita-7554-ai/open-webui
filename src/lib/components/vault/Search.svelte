@@ -79,13 +79,17 @@
 		if (!e.currentTarget.open) close();
 	}}
 >
-	<summary class="px-2 py-1 cursor-pointer">{$i18n.t('vault.fullSearch')}</summary>
+	<summary class="px-4 py-1.5 cursor-pointer hover:bg-base-100 dark:hover:bg-base-850 rounded-xl"
+		>{$i18n.t('vault.fullSearch')}</summary
+	>
 	<form class="space-y-2 p-2" on:submit|preventDefault={search}>
 		<input
 			class="w-full p-2 rounded-lg bg-transparent border"
 			placeholder={$i18n.t('vault.keywords')}
 			required
 			maxlength="256"
+			autocomplete="off"
+			spellcheck={false}
 			bind:value={filter.query}
 		/>
 		<div class="flex gap-2 flex-wrap">
@@ -118,8 +122,9 @@
 		<button
 			class="block text-left w-full p-2 break-words rounded-lg hover:bg-base-200 dark:hover:bg-base-800"
 			{disabled}
-			on:click={() => {
+			on:click={(e) => {
 				close();
+				e.currentTarget.closest('details')?.removeAttribute('open');
 				jump(row.entry, row.id, used);
 			}}
 		>

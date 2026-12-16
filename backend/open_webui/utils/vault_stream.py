@@ -18,6 +18,18 @@ async def lines(iterator):
         yield pending.strip()
 
 
+def parse_delta(data):
+    event = json.loads(data)
+    if event.get('error'):
+        raise ValueError()
+    if not event.get('choices'):
+        return None, False
+    choice = event['choices'][0]
+    if choice.get('finish_reason') == 'error':
+        raise ValueError()
+    return (choice.get('delta') or {}).get('content'), bool(choice.get('finish_reason'))
+
+
 def answer_stream(response: StreamingResponse):
     async def events():
         finished = False
@@ -31,18 +43,10 @@ def answer_stream(response: StreamingResponse):
                     break
                 if not data:
                     continue
-                event = json.loads(data)
-                if event.get('error'):
-                    raise ValueError()
-                if not event.get('choices'):
-                    continue
-                choice = event['choices'][0]
-                if choice.get('finish_reason') == 'error':
-                    raise ValueError()
-                content = (choice.get('delta') or {}).get('content')
+                content, ended = parse_delta(data)
                 if isinstance(content, str) and content:
                     yield json.dumps({'text': content}, ensure_ascii=False) + '\n'
-                if choice.get('finish_reason'):
+                if ended:
                     finished = True
         except Exception:
             finished = False
