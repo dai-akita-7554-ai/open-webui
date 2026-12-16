@@ -767,19 +767,19 @@ async def signin(
             )
             user, auth = authenticated if authenticated else (None, None)
     else:
-        if await signin_rate_limiter.is_limited(request.app.state.redis, form_data.email.lower()):
+        if await signin_rate_limiter.is_limited(request.app.state.redis, form_data.email):
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                 detail=ERROR_MESSAGES.RATE_LIMIT_EXCEEDED,
             )
 
         if (await get_mfa_config()).ENABLE_MFA:
-            existing = await Users.get_user_by_email(form_data.email.lower(), db=db)
+            existing = await Users.get_user_by_email(form_data.email, db=db)
             if existing:
                 await limit_account(existing.id, 'password')
 
         authenticated = await Auths.authenticate_user(
-            form_data.email.lower(),
+            form_data.email,
             lambda pw: verify_password(form_data.password, pw),
             db=db,
         )
@@ -788,7 +788,7 @@ async def signin(
     if user:
         return await create_signin_response(request, user, db, response, set_cookie=True, source=auth_source, auth=auth)
     else:
-        raise HTTPException(400, detail=ERROR_MESSAGES.INVALID_CRED)
+        raise HTTPException(400, detail='Incorrect username or password.')
 
 
 # Sign Up
@@ -874,11 +874,8 @@ async def signup(
         if has_users:
             raise HTTPException(status.HTTP_403_FORBIDDEN, detail=ERROR_MESSAGES.ACCESS_PROHIBITED)
 
-    if not validate_email_format(form_data.email.lower()):
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=ERROR_MESSAGES.INVALID_EMAIL_FORMAT)
-
-    if await Users.get_user_by_email(form_data.email.lower(), db=db):
-        raise HTTPException(400, detail=ERROR_MESSAGES.EMAIL_TAKEN)
+    if await Users.get_user_by_email(form_data.email, db=db):
+        raise HTTPException(400, detail='Username already taken.')
 
     try:
         try:
@@ -1071,11 +1068,8 @@ async def add_user(
     db: AsyncSession = Depends(get_async_session),
 ):
     admin_user = user
-    if not validate_email_format(form_data.email.lower()):
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=ERROR_MESSAGES.INVALID_EMAIL_FORMAT)
-
-    if await Users.get_user_by_email(form_data.email.lower(), db=db):
-        raise HTTPException(400, detail=ERROR_MESSAGES.EMAIL_TAKEN)
+    if await Users.get_user_by_email(form_data.email, db=db):
+        raise HTTPException(400, detail='Username already taken.')
 
     try:
         try:
@@ -1085,7 +1079,7 @@ async def add_user(
 
         hashed = await get_password_hash(form_data.password)
         user = await Auths.insert_new_auth(
-            form_data.email.lower(),
+            form_data.email,
             hashed,
             form_data.name,
             form_data.profile_image_url,

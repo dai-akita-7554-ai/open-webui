@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { loginName } from '$lib/utils/localAccounts';
 	import { getContext } from 'svelte';
 	import { getGroupMembers } from '$lib/apis/groups';
 	import { WEBUI_API_BASE_URL } from '$lib/constants';
@@ -52,7 +53,7 @@
 					{#each result.items as member (member.id)}
 						<tr class="text-xs">
 							<td class="px-3 py-1 font-normal text-base-900 dark:text-base-0">
-								<Tooltip content={member.email} placement="top-start">
+								<Tooltip content={loginName(member.email)} placement="top-start">
 									<div class="flex min-w-0 items-center gap-2">
 										<img
 											class="size-6 shrink-0 rounded-full object-cover"

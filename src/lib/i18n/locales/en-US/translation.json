@@ -5333,5 +5333,14 @@
 	"vault.signupAccountInfo": "This encryption does not cover account information.",
 	"vault.signupNoSharing": "You cannot share chats.",
 	"vault.signupNoConversion": "You cannot switch to a standard account.",
-	"vault.signupRecovery": "If you lose both your passphrase and your recovery key, you cannot recover your data."
+	"vault.signupRecovery": "If you lose both your passphrase and your recovery key, you cannot recover your data.",
+	"local.usernameHint": "Use 3–32 letters (A–Z), numbers, hyphens, underscores or periods. Usernames are case-insensitive.",
+	"local.displayName": "Display name",
+	"local.displayHint": "Enter 1–64 characters. Japanese characters are supported.",
+	"local.passwordHint": "Enter a password of 1–256 characters.",
+	"local.usernameInfo": "You use this to sign in. Contact an administrator to change it.",
+	"local.csv": "CSV column order is Display name, Username, Password, Role.",
+	"local.groupCsv": "CSV column order is Display name, Username.",
+	"Incorrect username or password.": "Incorrect username or password.",
+	"Username already taken.": "Username already taken."
 }

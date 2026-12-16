@@ -309,7 +309,7 @@ export const updateOAuthConfig = async (token: string, body: object) => {
 	return res;
 };
 
-export const userSignIn = async (email: string, password: string) => {
+export const userSignIn = async (username: string, password: string) => {
 	let error = null;
 
 	const res = await fetch(`${WEBUI_API_BASE_URL}/auths/signin`, {
@@ -319,7 +319,7 @@ export const userSignIn = async (email: string, password: string) => {
 		},
 		credentials: 'include',
 		body: JSON.stringify({
-			email: email,
+			username,
 			password: password
 		})
 	})
@@ -343,7 +343,7 @@ export const userSignIn = async (email: string, password: string) => {
 
 export const userSignUp = async (
 	name: string,
-	email: string,
+	username: string,
 	password: string,
 	profile_image_url: string,
 	encrypted_storage = true
@@ -358,7 +358,7 @@ export const userSignUp = async (
 		credentials: 'include',
 		body: JSON.stringify({
 			name: name,
-			email: email,
+			username,
 			password: password,
 			profile_image_url,
 			encrypted_storage
@@ -450,7 +450,7 @@ export const getLogoutRedirectUrl = (redirectUrl?: string | null) => {
 export const addUser = async (
 	token: string,
 	name: string,
-	email: string,
+	username: string,
 	password: string,
 	role: string = 'pending',
 	profile_image_url: null | string = null,
@@ -466,7 +466,7 @@ export const addUser = async (
 		},
 		body: JSON.stringify({
 			name: name,
-			email: email,
+			username,
 			password: password,
 			role: role,
 			encrypted_storage,

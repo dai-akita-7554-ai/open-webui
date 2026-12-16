@@ -8,6 +8,7 @@ from typing import Literal, Optional
 from open_webui.env import DATABASE_USER_ACTIVE_STATUS_UPDATE_INTERVAL
 from open_webui.internal.db import Base, JSONField, get_async_db_context
 from open_webui.utils.misc import throttle
+from open_webui.utils.local_accounts import DisplayName, LoginName, local_address
 from open_webui.utils.validate import validate_image_url
 from pydantic import (
     BaseModel,
@@ -282,7 +283,7 @@ class ApiKeyModel(BaseModel):
 
 class UpdateProfileForm(BaseModel):
     profile_image_url: str
-    name: str
+    name: DisplayName
     bio: str | None = None
     gender: str | None = None
     date_of_birth: datetime.date | None = None
@@ -380,10 +381,14 @@ class UserRoleUpdateForm(BaseModel):
 class UserUpdateForm(BaseModel):
     encrypted_storage: bool = False
     role: str | None = None
-    name: str | None = None
-    email: str | None = None
+    name: DisplayName | None = None
+    username: LoginName | None = None
     profile_image_url: str | None = None
     password: str | None = None
+
+    @property
+    def email(self) -> str | None:
+        return local_address(self.username) if self.username is not None else None
 
     @field_validator('profile_image_url', mode='before')
     @classmethod

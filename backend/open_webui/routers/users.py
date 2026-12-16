@@ -1006,12 +1006,12 @@ async def update_user_by_id(
     user = await Users.get_user_by_id(user_id, db=db)
 
     if user:
-        if form_data.email is not None and form_data.email.lower() != user.email:
-            email_user = await Users.get_user_by_email(form_data.email.lower(), db=db)
+        if form_data.email is not None and form_data.email != user.email:
+            email_user = await Users.get_user_by_email(form_data.email, db=db)
             if email_user:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=ERROR_MESSAGES.EMAIL_TAKEN,
+                    detail='Username already taken.',
                 )
 
         # Admins may request setup. Only the owner supplies the keys.
@@ -1022,7 +1022,7 @@ async def update_user_by_id(
             await check_setup(db, user.id)
             update_data['encrypted_storage'] = True
 
-        if form_data.password:
+        if form_data.password is not None:
             try:
                 validate_password(form_data.password)
             except Exception as e:
@@ -1038,9 +1038,9 @@ async def update_user_by_id(
             update_data['role'] = form_data.role
         if form_data.name is not None:
             update_data['name'] = form_data.name
-        if form_data.email is not None:
-            update_data['email'] = form_data.email.lower()
-            await Auths.update_email_by_id(user_id, form_data.email.lower(), db=db)
+        if form_data.email is not None and form_data.email != user.email:
+            # Users.update_user_by_id synchronizes the credential in the same transaction.
+            update_data['email'] = form_data.email
         if form_data.profile_image_url is not None:
             update_data['profile_image_url'] = form_data.profile_image_url
 

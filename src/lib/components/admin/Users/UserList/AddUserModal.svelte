@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { accountError } from '$lib/utils/localAccounts';
 	import { toast } from 'svelte-sonner';
 	import { createEventDispatcher } from 'svelte';
 	import { onMount, getContext } from 'svelte';
@@ -24,7 +25,7 @@
 	let _user = {
 		encrypted_storage: false,
 		name: '',
-		email: '',
+		username: '',
 		password: '',
 		role: 'user'
 	};
@@ -33,7 +34,7 @@
 		_user = {
 			encrypted_storage: false,
 			name: '',
-			email: '',
+			username: '',
 			password: '',
 			role: 'user'
 		};
@@ -46,18 +47,20 @@
 		};
 
 		if (tab === '') {
+			const issue = accountError(_user.username, _user.name, _user.password);
+			if (issue) return toast.error($i18n.t(issue));
 			loading = true;
 
 			const res = await addUser(
 				localStorage.token,
 				_user.name,
-				_user.email,
+				_user.username,
 				_user.password,
 				_user.role,
 				generateInitialsImage(_user.name),
 				_user.encrypted_storage
 			).catch((error) => {
-				toast.error(`${error}`);
+				toast.error($i18n.t(String(error)));
 			});
 
 			if (res) {
@@ -78,12 +81,12 @@
 					const validRows = [];
 
 					for (const [idx, row] of rows.entries()) {
-						const columns = row.split(',').map((col) => col.trim());
-						console.debug(idx, columns);
+						const columns = row.split(',').map((col, index) => (index === 2 ? col : col.trim()));
 
 						if (idx > 0 && !(columns.length === 1 && columns[0] === '')) {
 							if (
 								columns.length === 4 &&
+								!accountError(columns[1], columns[0], columns[2]) &&
 								['admin', 'user', 'pending'].includes(columns[3].toLowerCase())
 							) {
 								validRows.push({ idx, columns });
@@ -217,15 +220,15 @@
 							</div>
 
 							<div class="flex flex-col w-full mt-1">
-								<div class=" mb-1 text-xs text-base-500">{$i18n.t('Name')}</div>
+								<div class=" mb-1 text-xs text-base-500">{$i18n.t('local.displayName')}</div>
 
 								<div class="flex-1">
 									<input
 										class="w-full text-sm bg-transparent disabled:text-base-500 dark:disabled:text-base-500 outline-hidden"
 										type="text"
 										bind:value={_user.name}
-										aria-label={$i18n.t('Name')}
-										placeholder={$i18n.t('Enter Your Full Name')}
+										aria-label={$i18n.t('local.displayName')}
+										placeholder={$i18n.t('local.displayHint')}
 										autocomplete="off"
 										required
 									/>
@@ -235,16 +238,17 @@
 							<hr class=" border-base-100/30 dark:border-base-850/30 my-2.5 w-full" />
 
 							<div class="flex flex-col w-full">
-								<div class=" mb-1 text-xs text-base-500">{$i18n.t('Email')}</div>
+								<div class=" mb-1 text-xs text-base-500">{$i18n.t('Username')}</div>
 
 								<div class="flex-1">
 									<input
 										class="w-full text-sm bg-transparent disabled:text-base-500 dark:disabled:text-base-500 outline-hidden"
 										type="text"
-										inputmode="email"
-										bind:value={_user.email}
-										aria-label={$i18n.t('Email')}
-										placeholder={$i18n.t('Enter Your Email')}
+										autocapitalize="none"
+										spellcheck="false"
+										bind:value={_user.username}
+										aria-label={$i18n.t('Username')}
+										placeholder={$i18n.t('Enter Your Username')}
 										required
 									/>
 								</div>
@@ -292,9 +296,7 @@
 								</div>
 
 								<div class=" text-xs text-base-500">
-									ⓘ {$i18n.t(
-										'Ensure your CSV file includes 4 columns in this order: Name, Email, Password, Role.'
-									)}
+									ⓘ {$i18n.t('local.csv')}
 									<a
 										class="underline dark:text-base-200"
 										href="{WEBUI_BASE_URL}/static/user-import.csv"

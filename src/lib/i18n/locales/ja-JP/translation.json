@@ -5320,5 +5320,14 @@
 	"vault.signupAccountInfo": "アカウント情報は暗号化の対象外です。",
 	"vault.signupNoSharing": "チャットの共有はできません。",
 	"vault.signupNoConversion": "通常アカウントへの変更はできません。",
-	"vault.signupRecovery": "パスフレーズと復旧キーを両方紛失すると、データを復元できません。"
+	"vault.signupRecovery": "パスフレーズと復旧キーを両方紛失すると、データを復元できません。",
+	"local.usernameHint": "半角英数字、ハイフン、アンダースコア、ピリオドで3～32文字。大文字と小文字は区別しません。",
+	"local.displayName": "表示名",
+	"local.displayHint": "1～64文字で入力してください。日本語も使えます。",
+	"local.passwordHint": "パスワードは1～256文字で入力してください。",
+	"local.usernameInfo": "サインインに使用します。変更は管理者に依頼してください。",
+	"local.csv": "CSVの列順は表示名、ユーザー名、パスワード、ロールです。",
+	"local.groupCsv": "CSVの列順は表示名、ユーザー名です。",
+	"Incorrect username or password.": "ユーザー名またはパスワードが正しくありません。",
+	"Username already taken.": "このユーザー名はすでに使用されています。"
 }

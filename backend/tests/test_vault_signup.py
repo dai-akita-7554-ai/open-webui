@@ -5,7 +5,8 @@ from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, patch
 
 from fastapi import HTTPException, Response
-from open_webui.models.auths import AddUserForm, SignupForm
+from open_webui.models.auths import AddUserForm, SigninForm, SignupForm
+from open_webui.models.users import UpdateProfileForm, UserUpdateForm
 from open_webui.routers import auths
 from open_webui.utils import auth, mfa
 from pydantic import ValidationError
@@ -13,8 +14,8 @@ from pydantic import ValidationError
 
 class ApprovalTests(IsolatedAsyncioTestCase):
     def setUp(self):
-        self.fields = dict(name='Applicant', email='applicant@example.com', password='example-password')
-        self.user = SimpleNamespace(id='applicant', role='pending', email=self.fields['email'])
+        self.fields = dict(name='Applicant', username='Applicant', password='example-password')
+        self.user = SimpleNamespace(id='applicant', role='pending', email='applicant@chat.lan')
         self.settings = {'ui.enable_signup': True, 'ui.enable_login_form': True, 'ui.default_user_role': 'admin'}
         self.insert = AsyncMock(return_value=self.user)
         self.issue = AsyncMock(return_value={'token': 'approved'})
@@ -43,8 +44,48 @@ class ApprovalTests(IsolatedAsyncioTestCase):
             ctx.start()
             self.addCleanup(ctx.stop)
 
+    def test_local_identity(self):
+        for username in ('a.1', 'A_B-.' + '8' * 27):
+            form = SignupForm(**{**self.fields, 'username': username, 'name': '山' * 64})
+            self.assertEqual(form.email, username.lower() + '@chat.lan')
+            self.assertEqual(SigninForm(username=username, password='x').email, form.email)
+            self.assertEqual(SigninForm(email=form.email, password='x').email, form.email)
+            self.assertEqual(UserUpdateForm(username=username).email, form.email)
+        for username in ('', 'ab', 'a' * 33, '名前です', 'ab c', 'a@example.com', 'a!bc', 'abc\n'):
+            with self.subTest(username=username), self.assertRaises(ValidationError):
+                SignupForm(**{**self.fields, 'username': username})
+            with self.assertRaises(ValidationError):
+                UserUpdateForm(username=username)
+        for name in ('', ' ', '山' * 65):
+            with self.assertRaises(ValidationError):
+                SignupForm(**{**self.fields, 'name': name})
+            with self.assertRaises(ValidationError):
+                UpdateProfileForm(name=name, profile_image_url='/user.png')
+        profile = UpdateProfileForm(name='表示名', username='other', profile_image_url='/user.png')
+        self.assertNotIn('username', profile.model_dump())
+
+    async def test_password_limits(self):
+        with (
+            patch.object(auth, 'PASSWORD_HASH_ALGORITHM', 'argon2'),
+            patch.object(auth, 'ENABLE_PASSWORD_VALIDATION', False),
+        ):
+            for password in ('!', '!@#$%^&*' * 16, 'あ' * 255 + '🔑'):
+                self.assertTrue(auth.validate_password(password))
+                hashed = await auth.get_password_hash(password)
+                self.assertTrue(hashed.startswith('$argon2id$'))
+                self.assertTrue(await auth.verify_password(password, hashed))
+                self.assertFalse(await auth.verify_password(password[:-1] + 'x', hashed))
+            for password in ('', 'x' * 257):
+                with self.assertRaises(ValueError):
+                    auth.validate_password(password)
+        with patch.object(auth, 'PASSWORD_HASH_ALGORITHM', 'bcrypt'):
+            legacy = await auth.get_password_hash('a' * 72)
+        self.assertTrue(await auth.verify_password('a' * 72, legacy))
+        self.assertFalse(await auth.verify_password('a' * 73, legacy))
+
     def test_no_self_assigned_privileges(self):
         for extra in [
+            {'email': 'other@example.com'},
             {'role': 'admin'},
             {'role': 'user'},
             {'approved': True},
@@ -77,7 +118,7 @@ class ApprovalTests(IsolatedAsyncioTestCase):
 
     async def test_first_admin_preserves_bootstrap(self):
         self.exists.return_value = False
-        self.lookup.return_value = SimpleNamespace(id='initial', role='admin', email=self.fields['email'])
+        self.lookup.return_value = SimpleNamespace(id='initial', role='admin', email='applicant@chat.lan')
         self.settings['ui.enable_signup'] = False
         self.assertIn('token', await self.submit())
         self.assertFalse(self.insert.await_args.kwargs['encrypted_storage'])

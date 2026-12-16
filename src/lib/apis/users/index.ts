@@ -579,7 +579,7 @@ type UserUpdateForm = {
 	encrypted_storage?: boolean;
 	role: string;
 	profile_image_url: string;
-	email: string;
+	username?: string;
 	name: string;
 	password: string;
 };
@@ -597,7 +597,7 @@ export const updateUserById = async (token: string, userId: string, user: UserUp
 			profile_image_url: user.profile_image_url,
 			role: user.role,
 			encrypted_storage: user.encrypted_storage,
-			email: user.email,
+			username: user.username,
 			name: user.name,
 			password: user.password !== '' ? user.password : undefined
 		})

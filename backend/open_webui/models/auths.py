@@ -10,8 +10,9 @@ from typing import Literal
 import bcrypt
 from open_webui.internal.db import Base, get_async_db, get_async_db_context
 from open_webui.models.users import User, UserModel, UserProfileImageResponse, Users, UserStatus
+from open_webui.utils.local_accounts import DisplayName, LoginName, local_address
 from open_webui.utils.validate import validate_image_url
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, SecretStr, field_validator
 from sqlalchemy import JSON, Boolean, Column, String, Text, delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -172,8 +173,13 @@ SigninResult = SessionUserResponse | MfaChallengeResponse | PendingUserResponse
 
 
 class SigninForm(BaseModel):
-    email: str
+    # Existing API clients and installations using an email login can still sign in.
+    username: str = Field(validation_alias=AliasChoices('username', 'email'))
     password: str
+
+    @property
+    def email(self) -> str:
+        return self.username.lower() if '@' in self.username else local_address(self.username)
 
 
 class LdapForm(BaseModel):
@@ -194,10 +200,14 @@ class SignupForm(BaseModel):
     model_config = ConfigDict(extra='forbid')
 
     encrypted_storage: bool = Field(default=True, strict=True)
-    name: str
-    email: str
+    name: DisplayName
+    username: LoginName
     password: str
     profile_image_url: str | None = '/user.png'
+
+    @property
+    def email(self) -> str:
+        return local_address(self.username)
 
     @field_validator('profile_image_url')
     @classmethod

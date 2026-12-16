@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { accountError, loginName } from '$lib/utils/localAccounts';
 	import { toast } from 'svelte-sonner';
 	import dayjs from 'dayjs';
 	import { createEventDispatcher } from 'svelte';
@@ -44,7 +45,7 @@
 		rotatedAPIKey = '';
 		if (selectedUser) {
 			encryptedStorage = !!selectedUser.encrypted_storage;
-			_user = { ...selectedUser, password: '' };
+			_user = { ...selectedUser, username: loginName(selectedUser.email), password: '' };
 			loadUserGroups();
 		}
 	};
@@ -54,18 +55,22 @@
 		profile_image_url: '',
 		role: 'pending',
 		name: '',
-		email: '',
+		username: '',
 		password: ''
 	};
 
 	let userGroups: any[] | null = null;
 
 	const submitHandler = async () => {
+		const changed = _user.username !== loginName(selectedUser.email);
+		const issue = accountError(_user.username, _user.name, _user.password || undefined);
+		if (issue) return toast.error($i18n.t(issue));
 		const res = await updateUserById(localStorage.token, selectedUser.id, {
 			..._user,
+			username: changed ? _user.username : undefined,
 			encrypted_storage: encryptedStorage
 		}).catch((error) => {
-			toast.error(`${error}`);
+			toast.error($i18n.t(String(error)));
 		});
 
 		if (res) {
@@ -79,7 +84,7 @@
 		userGroups = null;
 
 		userGroups = await getUserGroupsById(localStorage.token, selectedUser.id).catch((error) => {
-			toast.error(`${error}`);
+			toast.error($i18n.t(String(error)));
 			return null;
 		});
 	};
@@ -242,15 +247,15 @@
 									</div>
 
 									<div class="flex flex-col w-full">
-										<div class=" mb-1 text-xs text-base-500">{$i18n.t('Name')}</div>
+										<div class=" mb-1 text-xs text-base-500">{$i18n.t('local.displayName')}</div>
 
 										<div class="flex-1">
 											<input
 												class="w-full text-sm bg-transparent outline-hidden"
 												type="text"
 												bind:value={_user.name}
-												aria-label={$i18n.t('Name')}
-												placeholder={$i18n.t('Enter Your Name')}
+												aria-label={$i18n.t('local.displayName')}
+												placeholder={$i18n.t('local.displayHint')}
 												autocomplete="off"
 												required
 											/>
@@ -258,16 +263,17 @@
 									</div>
 
 									<div class="flex flex-col w-full">
-										<div class=" mb-1 text-xs text-base-500">{$i18n.t('Email')}</div>
+										<div class=" mb-1 text-xs text-base-500">{$i18n.t('Username')}</div>
 
 										<div class="flex-1">
 											<input
 												class="w-full text-sm bg-transparent disabled:text-base-500 dark:disabled:text-base-500 outline-hidden"
 												type="text"
-												inputmode="email"
-												bind:value={_user.email}
-												aria-label={$i18n.t('Email')}
-												placeholder={$i18n.t('Enter Your Email')}
+												autocapitalize="none"
+												spellcheck="false"
+												bind:value={_user.username}
+												aria-label={$i18n.t('Username')}
+												placeholder={$i18n.t('Enter Your Username')}
 												autocomplete="off"
 												required
 											/>

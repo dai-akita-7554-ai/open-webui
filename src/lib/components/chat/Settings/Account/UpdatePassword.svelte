@@ -1,11 +1,12 @@
 <script lang="ts">
+	import { validPassword } from '$lib/utils/localAccounts';
 	import UserSettingRow from '../UserSettingRow.svelte';
 	import { getContext } from 'svelte';
 	import { toast } from 'svelte-sonner';
 	import { getLogoutRedirectUrl, updateUserPassword, userSignOut } from '$lib/apis/auths';
 	import SensitiveInput from '$lib/components/common/SensitiveInput.svelte';
 
-	const i18n = getContext('i18n');
+	const i18n = getContext<typeof import('$lib/i18n').default>('i18n');
 
 	let show = false;
 	let currentPassword = '';
@@ -15,6 +16,10 @@
 		'text-xs text-base-500 transition-colors hover:text-base-900 dark:text-base-500 dark:hover:text-base-0';
 
 	const updatePasswordHandler = async () => {
+		if (!validPassword(newPassword)) {
+			toast.error($i18n.t('local.passwordHint'));
+			return;
+		}
 		if (newPassword === newPasswordConfirm) {
 			const res = await updateUserPassword(localStorage.token, currentPassword, newPassword).catch(
 				(error) => {

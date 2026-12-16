@@ -31,6 +31,7 @@
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import OnBoarding from '$lib/components/OnBoarding.svelte';
 	import SensitiveInput from '$lib/components/common/SensitiveInput.svelte';
+	import { accountError } from '$lib/utils/localAccounts';
 	import { redirect } from '@sveltejs/kit';
 
 	const i18n = getContext<typeof import('$lib/i18n').default>('i18n');
@@ -42,7 +43,7 @@
 	let form = null;
 
 	let name = '';
-	let email = '';
+	let username = '';
 	let password = '';
 	let confirmPassword = '';
 	let encryptedStorage = true;
@@ -100,8 +101,8 @@
 	};
 
 	const signInHandler = async () => {
-		const sessionUser = await userSignIn(email, password).catch((error) => {
-			toast.error(`${error}`);
+		const sessionUser = await userSignIn(username, password).catch((error) => {
+			toast.error($i18n.t(String(error)));
 			return null;
 		});
 
@@ -109,6 +110,12 @@
 	};
 
 	const signUpHandler = async () => {
+		const error = accountError(username, name, password);
+		if (error) {
+			toast.error($i18n.t(error));
+			return;
+		}
+
 		if ($config?.features?.enable_signup_password_confirmation) {
 			if (password !== confirmPassword) {
 				toast.error($i18n.t('Passwords do not match.'));
@@ -118,12 +125,12 @@
 
 		const sessionUser = await userSignUp(
 			name,
-			email,
+			username,
 			password,
 			generateInitialsImage(name),
 			!$config?.onboarding && encryptedStorage
 		).catch((error) => {
-			toast.error(`${error}`);
+			toast.error($i18n.t(String(error)));
 			return null;
 		});
 
@@ -371,25 +378,6 @@
 
 								{#if $config?.features.enable_login_form || $config?.features.enable_ldap || form}
 									<div class="flex flex-col mt-4">
-										{#if mode === 'signup'}
-											<div class="mb-2">
-												<label
-													for="name"
-													class="text-[0.8125rem] leading-5 font-normal text-left mb-1 block"
-													>{$i18n.t('Name')}</label
-												>
-												<input
-													bind:value={name}
-													type="text"
-													id="name"
-													class="my-0.5 w-full text-[0.8125rem] leading-5 outline-hidden bg-transparent placeholder:text-base-300 dark:placeholder:text-base-600"
-													autocomplete="name"
-													placeholder={$i18n.t('Enter Your Full Name')}
-													required
-												/>
-											</div>
-										{/if}
-
 										{#if mode === 'ldap'}
 											<div class="mb-2">
 												<label
@@ -411,24 +399,49 @@
 										{:else}
 											<div class="mb-2">
 												<label
-													for="email"
+													for="username"
 													class="text-[0.8125rem] leading-5 font-normal text-left mb-1 block"
-													>{$i18n.t('Email')}</label
+													>{$i18n.t('Username')}</label
 												>
 												<input
-													bind:value={email}
+													bind:value={username}
 													type="text"
-													inputmode="email"
-													id="email"
+													autocapitalize="none"
+													spellcheck="false"
+													id="username"
 													class="my-0.5 w-full text-[0.8125rem] leading-5 outline-hidden bg-transparent placeholder:text-base-300 dark:placeholder:text-base-600"
-													autocomplete="email"
-													name="email"
-													placeholder={$i18n.t('Enter Your Email')}
+													autocomplete="username"
+													name="username"
+													placeholder={$i18n.t('Enter Your Username')}
+													required
+												/>
+												{#if mode === 'signup'}
+													<p
+														class="mt-1 text-left text-xs leading-5 text-base-600 dark:text-base-400"
+													>
+														{$i18n.t('local.usernameHint')}
+													</p>
+												{/if}
+											</div>
+										{/if}
+										{#if mode === 'signup'}
+											<div class="mb-2">
+												<label
+													for="name"
+													class="text-[0.8125rem] leading-5 font-normal text-left mb-1 block"
+													>{$i18n.t('local.displayName')}</label
+												>
+												<input
+													bind:value={name}
+													type="text"
+													id="name"
+													class="my-0.5 w-full text-[0.8125rem] leading-5 outline-hidden bg-transparent placeholder:text-base-300 dark:placeholder:text-base-600"
+													autocomplete="name"
+													placeholder={$i18n.t('local.displayHint')}
 													required
 												/>
 											</div>
 										{/if}
-
 										<div>
 											<label
 												for="password"
@@ -449,6 +462,11 @@
 											/>
 										</div>
 
+										{#if mode === 'signup'}
+											<p class="mt-1 text-left text-xs leading-5 text-base-600 dark:text-base-400">
+												{$i18n.t('local.passwordHint')}
+											</p>
+										{/if}
 										{#if mode === 'signup' && $config?.features?.enable_signup_password_confirmation}
 											<div class="mt-2">
 												<label

@@ -182,6 +182,8 @@ async def get_password_hash(password: str) -> str:
 
 
 def validate_password(password: str) -> bool:
+    if not 1 <= len(password) <= 256:
+        raise ValueError('Password must be 1–256 characters.')
     # bcrypt only accepts 72 bytes; reject long new passwords instead of storing an unusable hash.
     if PASSWORD_HASH_ALGORITHM == 'bcrypt' and len(password.encode('utf-8')) > PASSWORD_BCRYPT_MAX_BYTES:
         raise Exception(
@@ -209,7 +211,9 @@ async def verify_password(plain_password: str, hashed_password: str) -> bool:
         except (InvalidHashError, VerificationError):
             return False
 
-    password_bytes = plain_password.encode('utf-8')[:PASSWORD_BCRYPT_MAX_BYTES]
+    password_bytes = plain_password.encode('utf-8')
+    if len(password_bytes) > PASSWORD_BCRYPT_MAX_BYTES:
+        return False
     try:
         return await asyncio.to_thread(
             bcrypt.checkpw,

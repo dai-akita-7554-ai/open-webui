@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { loginName } from '$lib/utils/localAccounts';
 	import { getContext, onDestroy } from 'svelte';
 	import type { Writable } from 'svelte/store';
 	import type { i18n as i18nType } from 'i18next';
@@ -39,7 +40,7 @@
 
 	type CsvImportRow = {
 		idx: number;
-		email: string;
+		username: string;
 	};
 
 	type CsvParseResult = {
@@ -71,14 +72,14 @@
 				(acc, { row, idx }) => {
 					const columns = row.split(',').map((col) => col.trim());
 					const isBlank = columns.length === 1 && columns[0] === '';
-					const email = columns[1]?.toLowerCase();
+					const username = columns[1]?.toLowerCase();
 
 					if (isBlank) return acc;
-					if (columns.length !== 2 || !email) {
+					if (columns.length !== 2 || !username) {
 						return { ...acc, invalidRows: [...acc.invalidRows, idx] };
 					}
 
-					return { ...acc, validRows: [...acc.validRows, { idx, email }] };
+					return { ...acc, validRows: [...acc.validRows, { idx, username }] };
 				},
 				{ validRows: [], invalidRows: [] }
 			);
@@ -172,11 +173,11 @@
 		}
 	};
 
-	const getExactUserIdByEmail = async ({ idx, email }: CsvImportRow) =>
-		getUsers(localStorage.token, email)
+	const getExactUserIdByUsername = async ({ idx, username }: CsvImportRow) =>
+		getUsers(localStorage.token, username)
 			.then((res) => {
 				const user = ((res?.users ?? []) as { id?: string; email?: string }[]).find(
-					(u) => u.email?.toLowerCase() === email
+					(u) => loginName(u.email).toLowerCase() === username
 				);
 
 				if (user?.id) return user.id;
@@ -193,7 +194,7 @@
 		const resolvedUserIds: (string | null)[] = [];
 
 		for (const rowsBatch of chunk(rows, BATCH_SIZE)) {
-			resolvedUserIds.push(...(await Promise.all(rowsBatch.map(getExactUserIdByEmail))));
+			resolvedUserIds.push(...(await Promise.all(rowsBatch.map(getExactUserIdByUsername))));
 		}
 
 		return unique(resolvedUserIds.filter(isPresent));
@@ -256,7 +257,9 @@
 	};
 
 	const downloadCsvTemplate = () => {
-		const url = URL.createObjectURL(new Blob(['Name,Email\n'], { type: 'text/csv;charset=utf-8' }));
+		const url = URL.createObjectURL(
+			new Blob(['Display name,Username\n'], { type: 'text/csv;charset=utf-8' })
+		);
 		const a = document.createElement('a');
 		a.href = url;
 		a.download = 'group-import.csv';
@@ -349,7 +352,7 @@
 						</button>
 
 						<div class="px-2 py-0.5 text-[0.625rem] leading-3 text-base-400 dark:text-base-500">
-							{$i18n.t('CSV: Name,Email')}
+							{$i18n.t('local.groupCsv')}
 						</div>
 					</DropdownMenu>
 				</div>
@@ -490,7 +493,7 @@
 									</div>
 								</td>
 								<td class="px-3 py-1 font-normal text-base-900 dark:text-base-0 max-w-48">
-									<Tooltip content={user.email} placement="top-start">
+									<Tooltip content={loginName(user.email)} placement="top-start">
 										<div class="flex items-center gap-2">
 											<img
 												class="rounded-full w-6 h-6 object-cover flex-shrink-0"

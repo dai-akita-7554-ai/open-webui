@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { loginName } from '$lib/utils/localAccounts';
 	import { withListFocus } from '$lib/utils/listFocus';
 	import { WEBUI_API_BASE_URL } from '$lib/constants';
 	import { adminUserCount, config, user } from '$lib/stores';
@@ -243,7 +244,7 @@
 							class="flex w-full gap-1.5 items-center px-2.5 py-1.5"
 							on:click={() => setSortKey('name')}
 						>
-							{$i18n.t('Name')}
+							{$i18n.t('local.displayName')}
 
 							{#if orderBy === 'name'}
 								<span class="font-normal"
@@ -297,7 +298,7 @@
 							class="flex w-full gap-1.5 items-center px-2.5 py-1.5"
 							on:click={() => setSortKey('email')}
 						>
-							{$i18n.t('Email')}
+							{$i18n.t('Username')}
 
 							{#if orderBy === 'email'}
 								<span class="font-normal"
@@ -427,7 +428,7 @@
 								</div>
 							{/if}
 						</td>
-						<td class=" px-3 py-1 max-w-48 truncate"> {user.email} </td>
+						<td class=" px-3 py-1 max-w-48 truncate"> {loginName(user.email)} </td>
 
 						<td class=" px-3 py-1">
 							<Tooltip

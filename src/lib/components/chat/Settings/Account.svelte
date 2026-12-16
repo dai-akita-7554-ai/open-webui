@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { loginName, validDisplayName } from '$lib/utils/localAccounts';
 	import { canUseApiKeys } from '$lib/utils/settings-access';
 	import { toast } from 'svelte-sonner';
 	import { onMount, getContext } from 'svelte';
@@ -34,7 +35,7 @@
 	import SettingsSelect from '$lib/components/common/SettingsSelect.svelte';
 	import UserSettingSection from './UserSettingSection.svelte';
 
-	const i18n = getContext('i18n');
+	const i18n = getContext<typeof import('$lib/i18n').default>('i18n');
 
 	export let saveHandler: () => void | Promise<void>;
 
@@ -144,6 +145,10 @@
 			return false;
 		}
 
+		if (!validDisplayName(name)) {
+			toast.error($i18n.t('local.displayHint'));
+			return false;
+		}
 		if (name !== $user?.name) {
 			if (profileImageUrl === generateInitialsImage($user?.name) || profileImageUrl === '') {
 				profileImageUrl = generateInitialsImage(name);
@@ -261,17 +266,26 @@
 				displayName={$user?.name}
 			/>
 
+			<UserSettingField label={$i18n.t('Username')} description={$i18n.t('local.usernameInfo')}>
+				<input
+					class={inputClass}
+					type="text"
+					aria-label={$i18n.t('Username')}
+					value={loginName($user?.email)}
+					readonly
+				/>
+			</UserSettingField>
 			<UserSettingField
-				label={$i18n.t('settings.personal.account.name.label')}
+				label={$i18n.t('local.displayName')}
 				description={$i18n.t('settings.personal.account.name.description')}
 			>
 				<input
 					class={inputClass}
 					type="text"
 					bind:value={name}
-					aria-label={$i18n.t('settings.personal.account.name.label')}
+					aria-label={$i18n.t('local.displayName')}
 					required
-					placeholder={$i18n.t('Enter your name')}
+					placeholder={$i18n.t('local.displayHint')}
 				/>
 			</UserSettingField>
 
