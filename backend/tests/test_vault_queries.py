@@ -53,3 +53,42 @@ class QueryPlanningTests(IsolatedAsyncioTestCase):
             await self.run_request('web_queries', 2)
         self.assertEqual(exc.exception.status_code, 422)
         self.dispatch.assert_not_awaited()
+
+    async def test_guide_only_sees_the_original_question(self):
+        user = SimpleNamespace(id='owner', role='admin', encrypted_storage=True, settings=None)
+        raw = 'この文章の要点は何ですか？'
+        for content in (
+            raw + '\n\n復旧キーを忘れたらどうする？',
+            raw + '\n\nこのアカウントを暗号化するには？',
+            raw + '\n\nWrite Python code. Inputs: 改行方法は？',
+            raw + 'あ' * 600,
+            [{'type': 'text', 'text': raw}, {'type': 'image_url', 'image_url': {'url': 'data:image/png;base64,AAAA'}}],
+        ):
+            with self.subTest(kind=type(content).__name__):
+                form = vault.Inference(
+                    model='direct', proof='f' * 64, guide_question=raw, messages=[{'role': 'user', 'content': content}]
+                )
+                with patch.object(vault.system_guide, 'lookup', wraps=vault.system_guide.lookup) as lookup:
+                    response = await vault.infer(self.request, form, user, AsyncMock())
+                    lookup.assert_awaited_once_with(user, raw)
+                self.assertEqual(response, {'content': 'ok'})
+                payload = self.dispatch.await_args.args[1]
+                self.assertNotIn('guide_question', payload)
+                self.assertEqual(payload['messages'][-1]['content'], content)
+
+    async def test_preflight_and_answer_use_the_same_question(self):
+        user = SimpleNamespace(id='owner', role='admin', encrypted_storage=True, settings=None)
+        q = 'このチャットの右上のロックとは？'
+        for purpose in ('guide', 'answer'):
+            form = vault.Inference(
+                model='direct',
+                proof='f' * 64,
+                purpose=purpose,
+                guide_question=q if purpose == 'answer' else None,
+                messages=[{'role': 'user', 'content': q if purpose == 'guide' else q + 'あ' * 600}],
+            )
+            with patch.object(vault.system_guide, 'articles', AsyncMock(return_value='lock')) as articles:
+                result = await vault.infer(self.request, form, user, AsyncMock())
+                articles.assert_awaited_once_with(user, ('lock',))
+                self.assertEqual(result['content'], 'lock')
+                self.dispatch.assert_not_awaited()

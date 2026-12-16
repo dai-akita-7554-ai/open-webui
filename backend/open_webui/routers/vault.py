@@ -586,6 +586,9 @@ class Inference(Proof):
     stream: bool = False
     model: str
     purpose: Literal['answer', 'web_queries', 'guide'] = 'answer'
+    # Only the user-authored question. Never classify the assembled inference
+    # payload, which may include private files, search results and tool prompts.
+    guide_question: str | None = None
     messages: list[Message] = Field(min_length=1)
 
 
@@ -603,8 +606,10 @@ async def infer(request: Request, form: Inference, user=Depends(owner), db: Asyn
     messages = [m.model_dump() for m in form.messages]
     if form.purpose != 'web_queries':
         question = form.messages[-1]
-        text = question.content if question.role == 'user' and isinstance(question.content, str) else ''
-        answer, reference = await system_guide.lookup(user, text)
+        text = form.guide_question
+        if form.purpose == 'guide':
+            text = question.content if isinstance(question.content, str) else None
+        answer, reference = await system_guide.lookup(user, text if question.role == 'user' else None)
         if answer or form.purpose == 'guide':
             if user.role != 'admin':
                 await check_model_access(user, model)

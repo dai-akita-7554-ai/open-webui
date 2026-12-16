@@ -659,7 +659,7 @@
 		let answer = '';
 		try {
 			answer = await streamAnswer(
-				{ proof: session.proof, model, messages: context },
+				{ proof: session.proof, model, messages: context, guide_question: question },
 				task.signal,
 				(text) => {
 					const follow =
