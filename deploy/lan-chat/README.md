@@ -1,0 +1,32 @@
+# LAN Chat 1.1 運用メモ
+
+対象は既存の Open WebUI と llama.cpp b12844 のユーザーサービスです。チャットは Qwen3.5-122B-A10B のみ、文書検索は従来の Qwen3-Embedding-0.6B を使用します。利用方法は [画像について質問する](../../docs/vault-features.md#画像について質問する) を参照してください。
+
+## 導入
+
+1. 稼働版のコミット、モデル設定、ユーザーサービス、秘密情報、TLS、静的ファイル、アップロード、SQLite とベクトル索引をサービス停止中に保護された場所へ退避します。SQLite の整合性、外部キーと復元したファイルのハッシュを確認します。運用データはコミットしません。
+2. このディレクトリから `bash prepare-model` を実行します。既存の分割ファイルを再利用し、不足分を指定リビジョンから取得して SHA-256 を検証します。保存先は `~/lan-chat/models/Qwen3.5-122B-A10B` です。通常運用はオフラインで行えます。
+3. 推論が空いているときに旧ルーターの `trial-router.conf` を退避し、同梱の `lan-chat-model.service` をユーザーサービスに配置します。Web UI を停止して `python3 default-model.py ~/lan-chat` で既定値のみ更新します。環境変数と SQLite が一致することを確認してください。既存の会話は書き換えません。
+4. リリースの Git コミットからフロントエンドをビルドします。対応する backend と build を同じリリースに置き、Web サービスの PYTHONPATH、FRONTEND_BUILD_DIR、WEBUI_BUILD_HASH を同時に切り替えます。既存の PDF キューと索引管理の起動スクリプトを維持します。
+5. `probe.py` を `~/lan-chat/check.py` に置き、`~/lan-chat/check.env` には `EXPECTED_REVISION=` に続けて配信する完全なコミット ID を記載します。チェック用サービスを配置し、下記を実行します。ネットワークが遅れて起動する環境では HTTPS サービスの失敗時再起動も有効にします。
+
+```sh
+loginctl enable-linger "$USER"
+systemctl --user daemon-reload
+systemctl --user add-wants default.target lan-chat-{embedding,model,web,https,check}.service
+systemctl --user restart lan-chat-embedding lan-chat-model lan-chat-web lan-chat-https
+systemctl --user restart lan-chat-check
+tail ~/lan-chat/startup-check.log
+```
+
+起動ログの PASS 行はブート ID と配信コミットを含みます。GPU ドライバー、GPU 上の両プロセス、モデル一覧、画像認識、埋め込み、HTTPS、DB、暗号化 API の未認証拒否を確認します。GPU ドライバー更新後に NVML 不整合があれば、インストール済みの次回起動カーネル用モジュールを確認し、作業を保存して保守時間に再起動します。
+
+## 負荷と復旧
+
+- 65,536 トークン、同時推論1件。4枚の画像だけで約16,400トークンを使う場合があります。応答が遅いときは生成待ちと GPU 空き容量を確認します。容量が足りない場合はまず 32,768 トークンで再検証します。
+- Web UI の切り戻しでは Web サービス停止後に直前のリリース設定と検証用コミット ID を復元し、データは保持して再起動します。今回の変更に DB スキーマ移行はありません。画像機能だけに問題がある場合はプロジェクターの指定を外し、`--no-mmproj` でテキスト推論を維持します。その間、画像の起動検査は失敗します。
+- 旧ルーターまで戻す場合は、退避したモデル設定と32Bの重みを用意してから Web サービス停止中に `python3 default-model.py ~/lan-chat --rollback` を実行します。32B廃止後は Web UI だけの切り戻しが最短です。DB を過去のコピーで上書きすると新しい会話が失われるため、別の場所で検証してから必要なデータのみ復旧します。
+
+## 旧モデルの登録解除
+
+本番での検証後、データベースの新しいバックアップを保管し、Web UI 停止中に `python3 retire-model.py ~/lan-chat/web-data/webui.db` を実行します。旧モデルの登録と対応する利用権限のみを削除します。過去の回答のモデル名は保持します。Web UI を再起動し、通常ユーザーでも 122B のみ利用できることを確認してから旧ルーター設定と 32B ファイルを撤去します。旧構成に戻す場合、登録と権限は削除前のバックアップから該当行だけ復元します。

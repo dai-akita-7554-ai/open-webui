@@ -1,0 +1,18 @@
+[Unit]
+Description=Verify LAN Chat revision, HTTPS and GPU vision on startup
+Wants=lan-chat-https.service lan-chat-web.service lan-chat-embedding.service lan-chat-model.service
+After=lan-chat-https.service lan-chat-web.service lan-chat-embedding.service lan-chat-model.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/lan-chat
+EnvironmentFile=%h/lan-chat/check.env
+ExecStart=%h/lan-chat/venv/bin/python -B -u %h/lan-chat/check.py ${EXPECTED_REVISION}
+TimeoutStartSec=420
+RemainAfterExit=yes
+UMask=0077
+StandardOutput=append:%h/lan-chat/startup-check.log
+StandardError=inherit
+
+[Install]
+WantedBy=default.target
