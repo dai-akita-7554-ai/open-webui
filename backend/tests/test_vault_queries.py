@@ -28,14 +28,21 @@ class QueryPlanningTests(IsolatedAsyncioTestCase):
             purpose=purpose,
             messages=[{'role': 'user', 'content': 'Plan public queries'}] * count,
         )
-        await vault.infer(self.request, form, SimpleNamespace(id='owner'), AsyncMock())
+        await vault.infer(
+            self.request,
+            form,
+            SimpleNamespace(id='owner', role='user', encrypted_storage=True, settings=None),
+            AsyncMock(),
+        )
         return self.dispatch.await_args.args[1]
 
     async def test_only_optimize_planning_for_llama_cpp(self):
         options = await self.run_request('web_queries')
         self.assertFalse(options['chat_template_kwargs']['enable_thinking'])
         self.assertEqual(options['temperature'], 0)
+        self.assertEqual(len(options['messages']), 1)
         normal = await self.run_request('answer', 2)
+        self.assertIn('暗号化アカウント', normal['messages'][0]['content'])
         self.assertEqual(set(normal), {'stream', 'messages', 'model'})
         self.model['openai']['owned_by'] = 'other'
         other = await self.run_request('web_queries')

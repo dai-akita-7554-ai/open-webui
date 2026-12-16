@@ -1,4 +1,5 @@
 <script lang="ts">
+	import GuideLinks from '$lib/components/common/GuideLinks.svelte';
 	import EditPencilIcon from '$lib/components/layout/Sidebar/icons/EditPencil.svelte';
 	import CopyIcon from '$lib/components/layout/Sidebar/icons/Copy.svelte';
 	import TrashIcon from '$lib/components/layout/Sidebar/icons/Trash.svelte';
@@ -1021,6 +1022,10 @@
 										updateChat();
 									}}
 								/>
+							{/if}
+
+							{#if !readOnly && message.done}
+								<GuideLinks content={message.content} />
 							{/if}
 
 							{#if !compacting && !message.done && !message.error && (hasResponseContent || !hasVisibleStatus)}

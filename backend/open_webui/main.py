@@ -264,6 +264,7 @@ from open_webui.utils.middleware import (
     publish_chat_failed_event,
 )
 from open_webui.utils.misc import get_response_error_detail, merge_model_params
+from open_webui.utils import system_guide
 from open_webui.utils.model_ids import strip_provider_model_prefix
 from open_webui.utils.models import (
     check_model_access,
@@ -1756,6 +1757,20 @@ async def chat_completion(
                         except Exception:
                             log.exception('Error generating agent chat title')
                     return response
+                # Resolve product help before search, tools or personal knowledge retrieval.
+                reference = ''
+                interactive = not any(metadata.get(k) for k in (
+                    'assistant_message_id', 'automation_id', 'internal', 'subagent', 'tool_approval_resume'
+                )) and not form_data.get('response_format') and not form_data.get('tools')
+                if interactive:
+                    answer, reference = await system_guide.chat_guide(user, form_data, metadata)
+                    if answer:
+                        ctx = await build_chat_response_context(request, form_data, user, model, metadata, {}, [])
+                        response = system_guide.guide_response(
+                            form_data['model'], answer, form_data.get('stream') and not metadata.get('session_id')
+                        )
+                        return await process_chat_response(response, ctx)
+
                 # Saved chats load the message after approved tool calls run, so their results are kept
                 if metadata.get('assistant_message_id') and not is_saved_chat_id(metadata.get('chat_id')):
                     ctx = await build_chat_response_context(request, form_data, user, model, metadata, tasks, [])
@@ -1779,6 +1794,8 @@ async def chat_completion(
 
                     asyncio.create_task(run_router_title_generation())
 
+                if interactive:
+                    form_data['messages'] = system_guide.add_context(form_data['messages'], user, reference)
                 response = await chat_completion_handler(request, form_data, user)
 
                 if isinstance(response, Response) and response.status_code >= 400:

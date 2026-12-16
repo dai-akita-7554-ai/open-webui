@@ -13,6 +13,7 @@
 	import { encode, type Unlock } from '$lib/encryption/vault';
 	import { extract, selectAttachment } from '$lib/encryption/knowledge';
 	import Knowledge from './Knowledge.svelte';
+	import GuideLinks from '$lib/components/common/GuideLinks.svelte';
 	let knowledge: Knowledge;
 	let selection: string[] = [];
 	import { settings, user } from '$lib/stores';
@@ -343,6 +344,26 @@
 	}
 	async function send() {
 		if (!draft.trim() || !model) return;
+		// Resolve help before external searches or opening selected private material.
+		if (web.enabled || webUrls.trim() || selection.length || attached.length || pythonMode) {
+			const { content } = await vaultRequest<{ content: string }>(
+				'infer',
+				'POST',
+				{
+					proof: session.proof,
+					model,
+					purpose: 'guide',
+					messages: [{ role: 'user', content: draft }]
+				},
+				task.signal
+			);
+			if (content) {
+				await append('user', draft);
+				draft = '';
+				await append('assistant', content);
+				return;
+			}
+		}
 		const parts: [
 			{ type: 'text'; text: string },
 			...{ type: 'image_url'; image_url: { url: string } }[]
@@ -611,6 +632,9 @@
 								? message.content
 								: JSON.stringify(message.content)}{/if}
 					</div>
+					{#if message.role === 'assistant'}
+						<GuideLinks content={message.content} />
+					{/if}
 				</div>
 			{/each}
 		</div>
