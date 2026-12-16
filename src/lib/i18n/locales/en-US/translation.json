@@ -5271,6 +5271,7 @@
 	"vault.askAgain": "Ask before searching again",
 	"vault.web": "Web search",
 	"vault.badPlan": "No valid search proposal. Retry or turn off web search.",
+	"vault.references": "Sources",
 	"vault.sources": "Searches and sources",
 	"vault.limit.connectSeconds": "Web connection (s)",
 	"vault.limit.pageSeconds": "HTML download (s)",

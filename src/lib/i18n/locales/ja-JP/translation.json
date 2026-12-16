@@ -5258,6 +5258,7 @@
 	"vault.askAgain": "以後の検索を再び確認する",
 	"vault.web": "Web検索",
 	"vault.badPlan": "検索語を生成できませんでした。再試行するか、Web検索をオフにしてください。",
+	"vault.references": "出典",
 	"vault.sources": "検索語と出典",
 	"vault.limit.connectSeconds": "Web接続（秒）",
 	"vault.limit.pageSeconds": "HTML取得（秒）",

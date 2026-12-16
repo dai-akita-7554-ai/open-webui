@@ -34,7 +34,7 @@ export function localTokens(content: string): Token[] {
 				(token.type === 'link' && !/^https?:\/\//i.test(token.href))
 			) {
 				// Treat even nested images and raw HTML as literal text.
-				Object.assign(token, { type: 'text', text: token.raw, tokens: undefined });
+				Object.assign(token, { type: 'text', text: token.raw, tokens: undefined, literal: true });
 			}
 		});
 		return tokens;

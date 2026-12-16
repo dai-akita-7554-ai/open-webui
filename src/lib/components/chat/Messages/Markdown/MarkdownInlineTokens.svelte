@@ -18,7 +18,7 @@
 		| undefined
 	>('machine-document');
 	const markdown = getContext<
-		| { localOnly?: boolean; allowRemoteContent: boolean; document?: boolean; parseInline?: (tokens: Token[]) => string }
+		| { localOnly?: boolean; citations?: Source[]; showSource?: (index:number)=>void; allowRemoteContent: boolean; document?: boolean; parseInline?: (tokens: Token[]) => string }
 		| undefined
 	>('markdown');
 
@@ -34,6 +34,8 @@
 	import MentionToken from './MarkdownInlineTokens/MentionToken.svelte';
 	import NoteLinkToken from './MarkdownInlineTokens/NoteLinkToken.svelte';
 	import SourceToken from './SourceToken.svelte';
+	import CitationText from '$lib/components/vault/CitationText.svelte';
+	import type { Source } from '$lib/encryption/web';
 
 	export let id: string;
 	export let done = true;
@@ -191,7 +193,9 @@
 			<TextToken {token} {done} />
 		{/if}
 	{:else if token.type === 'text'}
-		{#if markdown?.document}
+		{#if markdown?.localOnly && markdown.citations?.length && markdown.showSource && !('literal' in token)}
+			<CitationText text={token.raw} sources={markdown.citations} showSource={markdown.showSource} />
+		{:else if markdown?.document}
 			{unescapeHtml(token.text)}
 		{:else}
 			<TextToken {token} {done} />

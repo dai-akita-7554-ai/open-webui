@@ -69,6 +69,7 @@
 		type ChatMessage
 	} from '$lib/encryption/history';
 	import { copyToClipboard } from '$lib/utils';
+	import { answerSources, webAddress } from '$lib/encryption/citations';
 	import Answer from './Answer.svelte';
 	import Textarea from '../common/Textarea.svelte';
 	import Selector from '../common/Selector.svelte';
@@ -538,6 +539,7 @@
 				'. Use numpy, scipy, pandas, matplotlib (Agg), openpyxl or standard library. Save outputs to /output. Show the code, do not claim to have run it.';
 		}
 		const documents: Source[] = [];
+		const fullAttachments = new Map<string, string>();
 		for (const entry of codeMode ? [] : inputs) {
 			const file = await loadFile(entry);
 			if (['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(file.type)) {
@@ -555,7 +557,21 @@
 					if (!retry)
 						documents.push(...(await selectAttachment(pages, entry.label, question, limits.topK)));
 				} else {
-					parts[0].text += '\n\n' + pages.map((p) => p.text).join('\n');
+					const text = pages.map((p) => p.text).join('\n');
+					if (retry && !retry.research?.sources.some((s) => s.attachmentId === entry.id)) {
+						// Older chats sent short files without numbering. Preserve their source order.
+						parts[0].text += '\n\n' + text;
+					} else {
+						fullAttachments.set(entry.id, text);
+						if (!retry)
+							documents.push({
+								url: '',
+								title: entry.label,
+								attachmentId: entry.id,
+								text: text.slice(0, 1200),
+								truncated: text.length > 1200
+							});
+					}
 				}
 			}
 		}
@@ -567,7 +583,7 @@
 			? { queries: retry.research?.queries ?? [], sources: retry.research?.sources ?? [] }
 			: await research();
 		if (!retry) evidence.sources = [...documents, ...evidence.sources];
-		parts[0].text += sourceContext(evidence.sources, question);
+		parts[0].text += sourceContext(evidence.sources, question, fullAttachments);
 		const context: { role: string; content: string | typeof parts }[] = previous
 			.filter((m) => ['user', 'assistant'].includes(m.role) && typeof m.content === 'string')
 			.map(({ role, content }) => ({ role, content }));
@@ -923,20 +939,34 @@
 								{#each message.research.sources as source, i}
 									<details class="pb-2 break-words">
 										<summary
-											>[{i + 1}] {source.title}
+											>{#if webAddress(source.url)}
+												<a
+													href={webAddress(source.url)}
+													class="underline"
+													rel="noopener noreferrer nofollow"
+													target="_blank"
+													referrerpolicy="no-referrer"
+													data-sveltekit-preload-data="off"
+													data-sveltekit-preload-code="off"
+													title={[source.title, source.url].join('\n')}
+													>[{i + 1}] {source.title || source.url}</a
+												>
+											{:else}[{i + 1}] {source.title}{/if}
 											{source.failed
 												? $i18n.t('vault.pageFailed')
 												: source.truncated
 													? '…'
 													: ''}</summary
 										>
-										{#if /^https?:\/\//i.test(source.url)}
+										{#if webAddress(source.url)}
 											<a
 												class="underline break-all"
 												rel="noopener noreferrer"
 												referrerpolicy="no-referrer"
 												target="_blank"
-												href={source.url}>{source.url}</a
+												href={webAddress(source.url)}
+												data-sveltekit-preload-data="off"
+												data-sveltekit-preload-code="off">{source.url}</a
 											>
 										{/if}
 										<p class="whitespace-pre-line">{source.text}</p>
@@ -1005,8 +1035,13 @@
 								<button class="text-xs underline" on:click={() => (focusId = '')}
 									>{$i18n.t('Close')}</button
 								>
-							{:else if !mine && ($settings?.renderMarkdownInAssistantMessages ?? true)}
-								<Answer id={message.id} content={text} />
+							{:else if !mine}
+								<Answer
+									id={message.id}
+									content={text}
+									sources={answerSources(message, history)}
+									markdown={$settings?.renderMarkdownInAssistantMessages ?? true}
+								/>
 							{:else}
 								<div dir="auto" class="whitespace-pre-wrap">{text}</div>
 							{/if}
