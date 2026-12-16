@@ -1376,7 +1376,7 @@
 	"Enter the URL of the function to import": "インポートするFunctionのURLを入力",
 	"Enter the URL to import": "インポートするURLを入力",
 	"Enter Tika Server URL": "Tika Server URLを入力",
-	"Enter to Send": "送信する",
+	"Enter to Send": "Enterで送信",
 	"Enter token threshold": "トークン数のしきい値を入力",
 	"Enter Tokenizer Model": "トークナイザーモデルを入力",
 	"Enter Top K": "トップ K を入力",

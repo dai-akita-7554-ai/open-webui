@@ -15,7 +15,8 @@
 	import Knowledge from './Knowledge.svelte';
 	let knowledge: Knowledge;
 	let selection: string[] = [];
-	import { user } from '$lib/stores';
+	import { settings, user } from '$lib/stores';
+	import { shouldSendChat } from '$lib/utils/chatSend';
 	import { toast } from 'svelte-sonner';
 
 	import Python from './Python.svelte';
@@ -74,6 +75,7 @@
 		chat: { history: History; title?: string; models?: string[] };
 	};
 	let draft = '';
+	let composing = false;
 	let busy = false;
 	let attached: Entry[] = [];
 	let messagesPane: HTMLElement;
@@ -691,8 +693,10 @@
 				placeholder={$i18n.t('Send a Message')}
 				bind:value={draft}
 				disabled={busy}
+				on:compositionstart={() => (composing = true)}
+				on:compositionend={() => (composing = false)}
 				on:keydown={(e) => {
-					if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+					if (!composing && shouldSendChat(e, $settings?.ctrlEnterToSend)) {
 						e.preventDefault();
 						run(send);
 					}

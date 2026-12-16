@@ -1728,7 +1728,7 @@ DEFAULT_MODEL_PARAMS = default_model_params
 
 
 try:
-    default_interface_settings = JSONCodec.loads(os.getenv('DEFAULT_INTERFACE_SETTINGS', '{}'))
+    default_interface_settings = JSONCodec.loads(os.getenv('DEFAULT_INTERFACE_SETTINGS', '{"ctrlEnterToSend": true}'))
 except Exception as e:
     log.exception(f'Error loading DEFAULT_INTERFACE_SETTINGS: {e}')
     default_interface_settings = {}

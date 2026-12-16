@@ -93,9 +93,7 @@
 	const setUserSettings = async (cb?: () => Promise<void>) => {
 		const userSettings = await getUserSettings(localStorage.token);
 
-		if (userSettings?.ui) {
-			settings.set(userSettings.ui);
-		}
+		settings.set(userSettings?.ui ?? {});
 		loadKeybindings(userSettings?.keybindings);
 
 		setTextScale($settings?.textScale ?? 1);
@@ -263,7 +261,17 @@
 		}
 
 		clearChatInputStorage();
-		if (useVault) return;
+		if (useVault) {
+			// Load the same merged interface preferences without starting ordinary chat services.
+			try {
+				await setUserSettings();
+			} catch {
+				settings.set({ ctrlEnterToSend: true });
+				toast.error($i18n.t('Failed to load Interface settings'));
+			}
+			loaded = true;
+			return;
+		}
 		// Requested beside settings. The page is drawn once settings are in;
 		// each of these shows up when it arrives.
 		void setBanners().catch((e) => console.error('Failed to load banners:', e));
@@ -524,7 +532,9 @@
 			{#if !['user', 'admin'].includes($user?.role)}
 				<AccountPending />
 			{:else if useVault}
-				{#key $user.id}<AccountVault owner={$user.id} />{/key}
+				{#if loaded}
+					{#key $user.id}<AccountVault owner={$user.id} />{/key}
+				{/if}
 			{:else}
 				<Sidebar />
 

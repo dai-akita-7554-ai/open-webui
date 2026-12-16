@@ -74,6 +74,7 @@
 	} from '$lib/utils';
 	import { uploadFile } from '$lib/apis/files';
 	import { filesystemFile, getCwd, templatesApi, uploadNewFileToMachine } from '$lib/apis/machines';
+	import { shouldSendChat } from '$lib/utils/chatSend';
 	import { isSavedChatId } from '$lib/utils/chatId';
 	import { generateAutoCompletion } from '$lib/apis';
 	import { deleteFileById } from '$lib/apis/files';
@@ -2499,6 +2500,7 @@
 
 														if (!suggestionsContainerElement) {
 															if (
+																isCtrlPressed ||
 																!$mobile ||
 																!(
 																	'ontouchstart' in window ||
@@ -2510,18 +2512,7 @@
 																	return;
 																}
 
-																// Uses keyCode '13' for Enter key for chinese/japanese keyboards.
-																//
-																// Depending on the user's settings, it will send the message
-																// either when Enter is pressed or when Ctrl+Enter is pressed.
-																const enterPressed =
-																	($settings?.ctrlEnterToSend ?? false)
-																		? (e.key === 'Enter' || e.keyCode === 13) &&
-																			isCtrlPressed &&
-																			!e.shiftKey
-																		: (e.key === 'Enter' || e.keyCode === 13) && !e.shiftKey;
-
-																if (enterPressed) {
+																if (shouldSendChat(e, $settings?.ctrlEnterToSend)) {
 																	e.preventDefault();
 																	if (prompt !== '' || files.length > 0) {
 																		dispatch('submit', prompt);
