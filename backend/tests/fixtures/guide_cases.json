@@ -182,5 +182,9 @@
   {"id": 181, "question": "このチャットで画像ファイルの枚数制限は？", "topic": "files", "mode": "direct"},
   {"id": 182, "question": "この画面の履歴を探すには？", "topic": "search", "mode": "direct"},
   {"id": 183, "question": "このチャットを共有したい", "topic": "share", "mode": "direct"},
-  {"id": 184, "question": "このシステムを利用するには新規登録が必要ですか？", "topic": "signup", "mode": "direct"}
+  {"id": 184, "question": "このシステムを利用するには新規登録が必要ですか？", "topic": "signup", "mode": "direct"},
+  {"id": 185, "question": "このチャットのサービス名はどこで確認できますか？", "topic": "service_name", "mode": "direct"},
+  {"id": 186, "question": "サイドバーのサービス名とアイコンは自分で変更できますか？", "topic": "service_name", "mode": "direct"},
+  {"id": 187, "question": "このチャットサービスの名前の候補を考えて", "topic": null, "mode": "normal"},
+  {"id": 188, "question": "サイドバーのサービス名を英訳して", "topic": null, "mode": "normal"}
 ]

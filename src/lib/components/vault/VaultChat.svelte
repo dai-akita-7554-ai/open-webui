@@ -22,7 +22,8 @@
 	import { firstNameOf, getGreeting } from '$lib/utils/greeting';
 	import { resolveLocalizedPromptSuggestions } from '$lib/utils/localizedContent';
 	import Magnifier from '../icons/Search.svelte';
-	import { settings, user, config } from '$lib/stores';
+	import { settings, user, config, WEBUI_NAME } from '$lib/stores';
+	import { WEBUI_BASE_URL } from '$lib/constants';
 	import { shouldSendChat } from '$lib/utils/chatSend';
 	import { toast } from 'svelte-sonner';
 
@@ -765,7 +766,10 @@
 		: 'hidden'} md:static md:shadow-none {collapsed ? 'md:hidden' : 'md:flex'}"
 >
 	<div class="flex items-center justify-between px-3 pt-3 pb-2">
-		<span class="font-semibold px-1">Open WebUI</span>
+		<div class="flex min-w-0 items-center gap-2 px-1">
+			<img src="{WEBUI_BASE_URL}/static/favicon.png" class="size-5 shrink-0 rounded-full" alt="" />
+			<span class="truncate font-semibold" title={$WEBUI_NAME}>{$WEBUI_NAME}</span>
+		</div>
 		<button
 			class={icon}
 			aria-label={$i18n.t('Close')}

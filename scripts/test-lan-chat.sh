@@ -50,6 +50,7 @@ done
         ENABLE_VERSION_UPDATE_CHECK=false ANONYMIZED_TELEMETRY=false \
         "$python_bin" -B -m unittest discover -s tests -p 'test_*.py' -v
 )
+"$python_bin" -B scripts/test_lan_chat_icons.py
 node node_modules/@sveltejs/kit/svelte-kit.js sync
 node node_modules/vitest/vitest.mjs run
 echo "LAN Chat local tests passed ($APP_BUILD_HASH)"

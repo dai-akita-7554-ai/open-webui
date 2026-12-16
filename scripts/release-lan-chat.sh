@@ -34,6 +34,9 @@ if ! command -v node >/dev/null; then
     done
 fi
 
+if [[ -n ${LAN_CHAT_BRANDING_DIR:-} ]]; then
+    LAN_CHAT_BRANDING_DIR=$(realpath -e -- "$LAN_CHAT_BRANDING_DIR")
+fi
 stage=$(mktemp -d "$repo/../lan-stage.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 git archive "$APP_BUILD_HASH" | tar -xf - -C "$stage"
@@ -44,6 +47,11 @@ cp -a static/pyodide/. "$stage/static/pyodide/"
     cd "$stage"
     export LAN_CHAT_REPO="$repo"
     bash scripts/test-lan-chat.sh
+    # Personalize only the disposable source snapshot, before Vite copies its assets.
+    branding=${LAN_CHAT_BRANDING_DIR:-"$HOME/lan-chat/branding"}
+    if [[ -n ${LAN_CHAT_BRANDING_DIR:-} || -e "$branding" ]]; then
+        "$LAN_CHAT_PYTHON" -B scripts/lan_chat_icons.py "$branding"
+    fi
     export npm_package_version=$(node -p 'require("./package.json").version')
     node --max-old-space-size=12288 node_modules/vite/bin/vite.js build
     "$browser_python" -B scripts/check-lan-guide.py "$stage"

@@ -17,6 +17,7 @@ import httpx
 from playwright.sync_api import expect, sync_playwright
 
 MODEL = 'local-test'
+TEST_NAME = '検証用チャット'
 QUESTION = 'この文章の要点は何ですか？'
 EVIDENCE = '復旧キーを忘れたらどうする？'
 MARKER = 'TEST_DOCUMENT_RECEIVED'
@@ -87,6 +88,7 @@ def staging_server(stage):
                 DO_NOT_TRACK='true',
                 ENABLE_WEBSOCKET_SUPPORT='false',
                 WEBUI_URL=url,
+                WEBUI_NAME=TEST_NAME,
                 CORS_ALLOW_ORIGIN=url,
             )
             proc = subprocess.Popen(
@@ -120,6 +122,10 @@ def staging_server(stage):
                     version = client.get('/_app/version.json').raise_for_status().json()['version']
                     if version != os.environ['APP_BUILD_HASH']:
                         raise RuntimeError('Staging version mismatch')
+                    for asset in ('favicon.png', 'favicon.svg', 'logo.png', 'splash.png', 'splash-dark.png'):
+                        response = client.get(f'/static/{asset}').raise_for_status()
+                        if response.content != (stage / 'static/static' / asset).read_bytes():
+                            raise RuntimeError(f'Served image differs from staged file: {asset}')
                 yield url
             finally:
                 model.shutdown()
@@ -147,7 +153,9 @@ def exercise(browser, url, admin, encrypted):
     page = browser.new_page(locale='ja-JP', viewport={'width': 1360, 'height': 900}, service_workers='block')
     page.route('**/*', lambda route: route.continue_() if route.request.url.startswith(url + '/') else route.abort())
     page.add_init_script(
-        'if(window===top){localStorage.token ||= ' + json.dumps(user['token']) + ";localStorage.locale='ja-JP';}"
+        'if(window===top){localStorage.token ||= '
+        + json.dumps(user['token'])
+        + ";localStorage.locale='ja-JP';localStorage.sidebar='true';}"
     )
     page.goto(url, wait_until='domcontentloaded')
     if encrypted:
@@ -161,6 +169,17 @@ def exercise(browser, url, admin, encrypted):
     field = page.locator('main #chat-input:enabled' if encrypted else '#chat-input').first
     field.wait_for()
     page.wait_for_timeout(1200)
+    label = page.locator('aside span[title]' if encrypted else '#sidebar-webui-name').filter(
+        has_text=f'{TEST_NAME} (Open WebUI)'
+    )
+    expect(label).to_be_visible()
+    expect(label).to_have_text(f'{TEST_NAME} (Open WebUI)')
+    icon = page.locator('aside img[src="/static/favicon.png"]' if encrypted else '.sidebar-new-chat-icon:visible')
+    expect(icon).to_be_visible()
+    expect(icon).to_have_attribute('src', '/static/favicon.png')
+    expect(icon).to_have_js_property('complete', True)
+    if not icon.evaluate('img => img.naturalWidth > 0'):
+        raise RuntimeError('Broken sidebar icon')
 
     def ask(q, expected):
         field.fill(q)
