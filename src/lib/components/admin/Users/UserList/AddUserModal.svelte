@@ -75,7 +75,11 @@
 				const reader = new FileReader();
 
 				reader.onload = async (e) => {
-					const csv = e.target.result;
+					const csv = e.target?.result;
+					if (typeof csv !== 'string') {
+						stopLoading();
+						return;
+					}
 					const rows = csv.split('\n');
 
 					const validRows = [];
