@@ -53,6 +53,19 @@ class ModelHandler(BaseHTTPRequestHandler):
             self.wfile.write(json.dumps(result).encode())
 
 
+def check_assets(client, stage):
+    for asset in ('favicon.png', 'favicon.svg', 'logo.png', 'splash.png', 'splash-dark.png'):
+        response = client.get(f'/static/{asset}').raise_for_status()
+        if response.content != (stage / 'static/static' / asset).read_bytes():
+            raise RuntimeError(f'Served image differs from staged file: {asset}')
+    fallback = client.get('/favicon.ico').raise_for_status()
+    if (
+        not fallback.headers['content-type'].startswith('image/')
+        or fallback.content != (stage / 'static/static/favicon.ico').read_bytes()
+    ):
+        raise RuntimeError('Root favicon missing or stale')
+
+
 @contextmanager
 def staging_server(stage):
     with tempfile.TemporaryDirectory() as scratch, ThreadingHTTPServer(('127.0.0.1', 0), ModelHandler) as model:
@@ -122,10 +135,7 @@ def staging_server(stage):
                     version = client.get('/_app/version.json').raise_for_status().json()['version']
                     if version != os.environ['APP_BUILD_HASH']:
                         raise RuntimeError('Staging version mismatch')
-                    for asset in ('favicon.png', 'favicon.svg', 'logo.png', 'splash.png', 'splash-dark.png'):
-                        response = client.get(f'/static/{asset}').raise_for_status()
-                        if response.content != (stage / 'static/static' / asset).read_bytes():
-                            raise RuntimeError(f'Served image differs from staged file: {asset}')
+                    check_assets(client, stage)
                 yield url
             finally:
                 model.shutdown()
@@ -180,6 +190,19 @@ def exercise(browser, url, admin, encrypted):
     expect(icon).to_have_js_property('complete', True)
     if not icon.evaluate('img => img.naturalWidth > 0'):
         raise RuntimeError('Broken sidebar icon')
+
+    tab = page.locator('head link[rel~="icon"]')
+    expect(tab).to_have_count(1)
+    path = tab.evaluate('el => new URL(el.href).pathname')
+    if not path.startswith('/static/favicon-') or not path.endswith('.png'):
+        raise RuntimeError('Unexpected tab icon URL')
+    if not tab.evaluate("""async el => {
+        const img = new Image();
+        img.src = el.href;
+        await img.decode();
+        return img.naturalWidth === 32 && img.naturalHeight === 32;
+    }"""):
+        raise RuntimeError('Unexpected tab icon dimensions')
 
     def ask(q, expected):
         field.fill(q)

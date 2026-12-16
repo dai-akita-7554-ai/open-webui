@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from xml.etree import ElementTree
 
-from lan_chat_icons import build_icons
+from lan_chat_icons import build_icons, prepare_favicon
 from PIL import Image, UnidentifiedImageError
 
 
@@ -45,6 +45,30 @@ class IconTests(unittest.TestCase):
         png = (self.assets / 'favicon.png').read_bytes()
         self.assertEqual(base64.b64decode(embedded), png)
         self.assertEqual((self.static / 'favicon.png').read_bytes(), png)
+
+    def test_tab_icon_and_cache_refresh(self):
+        stage = self.static.parent
+        (stage / 'src/routes').mkdir(parents=True)
+        urls = []
+        for color in ('green', 'green', 'blue'):
+            Image.new('RGB', (512, 512), color).save(self.icon)
+            build_icons(self.source, self.static)
+            # Each build starts from the original templates.
+            for source in ('src/app.html', 'src/routes/+layout.svelte'):
+                (stage / source).write_bytes((Path(__file__).resolve().parents[1] / source).read_bytes())
+            prepare_favicon(stage)
+            self.assertEqual((self.static / 'favicon.ico').read_bytes(), (self.assets / 'favicon.ico').read_bytes())
+            html = (stage / 'src/app.html').read_text()
+            self.assertIn('rel="apple-touch-icon"', html)
+            self.assertEqual(html.count('rel="icon"'), 1)
+            self.assertNotIn('rel="shortcut icon"', html)
+            self.assertNotIn('rel="icon"', (stage / 'src/routes/+layout.svelte').read_text())
+            url = html.split('sizes="32x32" href="')[1].split('"')[0]
+            urls.append(url)
+            with Image.open(self.static / url.lstrip('/')) as icon:
+                self.assertEqual(icon.size, (32, 32))
+        self.assertEqual(urls[0], urls[1])
+        self.assertNotEqual(urls[0], urls[2])
 
     def test_invalid_or_missing_icon_stops_build(self):
         Image.new('RGB', (512, 240)).save(self.icon)

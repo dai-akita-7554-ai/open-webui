@@ -51,6 +51,8 @@ cp -a static/pyodide/. "$stage/static/pyodide/"
     branding=${LAN_CHAT_BRANDING_DIR:-"$HOME/lan-chat/branding"}
     if [[ -n ${LAN_CHAT_BRANDING_DIR:-} || -e "$branding" ]]; then
         "$LAN_CHAT_PYTHON" -B scripts/lan_chat_icons.py "$branding"
+    else
+        "$LAN_CHAT_PYTHON" -B scripts/lan_chat_icons.py
     fi
     export npm_package_version=$(node -p 'require("./package.json").version')
     node --max-old-space-size=12288 node_modules/vite/bin/vite.js build

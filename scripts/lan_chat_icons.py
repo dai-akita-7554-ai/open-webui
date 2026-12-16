@@ -2,6 +2,7 @@
 
 import base64
 import hashlib
+import re
 import sys
 from pathlib import Path
 
@@ -43,8 +44,40 @@ def build_icons(source, static):
     print('LAN Chat favicon SHA-256', hashlib.sha256(png).hexdigest())
 
 
+def prepare_favicon(stage):
+    """Give the tab a single, small icon with a distinct URL when its pixels change."""
+    assets = stage / 'static/static'
+    ico = (assets / 'favicon.ico').read_bytes()
+    (stage / 'static/favicon.ico').write_bytes(ico)
+    with Image.open(assets / 'favicon.png') as image:
+        tab = image.convert('RGBA').resize((32, 32), Image.Resampling.LANCZOS)
+    digest = hashlib.sha256(tab.tobytes()).hexdigest()[:16]
+    name = f'favicon-{digest}.png'
+    tab.save(assets / name)
+    link = f'<link rel="icon" type="image/png" sizes="32x32" href="/static/{name}" />'
+
+    # Only edit the temporary build inputs. Keep apple-touch-icon and other links intact.
+    pattern = re.compile(r'<link\b[^>]*\brel="(?:shortcut )?icon"[^>]*>')
+    for relative in ('src/app.html', 'src/routes/+layout.svelte'):
+        path = stage / relative
+        text = path.read_text()
+        links = pattern.findall(text)
+        if not links or any('/static/favicon' not in item for item in links):
+            raise ValueError(f'Review upstream favicon links in {relative}')
+        # The initial HTML remains present after Svelte mounts. Avoid a second runtime override.
+        replacement = link if relative == 'src/app.html' else ''
+        text = pattern.sub(replacement, text, count=1)
+        if len(links) > 1:
+            for item in links[1:]:
+                text = text.replace(item, '')
+        path.write_text(text)
+    print('LAN Chat tab icon', name)
+
+
 if __name__ == '__main__':
     stage = Path(__file__).resolve().parents[1]
     if not stage.name.startswith('lan-stage.') or (stage / '.git').exists():
         raise SystemExit('Run via scripts/release-lan-chat.sh in a temporary release snapshot.')
-    build_icons(Path(sys.argv[1]), stage / 'static')
+    if len(sys.argv) > 1:
+        build_icons(Path(sys.argv[1]), stage / 'static')
+    prepare_favicon(stage)
