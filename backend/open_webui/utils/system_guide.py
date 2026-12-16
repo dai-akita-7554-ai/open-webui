@@ -68,6 +68,8 @@ def retrieve(question):
 
 
 def expand_intent(q):
+    if '暗号化' in q and re.search('アカウント|チャット', q) and re.search('権限|本人|自分で', q):
+        return q + '暗号化の手順'
     if '暗号化' in q and ('アカウント' in q or 'チャット' in q or '移行' in q):
         if re.search('移行|変更|切り替|変え|したい|するには|設定する|有効|方法|手順|解除|戻す', q):
             q += '暗号化の手順'
@@ -126,6 +128,9 @@ def select_answer(q, topics, local, explicit):
         '使い方|操作方法|機能一覧|何ができ|できること|使える機能|利用可能な機能', q
     ):
         return ('unknown',), True
+    # Keep access requirements and irreversible actions verbatim, even for explanations.
+    if (local or clear) and set(topics).intersection({'migration', 'recovery', 'privacy', 'approval', 'admin'}):
+        return topics, True
     direct = explicit or (
         len(q) <= 160 and (clear or local) and not re.search('比較して|考察|提案して|理由を|なぜ|例文|作って|書いて', q)
     )

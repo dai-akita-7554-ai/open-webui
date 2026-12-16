@@ -21,6 +21,11 @@ class GuideTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(ref)
         for term in ('データコントロール', '12文字', '復旧キー', '戻せず'):
             self.assertIn(term, answer)
+        for question in (
+            'このチャットで暗号化アカウントに変更する手順と注意点を、理由を含めて短く説明してください。',
+            'このアカウントを暗号化するのに管理者権限が必要ですか？',
+        ):
+            self.assertIn('管理者権限は不要', (await guide.lookup(self.user, question))[0])
         self.user.encrypted_storage = True
         answer, _ = await guide.chat_guide(self.user, {}, {'user_message': msg})
         self.assertIn('既に暗号化', answer)
