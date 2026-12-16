@@ -93,6 +93,8 @@
 
 	import InputMenu from './MessageInput/InputMenu.svelte';
 	import VoiceRecording from './MessageInput/VoiceRecording.svelte';
+	import ImagePicker from './ImagePicker.svelte';
+	import { checkImage, maxImages, visionModel } from '$lib/utils/lanVision';
 	import ModelSelector from './ModelSelector.svelte';
 	import ModelControls from './MessageInput/ModelControls.svelte';
 
@@ -1293,7 +1295,21 @@
 	};
 
 	const inputFilesHandler = async (inputFiles) => {
-		console.log('Input files handler called with:', inputFiles);
+		if (selectedModelIds.includes(visionModel)) {
+			const count = files.filter((f) => f.type === 'image' || isRasterImageContentType(f.content_type)).length;
+			try {
+				inputFiles = await Promise.all(Array.from(inputFiles as File[]).map(normalizeImageFile));
+				const images = inputFiles.filter((file) => isRasterImageContentType(file.type));
+				if (count + images.length > maxImages)
+					throw Error($i18n.t('vision.count', { count: maxImages }));
+				for (const file of images) {
+					if (!isHeicImage(file)) await checkImage(file, 30, (key) => $i18n.t(key));
+				}
+			} catch (error) {
+				toast.error(error.message);
+				return;
+			}
+		}
 
 		if (
 			($config?.file?.max_count ?? null) !== null &&
@@ -1381,7 +1397,8 @@
 					let imageUrl = event.target.result;
 
 					// Compress the image if settings or config require it
-					imageUrl = await compressImageHandler(imageUrl, $settings, $config);
+					if (!selectedModelIds.includes(visionModel))
+						imageUrl = await compressImageHandler(imageUrl, $settings, $config);
 
 					if ($temporary) {
 						files = [
@@ -2729,6 +2746,9 @@
 											{/if}
 										</svelte:fragment>
 									</InputMenu>
+									{#if fileUploadEnabled && visionCapableModels.includes(visionModel)}
+										<ImagePicker pick={(list) => inputFilesHandler(Array.from(list))} />
+									{/if}
 
 									<div
 										aria-hidden="true"
@@ -3008,7 +3028,7 @@
 								</div>
 
 								<div class="self-end flex space-x-1 mr-1 min-w-0 gap-[0.03125rem]">
-									{#if $models !== null}
+									{#if $models !== null && !($models.length === 1 && $models[0].id === visionModel)}
 										<div class="flex min-w-0 max-w-[10rem] items-center sm:max-w-[13rem]">
 											<ModelSelector
 												bind:this={modelSelector}

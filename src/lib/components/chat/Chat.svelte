@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { maxImages, visionModel } from '$lib/utils/lanVision';
 	import { getMachines } from '$lib/apis/machines';
 	import { resolveToolApprovalMode } from '$lib/utils/toolPermissions';
 	import type { AppLayoutContext, MachineContext } from '$lib/types';
@@ -4859,6 +4860,14 @@
 			toast.warning($i18n.t('Please connect all required integrations before sending a message'));
 			return { status: 'rejected' };
 		}
+		if (selectedModelIds.includes(visionModel)) {
+			const images = files.filter((f) => f.type === 'image' || isRasterImageContentType(f.content_type));
+			if (images.length > maxImages) {
+				toast.error($i18n.t('vision.count', { count: maxImages }));
+				return { status: 'rejected' };
+			}
+			if (!userPrompt.trim() && images.length) userPrompt = $i18n.t('vision.describe');
+		}
 		if (userPrompt === '' && files.length === 0) {
 			toast.error($i18n.t('Please enter a prompt'));
 			return { status: 'rejected' };
@@ -5714,9 +5723,9 @@
 			responseMessage.error = null;
 			await tick();
 
-			const model = ($models ?? [])
-				.filter((m) => m.id === (responseMessage?.selectedModelId ?? responseMessage.model))
-				.at(0);
+			const previousModel = responseMessage?.selectedModelId ?? responseMessage.model;
+			const model = ($models ?? []).find((m) => m.id === previousModel) ??
+				(previousModel === 'Qwen3-32B' ? $models?.find((m) => m.id === visionModel) : undefined);
 
 			if (model) {
 				await sendMessageSocket(

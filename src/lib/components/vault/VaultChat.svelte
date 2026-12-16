@@ -68,7 +68,10 @@
 		type History,
 		type ChatMessage
 	} from '$lib/encryption/history';
-	import { copyToClipboard } from '$lib/utils';
+	import ImagePicker from '../chat/ImagePicker.svelte';
+	import PrivateImage from './PrivateImage.svelte';
+	import { checkImage, imageName, imageTypes, priorImages } from '$lib/utils/lanVision';
+	import { normalizeImageFile, copyToClipboard } from '$lib/utils';
 	import { answerSources, webAddress } from '$lib/encryption/citations';
 	import Answer from './Answer.svelte';
 	import Textarea from '../common/Textarea.svelte';
@@ -117,6 +120,18 @@
 	$: groups = branches(history);
 	let busy = false;
 	let attached: Entry[] = [];
+	$: hasImages = attached.some((entry) => imageName(entry.label));
+	let analyzing = false;
+
+	function checkCount(count: number) {
+		if (count > limits.imageCount)
+			throw Error($i18n.t('vision.count', { count: limits.imageCount }));
+	}
+
+	function addEntry(entry: Entry) {
+		checkCount([...attached, entry].filter((e) => imageName(e.label)).length);
+		attached = [...attached, entry];
+	}
 	let messagesPane: HTMLElement;
 	let toolsPanel: HTMLElement;
 	let dragging = false;
@@ -145,7 +160,13 @@
 		const items = Array.from(list ?? []);
 		if (items.length)
 			void run(async () => {
-				for (const file of items) await attach(file);
+				const normalized = await Promise.all(items.map(normalizeImageFile));
+				checkCount(
+					attached.filter((e) => imageName(e.label)).length +
+						normalized.filter((file) => imageName(file.name) || file.type.startsWith('image/'))
+							.length
+				);
+				for (const file of normalized) await attach(file);
 			});
 	}
 	let showList = false;
@@ -236,7 +257,7 @@
 						? e.message
 						: $i18n.t('vault.failed');
 		} finally {
-			busy = generating = canStop = false;
+			busy = generating = canStop = analyzing = false;
 			progress = partial = '';
 			await tick();
 			if (
@@ -314,8 +335,14 @@
 	}
 	async function attach(file: File) {
 		canStop = true;
-		const entry = await storeFile(file);
-		attached = [...attached, entry];
+		if (imageName(file.name) || file.type.startsWith('image/')) {
+			progress = $i18n.t('vision.loading');
+			await checkImage(file, limits.imageMB, (key) => $i18n.t(key));
+			if (!imageName(file.name)) {
+				file = new File([file], file.name + '.' + file.type.split('/')[1], { type: file.type });
+			}
+		}
+		addEntry(await storeFile(file));
 	}
 
 	async function loadFile(entry: Entry) {
@@ -486,12 +513,29 @@
 	}
 
 	let editParent: ChatMessage | undefined;
+	async function imagePart(file: File) {
+		if (!imageTypes.includes(file.type) || file.size > limits.imageMB * 1e6)
+			throw Error($i18n.t('vision.invalid'));
+		progress = $i18n.t('vision.loading');
+		const data = encode(new Uint8Array(await file.arrayBuffer()));
+		task.signal.throwIfAborted();
+		return {
+			type: 'image_url' as const,
+			image_url: { url: 'data:' + file.type + ';base64,' + data }
+		};
+	}
+
 	async function send(retry?: ChatMessage) {
-		const question = retry?.content ?? draft;
+		let question = retry?.content ?? draft;
 		if (typeof question !== 'string') throw Error($i18n.t('vault.invalid'));
-		if (!question.trim() || !model) return;
+		if (!model) return;
 		const inputs = retry ? references(retry) : attached;
 		const codeMode = retry ? retry.pythonMode : pythonMode;
+		if (!question.trim()) {
+			if (codeMode || !inputs.some((e) => imageName(e.label))) return;
+			question = $i18n.t('vision.describe');
+		}
+		if (!codeMode) checkCount(inputs.filter((e) => imageName(e.label)).length);
 		const parentId = retry ? retry.parentId : editParent ? editParent.parentId : history.currentId;
 		const previous = branch(history, parentId);
 		focusId = '';
@@ -542,13 +586,8 @@
 		const fullAttachments = new Map<string, string>();
 		for (const entry of codeMode ? [] : inputs) {
 			const file = await loadFile(entry);
-			if (['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(file.type)) {
-				parts.push({
-					type: 'image_url',
-					image_url: {
-						url: 'data:' + file.type + ';base64,' + encode(new Uint8Array(await file.arrayBuffer()))
-					}
-				});
+			if (imageTypes.includes(file.type)) {
+				parts.push(await imagePart(file));
 			} else {
 				progress = file.name;
 				const pages = await within(limits.extractSeconds, task.signal, (s) => extract(file, s));
@@ -584,9 +623,27 @@
 			: await research();
 		if (!retry) evidence.sources = [...documents, ...evidence.sources];
 		parts[0].text += sourceContext(evidence.sources, question, fullAttachments);
-		const context: { role: string; content: string | typeof parts }[] = previous
-			.filter((m) => ['user', 'assistant'].includes(m.role) && typeof m.content === 'string')
-			.map(({ role, content }) => ({ role, content }));
+		const context: { role: string; content: string | typeof parts }[] = [];
+		const prior = codeMode
+			? []
+			: priorImages(previous, files, limits.imageCount - (parts.length - 1));
+		analyzing = parts.length > 1 || prior.length > 0;
+		for (const message of previous) {
+			const { role, content } = message;
+			if (!['user', 'assistant'].includes(role) || typeof content !== 'string') continue;
+			const images = prior.filter((item) => item.message === message);
+			if (!images.length) {
+				context.push({ role, content });
+				continue;
+			}
+			const replay: typeof parts = [{ type: 'text', text: content }];
+			for (const { id } of images) {
+				task.signal.throwIfAborted();
+				const entry = files.find((e) => e.id === id);
+				if (entry) replay.push(await imagePart(await loadFile(entry)));
+			}
+			context.push({ role, content: replay });
+		}
 		task.signal.throwIfAborted();
 		progress = '';
 		context.push({ role: 'user', content: parts.length === 1 ? parts[0].text : parts });
@@ -819,8 +876,10 @@
 							aria-label={$i18n.t('vault.attach')}
 							disabled={busy || attached.includes(entry)}
 							on:click={() => {
-								attached = [...attached, entry];
-								showList = false;
+								void run(async () => {
+									addEntry(entry);
+									showList = false;
+								});
 							}}>＋</button
 						>
 						<button
@@ -993,7 +1052,9 @@
 						{/if}
 						{#each message.files ?? [] as file}
 							{@const entry = files.find((e) => e.id === (file.id ?? file.file?.id))}
-							{#if entry && message.python && /\.png$/i.test(entry.label)}
+							{#if entry && message.role === 'user' && imageName(entry.label)}
+								{#key entry.id}<PrivateImage {entry} {loadFile} />{/key}
+							{:else if entry && message.python && /\.png$/i.test(entry.label)}
 								{#key entry.id}<Plot {entry} {loadFile} />{/key}
 							{/if}
 							{#if entry}<button
@@ -1098,7 +1159,10 @@
 			{#if generating}
 				<div class="font-medium text-sm">{models.find((m) => m.id === model)?.name || model}</div>
 				<div data-testid="vault-stream" class="whitespace-pre-wrap break-words">
-					{partial}<span class="inline-block size-2 rounded-full bg-current animate-pulse"></span>
+					{#if analyzing && !partial}<span role="status" class="text-sm text-base-500"
+							>{$i18n.t('vision.analyzing')}</span
+						>{/if}{partial}<span class="inline-block size-2 rounded-full bg-current animate-pulse"
+					></span>
 				</div>
 			{/if}
 		</div>
@@ -1192,13 +1256,32 @@
 						on:click={() => run(() => webSetting(true))}>{$i18n.t('vault.askAgain')}</button
 					>{/if}
 			</div>
-			{#each attached as entry}
-				<button
-					class="{button} max-w-full truncate"
-					disabled={busy}
-					on:click={() => (attached = attached.filter((e) => e !== entry))}>{entry.label} ×</button
-				>
-			{/each}
+			{#if attached.length}
+				<div class="flex items-center gap-2 overflow-x-auto px-2 pt-2">
+					{#each attached as entry (entry.id)}
+						{#if imageName(entry.label)}
+							<div class="relative shrink-0">
+								<PrivateImage {entry} {loadFile} compact />
+								<button
+									type="button"
+									class="absolute -right-1 -top-1 size-5 rounded-full bg-base-900 text-white text-sm"
+									disabled={busy}
+									aria-label={$i18n.t('Remove image')}
+									title={entry.label}
+									on:click={() => (attached = attached.filter((e) => e.id !== entry.id))}>×</button
+								>
+							</div>
+						{:else}
+							<button
+								class="{button} max-w-full truncate"
+								disabled={busy}
+								on:click={() => (attached = attached.filter((e) => e !== entry))}
+								>{entry.label} ×</button
+							>
+						{/if}
+					{/each}
+				</div>
+			{/if}
 			<form
 				on:paste={(e) => {
 					if (e.clipboardData?.files.length && !busy) {
@@ -1246,6 +1329,7 @@
 						disabled={busy}
 						on:click={() => filePicker.click()}><Plus className="size-5" /></button
 					>
+					<ImagePicker disabled={busy} pick={attachMany} />
 					<button
 						type="button"
 						disabled={busy}
@@ -1276,17 +1360,19 @@
 								.join(' · ')}
 						</button>
 					{/if}
-					<fieldset
-						class="ml-auto min-w-0 max-w-[10rem] sm:max-w-[13rem]"
-						disabled={busy}
-						aria-label={$i18n.t('Model')}
-					>
-						<Selector
-							compact
-							bind:value={model}
-							items={models.map((m) => ({ value: m.id, label: m.name || m.id }))}
-						/>
-					</fieldset>
+					{#if models.length > 1}
+						<fieldset
+							class="ml-auto min-w-0 max-w-[10rem] sm:max-w-[13rem]"
+							disabled={busy}
+							aria-label={$i18n.t('Model')}
+						>
+							<Selector
+								compact
+								bind:value={model}
+								items={models.map((m) => ({ value: m.id, label: m.name || m.id }))}
+							/>
+						</fieldset>
+					{:else}<div class="ml-auto"></div>{/if}
 					<button
 						type="button"
 						class="{icon} {toolsOpen ? 'bg-base-100 dark:bg-base-700' : ''}"
@@ -1312,7 +1398,9 @@
 								}}><Stop /></button
 							>
 						{:else}
-							<SendButton disabled={!model || !draft.trim() || !!editing} />
+							<SendButton
+								disabled={!model || (!draft.trim() && (!hasImages || pythonMode)) || !!editing}
+							/>
 						{/if}
 					</div>
 				</div>
