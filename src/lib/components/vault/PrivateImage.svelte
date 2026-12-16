@@ -33,13 +33,13 @@
 	});
 </script>
 
-<div bind:this={host} class={compact ? 'size-14' : 'my-2 min-h-12'}>
+<div bind:this={host} class={compact ? 'h-14 w-20' : 'my-2 min-h-12'}>
 	{#if url}
 		<Image
 			src={url}
 			alt={entry.label}
 			imageClassName={compact
-				? 'size-14 rounded-xl object-cover'
+				? 'h-14 w-20 rounded-xl object-contain border border-base-200 dark:border-base-700'
 				: 'max-w-full max-h-72 rounded-xl object-contain'}
 		/>
 	{:else if failed}

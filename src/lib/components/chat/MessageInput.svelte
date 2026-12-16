@@ -1299,14 +1299,14 @@
 			const count = files.filter((f) => f.type === 'image' || isRasterImageContentType(f.content_type)).length;
 			try {
 				inputFiles = await Promise.all(Array.from(inputFiles as File[]).map(normalizeImageFile));
-				const images = inputFiles.filter((file) => isRasterImageContentType(file.type));
+				const images = inputFiles.filter((file: File) => isRasterImageContentType(file.type));
 				if (count + images.length > maxImages)
 					throw Error($i18n.t('vision.count', { count: maxImages }));
 				for (const file of images) {
 					if (!isHeicImage(file)) await checkImage(file, 30, (key) => $i18n.t(key));
 				}
 			} catch (error) {
-				toast.error(error.message);
+				toast.error(error instanceof Error ? error.message : $i18n.t('vision.invalid'));
 				return;
 			}
 		}
@@ -1391,6 +1391,10 @@
 				};
 
 				const imageFile = isHeicImage(file) ? await convertHeicToJpeg(file) : file;
+				if (selectedModelIds.includes(visionModel) && !$temporary) {
+					await uploadFileHandler(imageFile, false);
+					return;
+				}
 				let reader = new FileReader();
 
 				reader.onload = async (event) => {
@@ -2312,7 +2316,7 @@
 													<Image
 														src={fileUrl}
 														alt=""
-														imageClassName=" size-10 rounded-xl object-cover"
+														imageClassName="h-14 w-20 rounded-xl object-contain border border-base-200 dark:border-base-700"
 													/>
 													{#if selectedModelIds.length !== visionCapableModels.length}
 														<Tooltip

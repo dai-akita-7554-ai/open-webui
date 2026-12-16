@@ -1030,6 +1030,9 @@
 
 							{#if !compacting && !message.done && !message.error && (hasResponseContent || !hasVisibleStatus)}
 								<div class="text-[0.90625rem] leading-relaxed">
+									{#if !hasResponseContent && parentMessage?.files?.some((f: {type?: string; content_type?: string}) => f.type === 'image' || f.content_type?.startsWith('image/'))}
+										<span role="status" class="text-sm text-base-500">{$i18n.t('vision.analyzing')}</span>
+									{/if}
 									<span
 										class="inline-block w-[0.125rem] h-3.5 bg-base-400 dark:bg-base-500 ml-0.5 animate-cursor-pulse align-text-bottom"
 									></span>

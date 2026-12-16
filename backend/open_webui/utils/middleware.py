@@ -1869,7 +1869,15 @@ async def chat_completion_files_handler(
 
 
 async def convert_url_images_to_base64(form_data, user=None):
+    from open_webui.utils.lan_vision import MODEL, select_images
+
     messages = form_data.get('messages', [])
+    if form_data.get('model') == MODEL:
+        # Bound memory before reading earlier uploads from disk.
+        try:
+            messages = form_data['messages'] = select_images(messages)
+        except ValueError as exc:
+            raise HTTPException(422, 'Too many images') from exc
 
     for message in messages:
         content = message.get('content')

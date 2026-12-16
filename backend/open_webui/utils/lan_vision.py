@@ -52,7 +52,7 @@ def _normalize(url, byte_limit):
     return f'data:image/{mime};base64,' + base64.b64encode(out.getvalue()).decode('ascii')
 
 
-def prepare_messages(messages, count=MAX_IMAGES, image_mb=30):
+def select_images(messages, count=MAX_IMAGES):
     """Keep the latest user images in order, without dropping part of the current question."""
     result = list(messages)
     remaining = min(MAX_IMAGES, count)
@@ -78,14 +78,29 @@ def prepare_messages(messages, count=MAX_IMAGES, image_mb=30):
             elif skip:
                 skip -= 1
             else:
-                image = part.get('image_url')
-                url = image.get('url') if isinstance(image, dict) else image
-                if not isinstance(url, str):
-                    raise ValueError('Missing image')
-                normalized = _normalize(url, image_mb * 1_000_000)
-                content.append({'type': 'image_url', 'image_url': {'url': normalized}})
+                content.append(part)
                 remaining -= 1
         result[index] = {**message, 'content': content or '[Earlier image omitted]'}
+    return result
+
+
+def prepare_messages(messages, count=MAX_IMAGES, image_mb=30):
+    result = select_images(messages, count)
+    for message in result:
+        if not isinstance(message, dict) or message.get('role') != 'user':
+            continue
+        parts = message.get('content')
+        if not isinstance(parts, list):
+            continue
+        for index, part in enumerate(parts):
+            if not _image_part(part):
+                continue
+            image = part.get('image_url')
+            url = image.get('url') if isinstance(image, dict) else image
+            if not isinstance(url, str):
+                raise ValueError('Missing image')
+            normalized = _normalize(url, image_mb * 1_000_000)
+            parts[index] = {'type': 'image_url', 'image_url': {'url': normalized}}
     return result
 
 
