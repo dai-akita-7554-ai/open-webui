@@ -4,6 +4,7 @@ export type Limits = {
 	pdfMB: number;
 	textMB: number;
 	sheetMB: number;
+	imageCount: number;
 	imageMB: number;
 	extractSeconds: number;
 	webSeconds: number;

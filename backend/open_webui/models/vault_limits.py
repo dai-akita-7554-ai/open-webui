@@ -10,6 +10,7 @@ class VaultLimits(BaseModel):
     pdfMB: int = Field(200, ge=1, le=500)
     textMB: int = Field(50, ge=1, le=500)
     sheetMB: int = Field(200, ge=1, le=500)
+    imageCount: int = Field(4, ge=1, le=4)
     imageMB: int = Field(30, ge=1, le=100)
     extractSeconds: int = Field(300, ge=1, le=1800)
     webSeconds: int = Field(30, ge=1, le=300)

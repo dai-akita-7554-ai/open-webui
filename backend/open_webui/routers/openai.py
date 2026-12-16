@@ -1533,6 +1533,10 @@ async def generate_chat_completion(
     prefix_id = api_config.get('prefix_id', None)
     payload['model'] = strip_provider_model_prefix(payload['model'], prefix_id)
 
+    from open_webui.utils.lan_vision import prepare_vision
+
+    await prepare_vision(request, payload)
+
     # Add user info to the payload if the model is a pipeline
     if 'pipeline' in model and model.get('pipeline'):
         payload['user'] = {
