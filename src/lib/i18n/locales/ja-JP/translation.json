@@ -3336,7 +3336,7 @@
 	"settings.admin.authentication.defaultEmailDomain.label": "デフォルトのメールドメイン",
 	"settings.admin.authentication.defaultGroup.description": "新規ユーザーにデフォルトで割り当てるグループ。",
 	"settings.admin.authentication.defaultGroup.label": "デフォルトグループ",
-	"settings.admin.authentication.defaultUserRole.description": "新規ユーザーがアカウントを作成したときに割り当てるロール。",
+	"settings.admin.authentication.defaultUserRole.description": "自動作成されるユーザーの既定の役割です。メールアドレスでの自己登録は必ず承認待ちになります。",
 	"settings.admin.authentication.defaultUserRole.label": "デフォルトのユーザー役割",
 	"settings.admin.authentication.emailClaim.description": "ユーザーのメールアドレスとして使用するクレーム。",
 	"settings.admin.authentication.emailClaim.label": "メールアドレスのクレーム",
@@ -5305,5 +5305,14 @@
 	"vault.missingDoc": "資料が見つかりません。選択し直してください。",
 	"vault.continue": "再開",
 	"vault.reselect": "再開には同じ原本を選択してください。",
-	"vault.noWebResults": "検索結果を取得できませんでした。質問を言い換えるか、Web検索をオフにして再送してください。"
+	"vault.noWebResults": "検索結果を取得できませんでした。質問を言い換えるか、Web検索をオフにして再送してください。",
+	"vault.accountType": "アカウントの種類",
+	"vault.encryptedAccount": "暗号化アカウント",
+	"vault.standardAccount": "通常アカウント",
+	"vault.encryptedHint": "チャットと添付をブラウザーで暗号化します。承認後に専用のパスフレーズを設定します。",
+	"vault.standardHint": "チャットと添付はアカウント別の暗号化をせずに保存します。後から暗号化に移行できます。",
+	"vault.approvalRequired": "どちらの種類も、利用開始には管理者の承認が必要です。",
+	"vault.awaitApproval": "管理者の承認を待っています。承認後にもう一度サインインしてください。",
+	"vault.beforeSignup": "暗号化の範囲と注意点",
+	"vault.signupPrivacy": "推論時には会話内容が平文でモデルに渡ります。アカウント情報は暗号化の対象外です。チャットの共有と通常保存への変更はできません。パスフレーズと復旧キーを両方紛失するとデータを復元できません。"
 }

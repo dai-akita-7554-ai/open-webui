@@ -191,6 +191,9 @@ class UpdatePasswordForm(BaseModel):
 
 
 class SignupForm(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+
+    encrypted_storage: bool = Field(default=True, strict=True)
     name: str
     email: str
     password: str

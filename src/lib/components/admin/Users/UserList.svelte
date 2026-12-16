@@ -419,6 +419,13 @@
 								<span class="sr-only">{$i18n.t('Change User Role')}</span>
 								{$i18n.t(user.role)}
 							</button>
+							{#if user.role === 'pending'}
+								<div class="text-xs leading-4 text-base-600 dark:text-base-400">
+									{$i18n.t(
+										user.encrypted_storage ? 'vault.encryptedAccount' : 'vault.standardAccount'
+									)}
+								</div>
+							{/if}
 						</td>
 						<td class=" px-3 py-1 max-w-48 truncate"> {user.email} </td>
 

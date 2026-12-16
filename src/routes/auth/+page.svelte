@@ -33,7 +33,7 @@
 	import SensitiveInput from '$lib/components/common/SensitiveInput.svelte';
 	import { redirect } from '@sveltejs/kit';
 
-	const i18n = getContext('i18n');
+	const i18n = getContext<typeof import('$lib/i18n').default>('i18n');
 
 	let loaded = false;
 
@@ -45,6 +45,7 @@
 	let email = '';
 	let password = '';
 	let confirmPassword = '';
+	let encryptedStorage = true;
 
 	let ldapUsername = '';
 
@@ -53,6 +54,8 @@
 	const setSessionUser = async (sessionUser, redirectPath: string | null = null) => {
 		if (sessionUser) {
 			if (sessionUser.next_step === 'pending') {
+				password = '';
+				confirmPassword = '';
 				pendingApproval = true;
 				return;
 			}
@@ -113,12 +116,16 @@
 			}
 		}
 
-		const sessionUser = await userSignUp(name, email, password, generateInitialsImage(name)).catch(
-			(error) => {
-				toast.error(`${error}`);
-				return null;
-			}
-		);
+		const sessionUser = await userSignUp(
+			name,
+			email,
+			password,
+			generateInitialsImage(name),
+			!$config?.onboarding && encryptedStorage
+		).catch((error) => {
+			toast.error(`${error}`);
+			return null;
+		});
 
 		await setSessionUser(sessionUser);
 	};
@@ -289,9 +296,15 @@
 						/>
 					</div>
 				{:else if pendingApproval}
-					<p class="my-auto text-sm text-base-500 dark:text-base-400">
-						{$i18n.t('Your account is awaiting administrator approval.')}
-					</p>
+					<div class="m-auto max-w-sm space-y-4 text-sm">
+						<h1 class="text-xl font-semibold">{$i18n.t('Account Activation Pending')}</h1>
+						<p role="status">{$i18n.t('vault.awaitApproval')}</p>
+						<a
+							class="inline-block underline underline-offset-4"
+							href="{WEBUI_BASE_URL}/auth?form=signin"
+							data-sveltekit-reload>{$i18n.t('Sign in')}</a
+						>
+					</div>
 				{:else if ($config?.features.auth_trusted_header ?? false) || $config?.features.auth === false}
 					<div class=" my-auto pb-10 w-full sm:max-w-md">
 						<div
@@ -454,6 +467,52 @@
 													required
 												/>
 											</div>
+										{/if}
+
+										{#if mode === 'signup' && !$config?.onboarding}
+											<fieldset
+												class="mt-4 min-w-0 space-y-2 text-left text-[0.8125rem] leading-5"
+												disabled={submitting}
+											>
+												<legend class="mb-1 font-medium">{$i18n.t('vault.accountType')}</legend>
+												{#each [true, false] as encrypted}
+													{@const title = encrypted
+														? 'vault.encryptedAccount'
+														: 'vault.standardAccount'}
+													<label
+														class="flex gap-2.5 rounded-xl border p-3 cursor-pointer {encryptedStorage ===
+														encrypted
+															? 'border-base-500 bg-base-500/5'
+															: 'border-base-200 dark:border-base-700'}"
+													>
+														<input
+															class="mt-1 shrink-0"
+															type="radio"
+															name="storage"
+															value={encrypted}
+															bind:group={encryptedStorage}
+															aria-label={$i18n.t(title)}
+														/>
+														<span>
+															<span class="block font-medium">{$i18n.t(title)}</span>
+															<span class="block text-xs leading-5 text-base-600 dark:text-base-400"
+																>{$i18n.t(
+																	encrypted ? 'vault.encryptedHint' : 'vault.standardHint'
+																)}</span
+															>
+														</span>
+													</label>
+												{/each}
+												<p class="text-xs leading-5">{$i18n.t('vault.approvalRequired')}</p>
+												{#if encryptedStorage}
+													<details class="text-xs leading-5">
+														<summary class="cursor-pointer underline underline-offset-2"
+															>{$i18n.t('vault.beforeSignup')}</summary
+														>
+														<p class="pt-1">{$i18n.t('vault.signupPrivacy')}</p>
+													</details>
+												{/if}
+											</fieldset>
 										{/if}
 									</div>
 								{/if}

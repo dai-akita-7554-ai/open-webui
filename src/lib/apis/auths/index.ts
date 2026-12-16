@@ -345,7 +345,8 @@ export const userSignUp = async (
 	name: string,
 	email: string,
 	password: string,
-	profile_image_url: string
+	profile_image_url: string,
+	encrypted_storage = true
 ) => {
 	let error = null;
 
@@ -359,7 +360,8 @@ export const userSignUp = async (
 			name: name,
 			email: email,
 			password: password,
-			profile_image_url: profile_image_url
+			profile_image_url,
+			encrypted_storage
 		})
 	})
 		.then(async (res) => {

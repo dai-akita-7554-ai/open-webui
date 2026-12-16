@@ -206,6 +206,15 @@
 									{/if}
 
 									<div class="flex flex-col w-full">
+										{#if selectedUser.role === 'pending'}
+											<p class="text-sm font-medium">
+												{$i18n.t('vault.accountType')} · {$i18n.t(
+													selectedUser.encrypted_storage
+														? 'vault.encryptedAccount'
+														: 'vault.standardAccount'
+												)}
+											</p>
+										{/if}
 										<label class="flex items-center gap-2 text-sm py-2">
 											<input
 												type="checkbox"

@@ -803,6 +803,8 @@ async def signup_handler(
     *,
     db: AsyncSession,
     source: str = 'api',
+    encrypted_storage: bool = False,
+    allow_initial_admin: bool = True,
 ) -> UserModel:
     """
     Core user-creation logic shared by the signup endpoint and
@@ -811,9 +813,8 @@ async def signup_handler(
     Returns the newly created UserModel.
     Raises HTTPException on failure.
     """
-    # Insert with default role first to avoid TOCTOU race on first signup.
-    # If has_users() is checked before insert, concurrent requests during
-    # first-user registration can all see an empty table and each get admin.
+    # Local self-registration always requires approval, even if the configured
+    # default for automatic provisioning grants access immediately.
     hashed = await get_password_hash(password)
 
     user = await Auths.insert_new_auth(
@@ -821,7 +822,8 @@ async def signup_handler(
         password=hashed,
         name=name,
         profile_image_url=profile_image_url,
-        role=await Config.get('ui.default_user_role'),
+        role='pending' if source == 'api' else await Config.get('ui.default_user_role'),
+        encrypted_storage=encrypted_storage,
         db=db,
     )
     if not user:
@@ -829,7 +831,7 @@ async def signup_handler(
 
     # Atomically check if this is the only user *after* the insert.
     # Only the single user present at this point should become admin.
-    if await Users.get_num_users(db=db) == 1:
+    if allow_initial_admin and await Users.get_num_users(db=db) == 1:
         await Users.update_user_role_by_id(user.id, 'admin', db=db)
         user = await Users.get_user_by_id(user.id, db=db)
         await Config.upsert({'ui.enable_signup': False})
@@ -891,6 +893,8 @@ async def signup(
             form_data.name,
             form_data.profile_image_url,
             db=db,
+            encrypted_storage=has_users and form_data.encrypted_storage,
+            allow_initial_admin=not has_users,
         )
         await publish_event(
             request,

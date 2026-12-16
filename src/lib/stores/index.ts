@@ -438,6 +438,7 @@ type Document = {
 };
 
 type Config = {
+	onboarding?: boolean;
 	file?: {
 		max_size?: number | null;
 		max_count?: number | null;

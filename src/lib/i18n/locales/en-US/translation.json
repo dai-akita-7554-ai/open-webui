@@ -3345,7 +3345,7 @@
 	"settings.admin.authentication.defaultEmailDomain.label": "Default Email Domain",
 	"settings.admin.authentication.defaultGroup.description": "Group assigned to new users by default.",
 	"settings.admin.authentication.defaultGroup.label": "Default Group",
-	"settings.admin.authentication.defaultUserRole.description": "Role assigned to new users when they create an account.",
+	"settings.admin.authentication.defaultUserRole.description": "Default role for automatic provisioning. Local email sign-ups always require approval.",
 	"settings.admin.authentication.defaultUserRole.label": "Default User Role",
 	"settings.admin.authentication.emailClaim.description": "Claim used as the user email address.",
 	"settings.admin.authentication.emailClaim.label": "Email Claim",
@@ -5318,5 +5318,14 @@
 	"vault.missingDoc": "One or more documents are missing. Reselect the collection.",
 	"vault.continue": "Resume",
 	"vault.reselect": "Reselect the original to resume.",
-	"vault.noWebResults": "No searchable text was returned. Try rephrasing or turn off web search to answer without it."
+	"vault.noWebResults": "No searchable text was returned. Try rephrasing or turn off web search to answer without it.",
+	"vault.accountType": "Account type",
+	"vault.encryptedAccount": "Encrypted account",
+	"vault.standardAccount": "Standard account",
+	"vault.encryptedHint": "Encrypt chats and attachments in this browser. Set a separate passphrase after approval.",
+	"vault.standardHint": "Store chats and files on the server without account encryption. You can enable encryption later.",
+	"vault.approvalRequired": "Both account types require administrator approval before use.",
+	"vault.awaitApproval": "Your account is awaiting administrator approval. Sign in again after approval.",
+	"vault.beforeSignup": "What to know about encryption",
+	"vault.signupPrivacy": "The model receives the conversation it processes in plain text. Account details remain visible. Encrypted chats cannot be shared or converted back to standard storage. Keep your recovery key safe. If you lose both your passphrase and recovery key, your data cannot be recovered."
 }
