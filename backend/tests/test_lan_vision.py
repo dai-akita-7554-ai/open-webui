@@ -84,6 +84,18 @@ class TestLocalOCR(unittest.TestCase):
         rows = _screen_rows(pixels, boxes)
         self.assertEqual([a.shape for a in rows], [(14, 77, 3)] * 3)
 
+    def test_one_line_with_overlapping_detections(self):
+        import numpy as np
+        from open_webui.utils.lan_ocr import _screen_rows
+
+        for background in (0, 255):
+            pixels = np.full((60, 120, 3), background, dtype=np.uint8)
+            pixels[20:40, 10:110:4] = 255 - background
+            boxes = [np.array([[x, 16], [x + 60, 16], [x + 60, 44], [x, 44]]) for x in (0, 60)]
+            rows = _screen_rows(pixels, boxes)
+            self.assertEqual(len(rows), 1)
+            self.assertGreaterEqual(rows[0].shape[1], 97)
+
     def test_url(self):
         from open_webui.utils.lan_ocr import join_url
 

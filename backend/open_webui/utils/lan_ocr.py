@@ -77,7 +77,7 @@ def _screen_rows(image, boxes):
     import numpy as np
 
     h, w = image.shape[:2]
-    if len(boxes) < 3 or w * h > 8_000_000:
+    if w * h > 9_000_000:
         return
     # Suppress the frame of light or dark panels. Work in original pixel coordinates.
     grey = image.mean(axis=2, dtype=np.float32)
@@ -90,6 +90,16 @@ def _screen_rows(image, boxes):
     ink[:, frame] = False
     spans = np.flatnonzero(np.diff(np.pad(ink.any(axis=1).astype('int8'), 1))).reshape(-1, 2)
     spans = [(a, b) for a, b in spans if b - a >= 4]
+    # Several overlapping detections may split or repeat characters in one label.
+    if len(spans) == 1:
+        top, bottom = spans[0]
+        height = bottom - top
+        columns = np.flatnonzero(ink[top:bottom].any(axis=0))
+        left, right = columns[[0, -1]]
+        if height < 0.9 * h and right - left > height and np.diff(columns).max() < height:
+            pad = max(1, height // 12)
+            return [image[max(0, top - pad):bottom + pad, max(0, left - pad):right + pad + 1]]
+        return
     if not (3 <= len(spans) <= MAX_LINES and 0.8 * len(boxes) <= len(spans) <= 1.2 * len(boxes)):
         return
     centers = np.array([box[:, 1].mean() for box in boxes])
