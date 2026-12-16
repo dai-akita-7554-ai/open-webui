@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { branch, type ChatMessage } from '../encryption/history';
-import { priorImages, imageName } from './lanVision';
+import { priorImages, imageName, maxImages } from './lanVision';
 
 it('replays only the last available images on the selected path, preserving order and text', () => {
 	const turn = (id: string, parentId: string | null, role = 'user'): ChatMessage => ({
@@ -29,4 +29,20 @@ it('replays only the last available images on the selected path, preserving orde
 	files.pop();
 	expect(selected(3)).toEqual(['a', 'b']);
 	expect(imageName('photo.jpeg.txt')).toBe(false);
+});
+
+it('uses only spare slots from the 32-image request for history', () => {
+	expect(maxImages).toBe(32);
+	const files = Array.from({ length: 33 }, (_, i) => ({ id: String(i), label: i + '.jpg' }));
+	const message: ChatMessage = {
+		id: 'question',
+		role: 'user',
+		content: 'look',
+		parentId: null,
+		childrenIds: [],
+		files
+	};
+	expect(priorImages([message], files, maxImages - 1).map((ref) => ref.id)).toEqual(
+		files.slice(2).map((file) => file.id)
+	);
 });

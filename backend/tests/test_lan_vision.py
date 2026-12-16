@@ -45,6 +45,21 @@ class TestVision(unittest.TestCase):
         with self.assertRaises(ValueError):
             prepare_messages([a], 1)
 
+    def test_image_limit(self):
+        from open_webui.models.vault_limits import VaultLimits
+
+        self.assertEqual(VaultLimits().imageCount, 32)
+        self.assertEqual(VaultLimits(imageCount=4).imageCount, 4)
+        with self.assertRaises(ValueError):
+            VaultLimits(imageCount=33)
+        image = part()
+        current = user(*([image] * 32))
+        history, latest = prepare_messages([user(image), current])
+        self.assertEqual(history['content'], current['content'][:1])
+        self.assertEqual(len(latest['content']), 33)
+        with self.assertRaisesRegex(ValueError, 'Too many images'):
+            prepare_messages([user(*([image] * 33))])
+
     def test_invalid(self):
         for url in ('http://example.org/photo.png', 'data:image/png;base64,***', 'data:image/gif;base64,AAAA'):
             with self.assertRaises((ValueError, OSError)):

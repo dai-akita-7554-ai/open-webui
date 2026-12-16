@@ -5197,6 +5197,7 @@
 	"Zoom out": "縮小",
 	"vision.attach": "画像を添付",
 	"vision.describe": "添付画像の内容を説明してください。",
+	"vision.tokenTip": "画像が多いほど、消費するトークンが増えます。",
 	"vision.count": "画像は一度に最大{{count}}枚までです。",
 	"vision.invalid": "画像を読み込めません。4,000万画素以下のJPEG、PNG、WebP、GIFを選択してください。",
 	"vision.loading": "画像を読み込み中…",

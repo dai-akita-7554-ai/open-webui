@@ -1,7 +1,7 @@
 import type { ChatMessage } from '$lib/encryption/history';
 
 export const visionModel = 'Qwen3.5-122B-A10B';
-export const maxImages = 4;
+export const maxImages = 32;
 export const imageTypes = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
 export const imageName = (name: string) => /\.(jpe?g|png|webp|gif)$/i.test(name);
 
@@ -19,6 +19,34 @@ export async function checkImage(file: File, mb: number, t: (key: string) => str
 		throw Error(t('vision.invalid'));
 	} finally {
 		URL.revokeObjectURL(url);
+	}
+}
+
+// Limit the size of a single JSON request containing up to 32 inline images.
+// Keep the uploaded original intact. Only resize the in-memory inference copy.
+export async function inlineImage(file: File): Promise<Blob> {
+	if (file.size <= 8_000_000) return file;
+	const bitmap = await createImageBitmap(file);
+	const canvas = document.createElement('canvas');
+	try {
+		const scale = Math.min(1, 2048 / Math.max(bitmap.width, bitmap.height));
+		canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+		canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+		const ctx = canvas.getContext('2d');
+		if (!ctx) throw Error('Canvas unavailable');
+		ctx.fillStyle = 'white';
+		ctx.fillRect(0, 0, canvas.width, canvas.height);
+		ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+		return await new Promise<Blob>((resolve, reject) =>
+			canvas.toBlob(
+				(blob) => (blob ? resolve(blob) : reject(Error('Image encoding failed'))),
+				'image/jpeg',
+				0.95
+			)
+		);
+	} finally {
+		bitmap.close();
+		canvas.width = canvas.height = 0;
 	}
 }
 

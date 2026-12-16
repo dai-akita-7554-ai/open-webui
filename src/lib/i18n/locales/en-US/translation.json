@@ -5210,6 +5210,7 @@
 	"Zoom out": "",
 	"vision.attach": "Attach images",
 	"vision.describe": "Describe the attached images.",
+	"vision.tokenTip": "Attaching more images uses more tokens.",
 	"vision.count": "Attach up to {{count}} images at a time.",
 	"vision.invalid": "Choose a valid JPEG, PNG, WebP or GIF up to 40 megapixels.",
 	"vision.loading": "Loading images…",

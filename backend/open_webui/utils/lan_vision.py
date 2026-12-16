@@ -9,7 +9,7 @@ from fastapi import HTTPException
 
 MODEL = 'Qwen3.5-122B-A10B'
 MAX_PIXELS = 40_000_000
-MAX_IMAGES = 4
+MAX_IMAGES = 32
 MAX_EDGE = 2048
 _decode_slots = asyncio.Semaphore(2)
 

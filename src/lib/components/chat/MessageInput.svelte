@@ -93,8 +93,9 @@
 
 	import InputMenu from './MessageInput/InputMenu.svelte';
 	import VoiceRecording from './MessageInput/VoiceRecording.svelte';
+	import ImageTokenTip from './ImageTokenTip.svelte';
 	import ImagePicker from './ImagePicker.svelte';
-	import { checkImage, maxImages, visionModel } from '$lib/utils/lanVision';
+	import { checkImage, inlineImage, maxImages, visionModel } from '$lib/utils/lanVision';
 	import ModelSelector from './ModelSelector.svelte';
 	import ModelControls from './MessageInput/ModelControls.svelte';
 
@@ -1153,6 +1154,12 @@
 		if ($embed?.file?.attachedFiles === attachedFiles) embed.set(null);
 	});
 
+	// Reserve a place in selection order, but limit simultaneous reads and uploads.
+	const imageQueue: Array<() => void> = [];
+	let activeImages = 0;
+	const isAttachedImage = (file: { type: string; content_type?: string; pendingImage?: boolean }) =>
+		file.pendingImage || file.type === 'image' || isRasterImageContentType(file.content_type);
+
 	const uploadFileHandler = async (file, process = true, itemData = {}) => {
 		if ($_user?.role !== 'admin' && !($_user?.permissions?.chat?.file_upload ?? true)) {
 			toast.error($i18n.t('You do not have permission to upload files.'));
@@ -1189,6 +1196,15 @@
 			return null;
 		}
 
+		const localImage = !filesystemUploadMachine && !process &&
+			selectedModelIds.includes(visionModel) && isRasterImageContentType(file.type);
+		if (localImage) {
+			if (files.filter(isAttachedImage).length >= maxImages) {
+				toast.error($i18n.t('vision.count', { count: maxImages }));
+				return;
+			}
+			fileItem.pendingImage = true;
+		}
 		files = [...files, fileItem];
 
 		if (filesystemUploadMachine) {
@@ -1209,8 +1225,31 @@
 			return;
 		}
 
-		if (!$temporary) {
+		if (!$temporary || localImage) {
+			const isTemporary = $temporary;
 			try {
+				if (localImage) {
+					if (activeImages >= 3) await new Promise<void>((resolve) => imageQueue.push(resolve));
+					else activeImages++;
+					// Submitting a draft moves its files to the message queue.
+					const matches = (item: { itemId?: string }) => item.itemId === tempItemId;
+					if (!files.some(matches) && !messageQueue.some((m) => m.files?.some(matches))) return;
+					if (isTemporary) {
+						const image = await inlineImage(file);
+						const url = await new Promise<string>((resolve, reject) => {
+							const reader = new FileReader();
+							reader.onload = () => resolve(reader.result as string);
+							reader.onerror = () => reject(reader.error);
+							reader.readAsDataURL(image);
+						});
+						delete fileItem.pendingImage;
+						fileItem.type = 'image';
+						fileItem.url = url;
+						fileItem.status = 'uploaded';
+						files = files;
+						return;
+					}
+				}
 				// If the file is an audio file, provide the language for STT.
 				let metadata = null;
 				if (
@@ -1237,6 +1276,7 @@
 						toast.warning(uploadedFile.error);
 					}
 
+					delete fileItem.pendingImage;
 					fileItem.status = 'uploaded';
 					fileItem.file = uploadedFile;
 					fileItem.id = uploadedFile.id;
@@ -1257,6 +1297,11 @@
 				toast.error(`${e}`);
 				files = files.filter((item) => item?.itemId !== tempItemId);
 			} finally {
+				if (localImage) {
+					const next = imageQueue.shift();
+					if (next) next();
+					else activeImages--;
+				}
 				onUpdate({ file: fileItem });
 			}
 		} else {
@@ -1296,11 +1341,10 @@
 
 	const inputFilesHandler = async (inputFiles) => {
 		if (selectedModelIds.includes(visionModel)) {
-			const count = files.filter((f) => f.type === 'image' || isRasterImageContentType(f.content_type)).length;
 			try {
 				inputFiles = await Promise.all(Array.from(inputFiles as File[]).map(normalizeImageFile));
 				const images = inputFiles.filter((file: File) => isRasterImageContentType(file.type));
-				if (count + images.length > maxImages)
+				if (files.filter(isAttachedImage).length + images.length > maxImages)
 					throw Error($i18n.t('vision.count', { count: maxImages }));
 				for (const file of images) {
 					if (!isHeicImage(file)) await checkImage(file, 30, (key) => $i18n.t(key));
@@ -1391,7 +1435,7 @@
 				};
 
 				const imageFile = isHeicImage(file) ? await convertHeicToJpeg(file) : file;
-				if (selectedModelIds.includes(visionModel) && !$temporary) {
+				if (selectedModelIds.includes(visionModel) && (!$temporary || !getFilesystemUploadMachine())) {
 					await uploadFileHandler(imageFile, false);
 					return;
 				}
@@ -2300,9 +2344,14 @@
 								</div>
 							{/if}
 
+							{#if selectedModelIds.includes(visionModel)}
+								{#key chatId + '/' + history?.currentId}
+									<ImageTokenTip newChat={!hasChatContent} count={files.filter(isAttachedImage).length} />
+								{/key}
+							{/if}
 							{#if files.length > 0}
 								<div
-									class="mx-2 mt-2 pb-1 flex items-center flex-wrap gap-1.5"
+									class="mx-2 mt-2 pb-1 flex items-center gap-1.5 {files.length > 4 && selectedModelIds.includes(visionModel) ? 'overflow-x-auto px-1 pt-1 [&>*]:shrink-0' : 'flex-wrap'}"
 									dir={$settings?.chatDirection ?? 'auto'}
 								>
 									{#each files as file, fileIdx}

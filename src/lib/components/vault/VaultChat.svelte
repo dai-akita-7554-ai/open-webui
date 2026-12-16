@@ -68,9 +68,10 @@
 		type History,
 		type ChatMessage
 	} from '$lib/encryption/history';
+	import ImageTokenTip from '../chat/ImageTokenTip.svelte';
 	import ImagePicker from '../chat/ImagePicker.svelte';
 	import PrivateImage from './PrivateImage.svelte';
-	import { checkImage, imageName, imageTypes, priorImages } from '$lib/utils/lanVision';
+	import { checkImage, imageName, imageTypes, inlineImage, priorImages } from '$lib/utils/lanVision';
 	import { normalizeImageFile, copyToClipboard } from '$lib/utils';
 	import { answerSources, webAddress } from '$lib/encryption/citations';
 	import Answer from './Answer.svelte';
@@ -120,7 +121,8 @@
 	$: groups = branches(history);
 	let busy = false;
 	let attached: Entry[] = [];
-	$: hasImages = attached.some((entry) => imageName(entry.label));
+	$: attachedImages = attached.filter((e) => imageName(e.label)).length;
+	$: hasImages = attachedImages > 0;
 	let analyzing = false;
 
 	function checkCount(count: number) {
@@ -517,11 +519,12 @@
 		if (!imageTypes.includes(file.type) || file.size > limits.imageMB * 1e6)
 			throw Error($i18n.t('vision.invalid'));
 		progress = $i18n.t('vision.loading');
-		const data = encode(new Uint8Array(await file.arrayBuffer()));
+		const image = await inlineImage(file);
+		const data = encode(new Uint8Array(await image.arrayBuffer()));
 		task.signal.throwIfAborted();
 		return {
 			type: 'image_url' as const,
-			image_url: { url: 'data:' + file.type + ';base64,' + data }
+			image_url: { url: 'data:' + image.type + ';base64,' + data }
 		};
 	}
 
@@ -1256,6 +1259,9 @@
 						on:click={() => run(() => webSetting(true))}>{$i18n.t('vault.askAgain')}</button
 					>{/if}
 			</div>
+			{#key current?.id + '/' + history?.currentId}
+				<ImageTokenTip newChat={!messages.length} count={pythonMode ? 0 : attachedImages} />
+			{/key}
 			{#if attached.length}
 				<div class="flex items-center gap-2 overflow-x-auto px-2 pt-2">
 					{#each attached as entry (entry.id)}
