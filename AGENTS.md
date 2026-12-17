@@ -4,13 +4,19 @@
 - Develop on short-lived `feature/*` or `fix/*` branches. Commit related code and tests together.
 - Verify both normal and encrypted accounts before promoting tested changes to `lan-chat`. Preserve historical messages, uploaded originals and existing vault ciphertext.
 - Use annotated `lan-chat-vMAJOR.MINOR.PATCH` release tags. Record the deployed commit and check it against the served version.
-- Keep machine-specific configuration, credentials, model weights, user data, backups and test artifacts outside this repository.
+- Keep private deployment files, credentials, model weights, user data, backups and raw test artifacts outside this repository.
+
+## GitHub publication policy
+
+- Never publish credentials, keys, tokens, actual public or LAN IP addresses, hostnames, internal domains, live OS or chat usernames, identifying paths, personal information, real conversations or attachments, databases, backups, operational logs, or private authentication and network settings. Use placeholders and synthetic examples.
+- Review exact software versions, service definitions, directory layouts, network diagrams, security implementation details, errors and diagnostics in context. Remove any identifying or access-sensitive values before publication.
+- Generally allow reproducible technical details such as model names, quantization, GPU specifications, inference settings, benchmarks, loopback addresses, internal port numbers, home-relative paths, source code, tests and setup instructions. Check combinations of details against the restrictions above.
+- Stop the push if the material identifies the real server endpoint or a user, could enable unauthorized access, or leaves a concrete security or privacy concern unresolved. Removing a file in a later commit leaves earlier copies in history.
 
 ## GitHub publication and release synchronization
 
 - Before starting, compare local `lan-chat`, `origin/lan-chat` and the deployed revision. Preserve unpublished commits and reconcile differences before releasing.
 - Review the staged diff before each commit. Before every push, inspect all outgoing commits (including intermediate versions and deletions), paths, binaries, commit and tag messages, authors, committers and taggers. Use the approved public alias and GitHub noreply address. Apply the same review to GitHub descriptions, logs and attachments.
-- Keep local environment details and personal information out of GitHub, including hostnames, internal addresses, ports, installation paths, deployed model and hardware settings, measurements, real user examples and identifiers. Use generic placeholders and synthetic data in code, tests and documentation. Keep actual values in private files outside Git. If any outgoing history contains such information or the review is inconclusive, stop publication and resolve it first. A later deletion does not remove earlier copies.
 - Commit each coherent change with its tests and push the reviewed work branch to `origin`. Promote only the exact tested commit to `lan-chat`. For each release, push `lan-chat` and its annotated release tag together to `origin` before deployment. Use an atomic push with explicit refs. Stop on failure or mismatch.
 - Verify the local and GitHub branch and dereferenced tag commit IDs against the tested commit before deployment. After deployment also verify the served revision and record the result outside Git. Follow [the release checklist](deploy/lan-chat/README.md).
 
