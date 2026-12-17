@@ -316,3 +316,12 @@ cypress/screenshots
 # Local temporary fixtures and screenshots
 /tmp/
 /artifacts/
+
+# Shared esa runtime files must be provisioned outside the checkout.
+esa-index.sqlite3*
+esa-sync.json
+esa-sync.lock
+esa-sync.request
+esa-token
+esa.env
+esa-sync.env
