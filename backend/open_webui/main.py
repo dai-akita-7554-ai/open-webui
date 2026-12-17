@@ -265,6 +265,7 @@ from open_webui.utils.middleware import (
 )
 from open_webui.utils.misc import get_response_error_detail, merge_model_params
 from open_webui.utils import system_guide
+from open_webui.utils.answer_queue import answering, answers
 from open_webui.utils.model_ids import strip_provider_model_prefix
 from open_webui.utils.models import (
     check_model_access,
@@ -1106,6 +1107,13 @@ async def embeddings(request: Request, form_data: dict, user=Depends(get_verifie
     return await generate_embeddings(request, form_data, user)
 
 
+@app.get('/api/v1/answer-queue')
+async def answer_position(request: Request, user=Depends(get_verified_user)):
+    # No request IDs in access logs. Absent, foreign and running requests look alike.
+    ahead = answers.ahead(user.id, request.headers.get('x-answer-id'))
+    return JSONResponse({'ahead': ahead}, headers={'Cache-Control': 'no-store'})
+
+
 @app.post('/api/chat/completions')
 @app.post('/api/v1/chat/completions')  # Experimental: Compatibility with OpenAI API
 async def chat_completion(
@@ -1797,7 +1805,9 @@ async def chat_completion(
 
                 if interactive:
                     form_data['messages'] = system_guide.add_context(form_data['messages'], user, reference)
-                response = await chat_completion_handler(request, form_data, user)
+                visible = not any(metadata.get(k) for k in ('internal', 'automation_id', 'subagent', 'task'))
+                with answering((metadata.get('message_id') or str(uuid4())) if visible else None):
+                    response = await chat_completion_handler(request, form_data, user)
 
                 if isinstance(response, Response) and response.status_code >= 400:
                     error_detail = get_response_error_detail(response)

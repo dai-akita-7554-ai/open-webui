@@ -10,6 +10,7 @@ import sys
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -17,6 +18,9 @@ from pathlib import Path
 import httpx
 from playwright.sync_api import expect, sync_playwright
 
+# Hold two streams past their response headers, then admit the third.
+started = [threading.Event() for _ in range(3)]
+finish = [threading.Event() for _ in range(3)]
 MODEL = 'local-test'
 TEST_NAME = '検証用チャット'
 QUESTION = '在庫一覧の更新ボタンを自動化したいです。ソースを添付します。'
@@ -56,6 +60,13 @@ class ModelHandler(BaseHTTPRequestHandler):
         if payload.get('stream'):
             self.send_header('Content-Type', 'text/event-stream')
             self.end_headers()
+            gate = re.search(r'QUEUE_GATE_([012])', prompt)
+            if gate:
+                index = int(gate[1])
+                started[index].set()
+                assert finish[index].wait(45)
+            if 'QUEUE_RESUME' in str(payload['messages'][-1]['content']):
+                text = 'QUEUE_ANSWER'
             # Standard chat supplies file IDs to the model. Vault chat sends the extracted text.
             delta = {'content': text}
             file = re.search(r'<file [^>]*\bid="([^"]+)"[^>]*name="evidence\.txt"', prompt)
@@ -112,6 +123,7 @@ def staging_server(stage):
                 WEBUI_AUTH='true',
                 ENABLE_SIGNUP='false',
                 LAN_CHAT_BROWSER_FIXTURE='synthetic',
+                LAN_CHAT_QUEUE_SLOTS='2',
                 ESA_ENABLED='true',
                 ESA_DIR=scratch + '/data',
                 ESA_EMBED_URL=f'http://127.0.0.1:{model.server_port}/v1/embeddings',
@@ -167,6 +179,7 @@ def staging_server(stage):
                         raise RuntimeError('Staging version mismatch')
                     check_assets(client, stage)
                     assert client.get('/api/v1/vault/esa/status').status_code in (401, 403)
+                    assert client.get('/api/v1/answer-queue').status_code in (401, 403)
                 yield url
             finally:
                 model.shutdown()
@@ -176,6 +189,66 @@ def staging_server(stage):
                 except subprocess.TimeoutExpired:
                     proc.kill()
                     proc.wait()
+
+
+def test_wait(page, field, admin, encrypted):
+    def block(index):
+        return admin.post(
+            '/api/chat/completions',
+            json={
+                'id': f'gate-{index}', 'stream': True, 'model': MODEL,
+                'messages': [{'role': 'user', 'content': f'QUEUE_GATE_{index}'}],
+            },
+            timeout=60,
+        ).raise_for_status()
+
+    def position():
+        response = admin.get('/api/v1/answer-queue', headers={'X-Answer-Id': 'gate-2'}).raise_for_status()
+        assert response.headers['cache-control'] == 'no-store'
+        return response.json()
+
+    notice = page.get_by_test_id('answer-wait')
+    for event in started + finish:
+        event.clear()
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        try:
+            jobs = [pool.submit(block, i) for i in (0, 1)]
+            for i in (0, 1):
+                if not started[i].wait(10):
+                    jobs[i].result(timeout=1)
+                    raise AssertionError('Missing active stream')
+            jobs.append(pool.submit(block, 2))
+            for _ in range(100):
+                if position() == {'ahead': 0}:
+                    break
+                time.sleep(0.1)
+            assert position() == {'ahead': 0} and not started[2].is_set()
+            other = page.evaluate("""async () => (await fetch('/api/v1/answer-queue', {
+                headers: {Authorization: 'Bearer ' + localStorage.token, 'X-Answer-Id': 'gate-2'}
+            })).json()""")
+            assert other == {'ahead': None}
+            for prompt in ('QUEUE_CANCEL', 'QUEUE_RESUME'):
+                field.fill(prompt)
+                page.wait_for_timeout(400)
+                field.press('Control+Enter')
+                expect(notice).to_contain_text('1件', timeout=10000)
+                if prompt == 'QUEUE_CANCEL':
+                    page.get_by_role('button', name='停止', exact=True).last.click()
+                    expect(notice).to_have_count(0)
+                    field.wait_for()
+                    page.wait_for_timeout(900)
+            finish[0].set()
+            assert started[2].wait(8)
+            expect(notice).to_contain_text('次はあなたの番', timeout=7000)
+            finish[1].set()
+            expect(page.locator('body')).to_contain_text('QUEUE_ANSWER', timeout=10000)
+            expect(notice).to_have_count(0)
+        finally:
+            for event in finish:
+                event.set()
+        for job in jobs:
+            job.result()
+    print('PASS: answer count, cancellation and automatic start', encrypted, flush=True)
 
 
 def test_esa(page, field, encrypted):
@@ -309,6 +382,7 @@ def exercise(browser, url, admin, encrypted):
         'このチャットの右上にある「ロック」はどういうものですか？',
         '別のタブや端末は個別に' if encrypted else '暗号化チャット専用',
     )
+    test_wait(page, field, admin, encrypted)
     upload = (
         page.locator('main input[type=file]').last if encrypted else page.locator('input[type=file][multiple]').last
     )

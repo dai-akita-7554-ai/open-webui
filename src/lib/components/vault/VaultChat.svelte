@@ -14,6 +14,7 @@
 	import { encode, type Unlock } from '$lib/encryption/vault';
 	import { extract, selectAttachment } from '$lib/encryption/knowledge';
 	import Knowledge from './Knowledge.svelte';
+	import AnswerWait from '$lib/components/common/AnswerWait.svelte';
 	import GuideLinks from '$lib/components/common/GuideLinks.svelte';
 	let knowledge: Knowledge;
 	let selection: string[] = [];
@@ -117,6 +118,7 @@
 	let collapsed = false;
 	let toolsOpen = false;
 	let partial = '';
+	let answerId = '';
 	let generating = false;
 	let stopped = false;
 	let unsaved = '';
@@ -685,12 +687,14 @@
 		await saveQuestion(evidence);
 		const target = retry?.id ?? documentData.chat.history.currentId;
 		task.signal.throwIfAborted();
+		answerId = crypto.randomUUID();
 		generating = canStop = true;
 		await scroll();
 		let answer = '';
 		try {
 			answer = await streamAnswer(
 				{
+					answer_id: answerId,
 					proof: session.proof,
 					model,
 					messages: context,
@@ -1203,10 +1207,15 @@
 			{#if generating}
 				<div class="font-medium text-sm">{models.find((m) => m.id === model)?.name || model}</div>
 				<div data-testid="vault-stream" class="whitespace-pre-wrap break-words">
-					{#if analyzing && !partial}<span role="status" class="text-sm text-base-500"
-							>{$i18n.t('vision.analyzing')}</span
-						>{/if}{partial}<span class="inline-block size-2 rounded-full bg-current animate-pulse"
-					></span>
+					{#if !partial}
+						{#key answerId}
+							<AnswerWait {answerId}>
+								{#if analyzing}<span role="status" class="text-sm text-base-500"
+									>{$i18n.t('vision.analyzing')}</span>{/if}
+								<span class="inline-block size-2 rounded-full bg-current animate-pulse"></span>
+							</AnswerWait>
+						{/key}
+					{:else}{partial}<span class="inline-block size-2 rounded-full bg-current animate-pulse"></span>{/if}
 				</div>
 			{/if}
 		</div>

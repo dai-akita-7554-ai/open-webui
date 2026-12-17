@@ -202,5 +202,9 @@
   {"id": 201, "question": "このチャットでesa検索を使うには？", "topic": "esa", "mode": "direct"},
   {"id": 202, "question": "この画面でesaの同期状態はどこで確認できる？", "topic": "esa", "mode": "direct"},
   {"id": 203, "question": "esaの記事とコメントから利用手順をまとめて", "topic": null, "mode": "normal"},
-  {"id": 204, "question": "esa検索で昨年度に書かれた記事の一覧を作って", "topic": null, "mode": "normal"}
+  {"id": 204, "question": "esa検索で昨年度に書かれた記事の一覧を作って", "topic": null, "mode": "normal"},
+  {"id": 205, "question": "このチャットの待ち件数には回答中の質問も入りますか？", "topic": "answer_queue", "mode": "direct"},
+  {"id": 206, "question": "この画面で順番待ちを取り消すには？", "topic": "answer_queue", "mode": "direct"},
+  {"id": 207, "question": "受付窓口の待ち件数を集計するコードを書いて", "topic": null, "mode": "normal"},
+  {"id": 208, "question": "病院の順番待ちの仕組みを教えて", "topic": null, "mode": "normal"}
 ]

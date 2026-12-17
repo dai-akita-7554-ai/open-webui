@@ -79,6 +79,13 @@ class AnswerTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(answer.startswith('【操作ガイド】'))
         return answer
 
+    async def test_answer_queue(self):
+        for encrypted in (False, True):
+            self.user.encrypted_storage = encrypted
+            answer = await self.answer('このチャットで順番待ちを取り消すには？')
+            for term in ('2秒', '質問の件数', '内部処理は含みません', '自動', '停止ボタン', '履歴に残ります'):
+                self.assertIn(term, answer)
+
     async def test_esa(self):
         question = 'このチャットでesa検索を使うには？'
         with patch.object(guide.esa_store, 'enabled', return_value=False):

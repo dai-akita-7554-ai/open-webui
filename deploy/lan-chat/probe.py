@@ -49,6 +49,14 @@ def probe(client):
     require('image' in models[0]['architecture']['input_modalities'], 'vision input')
     props = client.get(api + '/props').raise_for_status().json()
     require(props['total_slots'] == 1 and props['default_generation_settings']['n_ctx'] == 65536, 'context')
+    require(client.get(origin + '/api/v1/answer-queue').status_code in (401, 403), 'queue authentication')
+    metrics = client.get(api + '/metrics').raise_for_status().text
+    require('llamacpp:requests_processing' in metrics and 'llamacpp:requests_deferred' in metrics, 'metrics')
+    web_pid = subprocess.check_output(
+        ['systemctl', '--user', 'show', 'lan-chat-web', '-p', 'MainPID', '--value'], text=True
+    ).strip()
+    env = (Path('/proc') / web_pid / 'environ').read_bytes().split(b'\0')
+    require(f"LAN_CHAT_QUEUE_SLOTS={props['total_slots']}".encode() in env, 'queue capacity')
     result = client.post('http://127.0.0.1:18082/v1/embeddings', json={
         'model': 'Qwen3-Embedding-0.6B', 'input': ['local embedding check']
     }).raise_for_status().json()
@@ -70,7 +78,7 @@ def probe(client):
         ).strip()
         require(pid in gpu_pids, service + ' not on GPU')
     print('PASS', Path('/proc/sys/kernel/random/boot_id').read_text().strip(), revision,
-          'HTTPS, database, authentication, CUDA, embeddings, local vision')
+          'HTTPS, database, authentication, CUDA, embeddings, local vision, answer queue')
 
 
 deadline = time.monotonic() + args.timeout

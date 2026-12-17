@@ -42,6 +42,7 @@ from open_webui.models.users import UserModel
 from open_webui.utils.access_control import check_model_access, has_connection_access, has_permission
 from open_webui.utils.anthropic import ANTHROPIC_VERSION, get_anthropic_models, is_anthropic_url
 from open_webui.utils.audit import set_audit_model
+from open_webui.utils.answer_queue import answers
 from open_webui.utils.auth import get_admin_user, get_verified_user
 from open_webui.utils.aws import sign_aws_request
 from open_webui.utils.headers import bearer_auth_header, get_headers_and_cookies, include_user_info_headers
@@ -1646,6 +1647,11 @@ async def generate_chat_completion(
     streaming = False
     response = None
 
+    ticket = None
+    if local and answers.slots > 0:
+        attached = getattr(request.state, 'vault_inference', False)
+        ticket = await answers.enter(user.id, request.is_disconnected if attached else None)
+
     try:
         session = session or await get_session()
 
@@ -1702,12 +1708,17 @@ async def generate_chat_completion(
                         headers=retry_headers,
                     )
 
-            streaming = True
-            return StreamingResponse(
-                stream_wrapper(r, relay),
+            # Keep the slot until the provider finishes, even if the HTTP
+            # headers arrive immediately. Also release on early stream closure.
+            if ticket:
+                r.content.on_eof(ticket.release)
+            result = StreamingResponse(
+                stream_wrapper(r, relay, on_close=ticket.release if ticket else None),
                 status_code=r.status,
                 headers=_clean_proxy_headers(r.headers),
             )
+            streaming = True
+            return result
         else:
             try:
                 response = await r.json(loads=JSONCodec.loads)
@@ -1748,6 +1759,8 @@ async def generate_chat_completion(
         )
     finally:
         if not streaming:
+            if ticket:
+                ticket.release()
             await cleanup_response(r, relay)
 
 

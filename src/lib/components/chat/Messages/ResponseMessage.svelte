@@ -1,4 +1,5 @@
 <script lang="ts">
+	import AnswerWait from '$lib/components/common/AnswerWait.svelte';
 	import GuideLinks from '$lib/components/common/GuideLinks.svelte';
 	import EditPencilIcon from '$lib/components/layout/Sidebar/icons/EditPencil.svelte';
 	import CopyIcon from '$lib/components/layout/Sidebar/icons/Copy.svelte';
@@ -1028,15 +1029,21 @@
 								<GuideLinks content={message.content} />
 							{/if}
 
-							{#if !compacting && !message.done && !message.error && (hasResponseContent || !hasVisibleStatus)}
-								<div class="text-[0.90625rem] leading-relaxed">
-									{#if !hasResponseContent && parentMessage?.files?.some((f: {type?: string; content_type?: string}) => f.type === 'image' || f.content_type?.startsWith('image/'))}
-										<span role="status" class="text-sm text-base-500">{$i18n.t('vision.analyzing')}</span>
-									{/if}
-									<span
-										class="inline-block w-[0.125rem] h-3.5 bg-base-400 dark:bg-base-500 ml-0.5 animate-cursor-pulse align-text-bottom"
-									></span>
-								</div>
+							{#if !compacting && !message.done && !message.error}
+								{#if !hasResponseContent && !readOnly}
+									{#key message.id}
+										<AnswerWait answerId={message.id}>
+											{#if !hasVisibleStatus}
+												{#if parentMessage?.files?.some((f: {type?: string; content_type?: string}) => f.type === 'image' || f.content_type?.startsWith('image/'))}
+													<span role="status" class="text-sm text-base-500">{$i18n.t('vision.analyzing')}</span>
+												{/if}
+												<span class="inline-block w-[0.125rem] h-3.5 bg-base-400 dark:bg-base-500 ml-0.5 animate-cursor-pulse align-text-bottom"></span>
+											{/if}
+										</AnswerWait>
+									{/key}
+								{:else if hasResponseContent || !hasVisibleStatus}
+									<span class="inline-block w-[0.125rem] h-3.5 bg-base-400 dark:bg-base-500 ml-0.5 animate-cursor-pulse align-text-bottom"></span>
+								{/if}
 							{/if}
 
 							{#if message?.error}

@@ -7,7 +7,7 @@ import hashlib
 import secrets
 import time
 from typing import Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from open_webui.esa import search as esa_search, store as esa_store
@@ -30,6 +30,7 @@ from open_webui.tasks import has_active_tasks
 from open_webui.utils.access_control import has_permission
 from open_webui.utils.auth import get_admin_user, get_human_user
 from open_webui.utils.chat import dispatch_chat_completion
+from open_webui.utils.answer_queue import answering
 from open_webui.utils import system_guide
 from open_webui.utils.models import check_model_access, get_all_models
 from open_webui.utils.vault_embedding import embed
@@ -621,6 +622,7 @@ class Message(BaseModel):
 
 
 class Inference(Proof):
+    answer_id: UUID | None = None
     stream: bool = False
     model: str
     purpose: Literal['answer', 'web_queries', 'guide'] = 'answer'
@@ -665,16 +667,18 @@ async def infer(request: Request, form: Inference, user=Depends(owner), db: Asyn
         if (model.get('openai') or {}).get('owned_by') == 'llamacpp' or model.get('provider') == 'llama.cpp':
             options = {'chat_template_kwargs': {'enable_thinking': False}, 'temperature': 0}
     try:
-        result = await dispatch_chat_completion(
-            request,
-            {
-                **options,
-                'model': form.model,
-                'stream': form.stream and form.purpose == 'answer',
-                'messages': messages,
-            },
-            user,
-        )
+        answer_id = str(form.answer_id or uuid4()) if form.purpose == 'answer' else None
+        with answering(answer_id):
+            result = await dispatch_chat_completion(
+                request,
+                {
+                    **options,
+                    'model': form.model,
+                    'stream': form.stream and form.purpose == 'answer',
+                    'messages': messages,
+                },
+                user,
+            )
         if isinstance(result, StreamingResponse):
             if not form.stream or result.status_code >= 400:
                 raise ValueError()
