@@ -70,6 +70,8 @@
 		type ChatMessage
 	} from '$lib/encryption/history';
 	import ImageTokenTip from '../chat/ImageTokenTip.svelte';
+	import EsaControl from '../chat/EsaControl.svelte';
+	let esaEnabled = false;
 	import ImagePicker from '../chat/ImagePicker.svelte';
 	import PrivateImage from './PrivateImage.svelte';
 	import { checkImage, imageName, imageTypes, inlineImage, priorImages } from '$lib/utils/lanVision';
@@ -102,6 +104,7 @@
 	import Stop from '../icons/Stop.svelte';
 	let documentData: {
 		vaultWeb?: WebState;
+		esaEnabled?: boolean;
 		vaultDocuments?: string[];
 		title?: string;
 		chat: { history: History; title?: string; models?: string[] };
@@ -221,6 +224,7 @@
 		editing = editParent = undefined;
 		editText = renaming = newTitle = partial = '';
 		toolsOpen = stopped = false;
+		esaEnabled = false;
 		selection = [];
 		pythonMode = false;
 		webUrls = '';
@@ -298,6 +302,7 @@
 		newChat();
 		current = { ...entry, revision: record.revision, label: record.label };
 		documentData = record.value;
+		esaEnabled = documentData.esaEnabled === true;
 		selection = documentData.vaultDocuments ?? [];
 		web = {
 			enabled: documentData.vaultWeb?.enabled === true,
@@ -406,6 +411,7 @@
 		await scroll();
 	}
 	async function persist(data: typeof documentData) {
+		data.esaEnabled = esaEnabled;
 		data.vaultWeb = { ...web };
 		data.vaultDocuments = [...selection];
 		const saved = await saveRecord(
@@ -560,7 +566,7 @@
 		// Resolve help before external searches or opening selected private material.
 		if (
 			!retry &&
-			(web.enabled || webUrls.trim() || selection.length || inputs.length || codeMode)
+			(esaEnabled || web.enabled || webUrls.trim() || selection.length || inputs.length || codeMode)
 		) {
 			const { content } = await vaultRequest<{ content: string }>(
 				'infer',
@@ -629,7 +635,28 @@
 		const evidence = retry
 			? { queries: retry.research?.queries ?? [], sources: retry.research?.sources ?? [] }
 			: await research();
-		if (!retry) evidence.sources = [...documents, ...evidence.sources];
+		if (!retry) {
+			// Plan and authorize external searches before obtaining shared evidence.
+			if (esaEnabled) {
+				progress = 'esa';
+				const items = await vaultRequest<Source[]>(
+					'esa/search',
+					'POST',
+					{
+						proof: session.proof,
+						question: question.slice(0, 65536)
+					},
+					task.signal
+				);
+				if (!items.length)
+					parts[0].text += '\n今回のesa検索は該当なしです。その旨を明記してください。';
+				documents.push(...items);
+			}
+			evidence.sources = [...documents, ...evidence.sources];
+		}
+		if (evidence.sources.some((s) => s.esa))
+			parts[0].text +=
+				'\nesaのコメントは記事本文と区別し、WIP・アーカイブは明示してください。根拠不足の場合は推測で補わないでください。';
 		parts[0].text += sourceContext(evidence.sources, question, fullAttachments);
 		const context: { role: string; content: string | typeof parts }[] = [];
 		const prior = codeMode
@@ -1329,6 +1356,15 @@
 						}}
 					/>
 				{/key}
+				<EsaControl
+					checked={esaEnabled}
+					disabled={busy}
+					change={(value) =>
+						run(async () => {
+							esaEnabled = value;
+							if (current.revision) await persist(structuredClone(documentData));
+						})}
+				/>
 				<div class="flex items-center gap-1.5">
 					<input
 						class="hidden"

@@ -513,6 +513,7 @@
 	let videoGenerationEnabled = false;
 	let selectedVideoModelId = '';
 	let webSearchEnabled = false;
+	let esaEnabled = false;
 	let codeInterpreterEnabled = false;
 	let webSearchActive = false;
 	let showWebSearchConfirm = false;
@@ -1085,7 +1086,7 @@
 	}
 
 	let saveControlsTimer;
-	$: if (!loading && !$temporaryChat && $chatId && chatFiles) {
+	$: if (!loading && !$temporaryChat && $chatId && (chatFiles || esaEnabled)) {
 		clearTimeout(saveControlsTimer);
 		saveControlsTimer = setTimeout(saveControls, 400);
 	}
@@ -1151,6 +1152,7 @@
 		selectedToolIds = [];
 		selectedSkillIds = [];
 		selectedFilterIds = [];
+		esaEnabled = false;
 		webSearchEnabled = false;
 		imageGenerationEnabled = false;
 		codeInterpreterEnabled = false;
@@ -1195,6 +1197,7 @@
 		selectedToolIds = [];
 		selectedSkillIds = [];
 		selectedFilterIds = [];
+		esaEnabled = false;
 		webSearchEnabled = false;
 		imageGenerationEnabled = false;
 		codeInterpreterEnabled = false;
@@ -3156,6 +3159,7 @@
 		cancelBrowserInteractions();
 		bridge?.end();
 		console.log('initNewChat');
+		esaEnabled = false;
 		resetWebSearchConfirmation();
 
 		// Mark the outgoing chat as read before resetting; in-place created chats
@@ -3496,6 +3500,7 @@
 			chat = loadedChat;
 
 			const chatContent = chat.chat;
+			esaEnabled = chatContent?.esaEnabled === true;
 			chatVariables = chat?.variables ?? {};
 
 			if (chatContent) {
@@ -5194,6 +5199,7 @@
 					($user?.role === 'admin' || $user?.permissions?.features?.code_interpreter)
 						? codeInterpreterEnabled
 						: false,
+				esa: esaEnabled,
 				web_search: webSearchActive
 			};
 
@@ -5805,6 +5811,7 @@
 				localStorage.token,
 				{
 					id: _chatId,
+					esaEnabled,
 					title: draftTitle || $i18n.t('New Chat'),
 					...(parentChatId && { originalChatId: parentChatId, branchPointMessageId }),
 					models: selectedModels,
@@ -5891,11 +5898,16 @@
 		// Model choices are passed explicitly; automatic fallbacks must not be saved.
 		if (!models?.length || !models.every(Boolean)) models = null;
 		if (isShared && !models) return;
-		if (!models && equal(chatFiles, chat.chat?.files ?? [])) return;
+		if (
+			!models &&
+			esaEnabled === (chat.chat?.esaEnabled === true) &&
+			equal(chatFiles, chat.chat?.files ?? [])
+		)
+			return;
 		const id = $chatId;
 
 		const res = await updateChatById(localStorage.token, id, {
-			...(!isShared ? { files: chatFiles } : {}),
+			...(!isShared ? { files: chatFiles, esaEnabled } : {}),
 			...(models ? { models } : {})
 		}).catch((err) => {
 			console.error('[controls autosave]', err);
@@ -6620,6 +6632,7 @@
 										bind:codeInterpreterEnabled
 										{pendingOAuthTools}
 										{oauthRedirectHandler}
+										bind:esaEnabled
 										bind:webSearchEnabled
 										bind:atSelectedModel
 										bind:showCommands
@@ -6758,6 +6771,7 @@
 										bind:codeInterpreterEnabled
 										{pendingOAuthTools}
 										{oauthRedirectHandler}
+										bind:esaEnabled
 										bind:webSearchEnabled
 										bind:atSelectedModel
 										bind:showCommands

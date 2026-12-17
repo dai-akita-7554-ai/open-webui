@@ -149,6 +149,7 @@ from open_webui.utils.response import (
     normalize_usage,
     update_usage_snapshot,
 )
+from open_webui.esa import search as esa_search
 from open_webui.utils.router_models import resolve_router_model
 from open_webui.utils.sanitize import sanitize_code
 from open_webui.utils.skills import (
@@ -2443,6 +2444,7 @@ async def process_chat_payload(request, form_data, user, metadata, model):
             raise Exception(f'{e}')
 
     features = form_data.pop('features', None) or {}
+    use_esa = features.get('esa') is True
     extra_params['__features__'] = features
     if features:
         if 'voice' in features and features['voice']:
@@ -2466,8 +2468,15 @@ async def process_chat_payload(request, form_data, user, metadata, model):
                 'features.web_search',
                 await Config.get('user.permissions'),
             ):
-                # Skip forced RAG web search when native FC is enabled - model can use web_search tool
-                if metadata.get('params', {}).get('function_calling') == 'legacy':
+                # Finish public retrieval before injecting private material. Native web tools
+                # must not get a second opportunity to plan queries from that material.
+                if use_esa:
+                    public = await chat_web_search_handler(request, {**form_data, 'files': []}, extra_params, user)
+                    if public.get('files'):
+                        public['metadata'] = {**metadata, 'files': public['files']}
+                        _, flags = await chat_completion_files_handler(request, public, extra_params, user)
+                        sources.extend(flags['sources'])
+                elif metadata.get('params', {}).get('function_calling') == 'legacy':
                     form_data = await chat_web_search_handler(request, form_data, extra_params, user)
 
         if 'image_generation' in features and features['image_generation']:
@@ -2900,7 +2909,7 @@ async def process_chat_payload(request, form_data, user, metadata, model):
                     '__event_emitter__': event_emitter,
                     '__skill_ids__': sorted(resolved_skill_ids),
                 },
-                features,
+                {**features, 'web_search': False} if use_esa else features,
                 model,
                 is_note_chat=is_note_chat,
             )
@@ -2979,6 +2988,11 @@ async def process_chat_payload(request, form_data, user, metadata, model):
 
     # Compaction summarizes the user's text without injected retrieval context.
     metadata['base_user_prompt'] = get_last_user_message(form_data['messages'])
+    if use_esa and prompt:
+        entries = await esa_search.lookup(user, prompt)
+        sources.extend(esa_search.citations(entries))
+        guidance = esa_search.GUIDANCE if entries else '今回のesa検索は該当なしです。その旨を明記してください。'
+        form_data['messages'] = add_or_update_system_message(guidance, form_data['messages'], append=True)
     metadata['sources'] = sources[:] if sources else []
 
     # If context is not empty, insert it into the messages

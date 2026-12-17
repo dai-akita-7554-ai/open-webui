@@ -79,6 +79,17 @@ class AnswerTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(answer.startswith('【操作ガイド】'))
         return answer
 
+    async def test_esa(self):
+        question = 'このチャットでesa検索を使うには？'
+        with patch.object(guide.esa_store, 'enabled', return_value=False):
+            self.assertIn('利用できません', await self.answer(question))
+        with patch.object(guide.esa_store, 'enabled', return_value=True):
+            for vault in (False, True):
+                self.user.encrypted_storage = vault
+                answer = await self.answer(question)
+                for term in ('平文', '全ユーザー', 'コメント', '管理者専用', '残ります', '72時間', '外部に送信'):
+                    self.assertIn(term, answer)
+
     async def test_lock_and_recovery(self):
         q = 'このチャットの右上にある「ロック」はどういうものですか？'
         self.assertIn('暗号化チャット専用', await self.answer(q))

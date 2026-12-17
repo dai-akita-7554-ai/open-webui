@@ -198,5 +198,9 @@
   {"id": 197, "question": "このチャットにソースを添付します。", "topic": null, "mode": "normal"},
   {"id": 198, "question": "添付画像のボタンを押したいのですが、どんな処理が走りますか？", "topic": null, "mode": "normal"},
   {"id": 199, "question": "この画面の送信ボタンを外部APIと連携させたい", "topic": null, "mode": "normal"},
-  {"id": 200, "question": "添付したフォームのユーザー名入力欄を解析してください", "topic": null, "mode": "normal"}
+  {"id": 200, "question": "添付したフォームのユーザー名入力欄を解析してください", "topic": null, "mode": "normal"},
+  {"id": 201, "question": "このチャットでesa検索を使うには？", "topic": "esa", "mode": "direct"},
+  {"id": 202, "question": "この画面でesaの同期状態はどこで確認できる？", "topic": "esa", "mode": "direct"},
+  {"id": 203, "question": "esaの記事とコメントから利用手順をまとめて", "topic": null, "mode": "normal"},
+  {"id": 204, "question": "esa検索で昨年度に書かれた記事の一覧を作って", "topic": null, "mode": "normal"}
 ]

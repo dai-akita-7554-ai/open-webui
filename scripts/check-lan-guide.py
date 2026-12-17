@@ -36,9 +36,21 @@ class ModelHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         payload = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        if self.path.endswith('/embeddings'):
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.end_headers()
+            rows = [{'index': i, 'embedding': [1, 0]} for i in range(len(payload['input']))]
+            self.wfile.write(json.dumps({'data': rows}).encode())
+            return
         prompt = '\n'.join(str(message['content']) for message in payload['messages'])
         task = QUESTION in prompt and '【操作ガイド】添付ファイル' not in prompt
         text = MARKER if task and 'refresh-stock' in prompt else 'ordinary inference'
+        if not payload.get('stream'):
+            term = 'unsafe' if 'ESA_SAMPLE_42' in prompt else 'public fixture'
+            text = json.dumps({'queries': [term]})
+        elif 'ESA_SAMPLE_42' in prompt:
+            text = 'BOTH_RECEIVED [1]' if 'PUBLIC_SAMPLE_42' in prompt else 'ESA_RECEIVED [1]'
         result = {'model': MODEL, 'id': 'test', 'created': int(time.time())}
         self.send_response(200)
         if payload.get('stream'):
@@ -99,6 +111,14 @@ def staging_server(stage):
                 WEBUI_SECRET_KEY=secrets.token_hex(32),
                 WEBUI_AUTH='true',
                 ENABLE_SIGNUP='false',
+                LAN_CHAT_BROWSER_FIXTURE='synthetic',
+                ESA_ENABLED='true',
+                ESA_DIR=scratch + '/data',
+                ESA_EMBED_URL=f'http://127.0.0.1:{model.server_port}/v1/embeddings',
+                ESA_EMBED_MODEL='fixture',
+                ENABLE_WEB_SEARCH='true',
+                ENABLE_WEB_SEARCH_CONFIRMATION='true',
+                WEB_SEARCH_ENGINE='duckduckgo',
                 ENABLE_PERSISTENT_CONFIG='false',
                 ENABLE_OLLAMA_API='false',
                 ENABLE_OPENAI_API='true',
@@ -122,12 +142,8 @@ def staging_server(stage):
                 [
                     os.environ['LAN_CHAT_PYTHON'],
                     '-B',
-                    '-m',
-                    'uvicorn',
-                    'open_webui.main:app',
-                    '--fd',
+                    str(stage / 'scripts/esa_browser_fixture.py'),
                     str(listener.fileno()),
-                    '--no-access-log',
                 ],
                 cwd=stage / 'backend',
                 env=env,
@@ -150,6 +166,7 @@ def staging_server(stage):
                     if version != os.environ['APP_BUILD_HASH']:
                         raise RuntimeError('Staging version mismatch')
                     check_assets(client, stage)
+                    assert client.get('/api/v1/vault/esa/status').status_code in (401, 403)
                 yield url
             finally:
                 model.shutdown()
@@ -159,6 +176,50 @@ def staging_server(stage):
                 except subprocess.TimeoutExpired:
                     proc.kill()
                     proc.wait()
+
+
+def test_esa(page, field, encrypted):
+    control = page.get_by_test_id('esa-control').filter(visible=True).first
+    toggle = control.get_by_role('checkbox')
+    expect(toggle).not_to_be_checked()
+    control.get_by_role('button', name='esaの同期状態').click()
+    dialog = page.get_by_role('dialog', name='esaの同期情報')
+    expect(dialog).to_contain_text('アーカイブ')
+    expect(dialog.get_by_text('今すぐ同期')).to_have_count(0)
+    dialog.get_by_text('閉じる').click()
+    toggle.check()
+    field.fill('架空乙さんのコメントを調べて')
+    field.press('Control+Enter')
+    expect(page.locator('body')).to_contain_text('ESA_RECEIVED', timeout=20000)
+    if encrypted:
+        link = page.get_by_test_id('vault-sources').last.locator('a').first
+        expect(link).to_have_attribute('href', 'https://example.esa.io/posts/1#comment-99')
+        expect(link).to_contain_text('WIP')
+        page.locator('aside').get_by_text('新しいチャット', exact=True).click()
+        expect(toggle).not_to_be_checked()
+        page.locator('aside button[title*="ロック"]').first.click()
+        expect(toggle).to_be_checked()
+        page.get_by_role('button', name='Web検索（検索結果のページも取得）').click()
+    else:
+        page.get_by_role('button', name=re.compile('ソースの表示を切り替え')).last.click()
+        expect(page.get_by_role('button', name=re.compile('ソースを表示.*架空乙')).first).to_contain_text('WIP')
+        page.wait_for_timeout(650)
+        page.reload(wait_until='domcontentloaded')
+        field.wait_for()
+        expect(toggle).to_be_checked()
+        page.locator('#input-menu-button:visible').first.click()
+        page.get_by_role('menuitemcheckbox', name='ウェブ検索').click()
+        page.get_by_role('button', name='続行', exact=True).click()
+    expect(toggle).to_be_checked()
+    field.fill('コメントと公開情報を比較して')
+    field.press('Control+Enter')
+    if encrypted:
+        expect(page.locator('#search-consent')).to_contain_text('public fixture')
+        expect(page.locator('#search-consent')).not_to_contain_text('ESA_SAMPLE_42')
+        page.get_by_role('button', name='OK', exact=True).click()
+    expect(page.locator('body')).to_contain_text('BOTH_RECEIVED', timeout=20000)
+    toggle.uncheck()
+    print('PASS: esa, Web consent and citations', encrypted, flush=True)
 
 
 def exercise(browser, url, admin, encrypted):
@@ -174,6 +235,10 @@ def exercise(browser, url, admin, encrypted):
         )
     if user['role'] != 'user' or user['encrypted_storage'] != encrypted:
         raise RuntimeError('Invalid fixture user')
+    with httpx.Client(base_url=url, trust_env=False, headers={'Authorization': 'Bearer ' + user['token']}) as client:
+        assert client.post('/api/v1/vault/esa/sync').status_code == 403
+        assert client.post('/api/v1/vault/esa/search', json=dict(proof='0' * 64, question='test')).status_code == 403
+        assert 'error' not in client.get('/api/v1/vault/esa/status').raise_for_status().json()
     page = browser.new_page(locale='ja-JP', viewport={'width': 1360, 'height': 900}, service_workers='block')
     page.route('**/*', lambda route: route.continue_() if route.request.url.startswith(url + '/') else route.abort())
     page.add_init_script(
@@ -228,13 +293,17 @@ def exercise(browser, url, admin, encrypted):
         'このチャットの右上にある「ロック」はどういうものですか？',
         '別のタブや端末は個別に' if encrypted else '暗号化チャット専用',
     )
-    upload = page.locator('main input[type=file]').last if encrypted else page.locator('input[type=file][multiple]').last
+    upload = (
+        page.locator('main input[type=file]').last if encrypted else page.locator('input[type=file][multiple]').last
+    )
     upload.set_input_files({'name': 'evidence.txt', 'mimeType': 'text/plain', 'buffer': EVIDENCE.encode()})
     expect(page.locator('body')).to_contain_text('evidence.txt')
     ask(QUESTION, MARKER)
     field.wait_for()
     if encrypted:
         expect(page.locator('[data-role=assistant]').last).to_contain_text(MARKER)
+    test_esa(page, field, encrypted)
+    if encrypted:
         page.get_by_role('button', name='ロック', exact=True).click()
         page.locator('form input[type=password]').fill(secret)
         page.locator('form button[type=submit]').click()
@@ -272,6 +341,8 @@ if __name__ == '__main__':
                     .json()
                 )
                 admin.headers['Authorization'] = 'Bearer ' + account['token']
+                assert admin.post('/api/v1/vault/esa/sync').raise_for_status().json()['queued']
+                assert admin.get('/api/v1/vault/esa/status').raise_for_status().json()['pending']
                 grant = dict(principal_type='user', principal_id='*', permission='read')
                 admin.post(
                     '/api/v1/models/create', json=dict(id=MODEL, name=MODEL, meta={}, params={}, access_grants=[grant])

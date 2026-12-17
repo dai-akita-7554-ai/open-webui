@@ -4,6 +4,7 @@ import json
 import re
 import unicodedata
 
+from open_webui.esa import store as esa_store
 from open_webui.models.config import Config
 from open_webui.models.vault_limits import vault_limits
 from open_webui.utils.access_control import get_permissions
@@ -84,6 +85,7 @@ def specific_topic(q):
         ('admin', '登録受付|全ユーザー|全員の|管理者設定|上限を変更|制限を変更'),
         ('approval', 'ユーザー(?:の|を)承認|保留中.{0,10}ユーザー|ユーザーを追加'),
         ('branch', '再生成|回答を編集|質問を編集'),
+        ('esa', 'esa検索|esaの同期|esa連携|esaを参照|esaのチェック'),
         ('sources', '出典|引用番号|引用元'),
         ('knowledge', 'ナレッジ'),
         ('keys', '改行|エンター|送信キー|enter'),
@@ -206,6 +208,7 @@ async def articles(user, topics):
     search = web and (not vault or cfg['web.search.engine'] == 'duckduckgo')
     files = allowed('chat', 'file_upload')
     features = {
+        'esa': esa_store.enabled(),
         'files': files,
         'web': web,
         'python': cfg['code_execution.enable' if vault else 'code_interpreter.enable']
@@ -213,6 +216,7 @@ async def articles(user, topics):
         'knowledge': files if vault else allowed('workspace', 'knowledge'),
     }
     names = {
+        'esa': 'esa検索',
         'files': 'ファイル添付',
         'python': 'Python実行',
         'web': 'Web検索・ページ取得' if search or not web else 'Webページ取得',

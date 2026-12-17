@@ -1,4 +1,6 @@
 <script lang="ts">
+	import EsaControl from './EsaControl.svelte';
+	export let esaEnabled = false;
 	import SendButton from './MessageInput/SendButton.svelte';
 	import { resolveMachineTarget } from '$lib/apis/machines';
 	import type { MachineContext } from '$lib/types';
@@ -2651,6 +2653,7 @@
 								</div>
 							</div>
 
+							<EsaControl checked={esaEnabled} change={(value) => (esaEnabled = value)} />
 							<div class=" flex justify-between mt-0.5 mb-2 mx-0.5 max-w-full" dir="ltr">
 								<div class="ml-1 self-end flex items-center">
 									<InputMenu

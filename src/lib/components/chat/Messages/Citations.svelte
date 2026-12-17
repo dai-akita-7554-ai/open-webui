@@ -33,7 +33,15 @@
 	};
 
 	const openCitation = (citation, sourceId) => {
-		console.log('Showing citation modal for:', citation);
+		const esaUrl = citation.metadata?.[0]?.esa_url;
+		if (
+			citation.source?.type === 'esa' &&
+			typeof esaUrl === 'string' &&
+			/^https:\/\/[a-z0-9-]+\.esa\.io\/posts\/\d+(#comment-\d+)?$/.test(esaUrl)
+		) {
+			window.open(esaUrl, '_blank', 'noopener,noreferrer');
+			return;
+		}
 
 		// A cited file opens beside the chat, at the cited page when one is known. Web pages,
 		// and files that cannot be previewed, show their retrieved text in the popup.
@@ -140,7 +148,6 @@
 
 	$: {
 		citations = getCitations(sources);
-		console.log('citations', citations);
 
 		showRelevance = calculateShowRelevance(citations);
 		showPercentage = shouldShowPercentage(citations);
@@ -220,13 +227,13 @@
 				<button
 					id={`source-${id}-${idx + 1}`}
 					aria-label={$i18n.t('View source: {{name}}', {
-						name: `${idx + 1} ${decodeString(citation.source.name)}`
+						name: `${citation.number} ${decodeString(citation.source.name)}`
 					})}
 					class="no-toggle outline-hidden flex dark:text-base-300 bg-transparent text-base-600 rounded-xl gap-1.5 items-center"
 					on:click={() => openCitation(citation, citation.number)}
 				>
 					<div class=" font-normal bg-base-50 dark:bg-base-850 rounded-md px-1">
-						{idx + 1}
+						{citation.number}
 					</div>
 					<div
 						class="flex-1 truncate hover:text-base-1000 dark:text-base-0/60 dark:hover:text-base-0 transition text-left"

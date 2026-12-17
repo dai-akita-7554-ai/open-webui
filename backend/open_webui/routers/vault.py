@@ -10,6 +10,7 @@ from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from open_webui.esa import search as esa_search, store as esa_store
 from open_webui.internal.db import get_async_session
 from open_webui.models.chats import Chats
 from open_webui.models.config import Config
@@ -517,6 +518,43 @@ async def python_lease(form: RunLease, user=Depends(owner), db: AsyncSession = D
         raise HTTPException(409, 'Python already running')
     await db.commit()
     return True
+
+
+# Share the session-only, no-body-audit boundary for both account types.
+@router.get('/esa/status')
+async def esa_status(user=Depends(owner)):
+    if not esa_store.enabled():
+        return {'enabled': False}
+    try:
+        state = await asyncio.to_thread(esa_store.status, esa_store.directory(), user.role == 'admin')
+        return {'enabled': True, **state}
+    except Exception:
+        raise HTTPException(503, 'esaの同期状態を確認できません。') from None
+
+
+@router.post('/esa/sync')
+async def esa_sync(user=Depends(owner)):
+    if user.role != 'admin' or not esa_store.enabled():
+        raise HTTPException(403)
+    try:
+        (esa_store.directory() / 'esa-sync.request').touch(mode=0o600)
+    except Exception:
+        raise HTTPException(503, 'esaの同期を開始できません。') from None
+    return {'queued': True}
+
+
+class EsaQuery(Proof):
+    question: str = Field(min_length=1, max_length=65536)
+
+
+@router.post('/esa/search')
+async def esa_lookup(form: EsaQuery, user=Depends(owner), db: AsyncSession = Depends(get_async_session)):
+    await authorize(db, user.id, form, migrating=False)
+    await db.rollback()
+    try:
+        return await esa_search.lookup(user, form.question)
+    except (PermissionError, ValueError) as exc:
+        raise HTTPException(503, str(exc)) from None
 
 
 class WebForm(Proof):

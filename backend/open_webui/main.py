@@ -1514,6 +1514,7 @@ async def chat_completion(
                                 if user_message_id
                                 else [],
                                 'files': metadata.get('files') or [],
+                                'esaEnabled': (metadata.get('features') or {}).get('esa') is True,
                                 'tags': [],
                                 'timestamp': int(time.time() * 1000),
                             },
