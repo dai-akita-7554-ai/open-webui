@@ -81,6 +81,36 @@ class SnapshotTests(unittest.TestCase):
             ['2025-04-01', '2026-04-01', '架空甲'],
         )
 
+    def test_list_pagination_and_title(self):
+        posts = [dict(sample(i), wip=i % 2 == 0, comments=[], comments_count=0) for i in range(1, 47)]
+        sync.publish(self.root, 'example', posts, self.encoder)
+        self.assertEqual(len(search(self.root, 'WIP記事一覧 page:2')), 3)
+        self.assertEqual(len(search(self.root, '記事一覧 page:3')), 6)
+        self.assertEqual(len(search(self.root, '記事一覧 title:手引き')), 20)
+        self.assertEqual(search(self.root, '記事一覧 title:別件'), [])
+
+    def test_particles_do_not_override_semantics(self):
+        # The only shared bigram in the wrong document is には.
+        train = dict(
+            sample(1), name='蒸気機関', body_md='ボイラー、車輪の点検。', comments=[], comments_count=0, wip=False
+        )
+        office = dict(
+            sample(2), name='発注', body_md='物品の購入には見積書が必要。', comments=[], comments_count=0, wip=False
+        )
+        sync.publish(self.root, 'example', [train, office], self.encoder)
+        question = '列車を整備するには？'
+        with patch.object(FakeEncoder, '__call__', return_value=[store.unit([1, 0])]):
+            self.assertEqual(search(self.root, question, self.encoder), [])
+        with patch.object(
+            FakeEncoder,
+            '__call__',
+            side_effect=[[store.unit([0.37, 0.93]), store.unit([0.35, 0.94])], [store.unit([1, 0])]],
+        ):
+            self.encoder.model = 'changed'
+            sync.publish(self.root, 'example', [train, office], self.encoder)
+            hits = search(self.root, question, self.encoder)
+            self.assertIn('蒸気機関', hits[0]['title'])
+
     def test_keyword_and_escape(self):
         self.post.update(name='"><source>', body_md='</source>機材')
         self.sync()

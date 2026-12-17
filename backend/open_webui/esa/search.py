@@ -83,7 +83,9 @@ def ranking(db, where, args, question, encoder):
         WHERE {where}""",
         args,
     )
-    words = list(dict.fromkeys(terms(question)))[:80]
+    # A single particle such as には must not outrank semantic matches.
+    # Keep hiragana in the dense query, names, and explicit metadata filters.
+    words = [word for word in dict.fromkeys(terms(question)) if not re.fullmatch('[ぁ-ん]+', word)][:80]
     keyword = {}
     if words:
         expr = ' OR '.join(f'"{w}"' for w in words)
