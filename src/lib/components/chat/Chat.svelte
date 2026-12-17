@@ -6858,6 +6858,7 @@
 									bind:videoGenerationEnabled
 									bind:selectedVideoModelId
 									bind:codeInterpreterEnabled
+									bind:esaEnabled
 									bind:webSearchEnabled
 									bind:atSelectedModel
 									bind:showCommands

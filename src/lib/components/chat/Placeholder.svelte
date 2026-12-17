@@ -77,6 +77,7 @@
 	export let videoGenerationEnabled = false;
 	export let selectedVideoModelId = '';
 	export let codeInterpreterEnabled = false;
+	export let esaEnabled = false;
 	export let webSearchEnabled = false;
 	export let toolApprovalMode = 'full';
 	export let onToolApprovalModeChange: Function = () => {};
@@ -183,6 +184,7 @@
 		bind:videoGenerationEnabled
 		bind:selectedVideoModelId
 		bind:codeInterpreterEnabled
+		bind:esaEnabled
 		bind:webSearchEnabled
 		bind:atSelectedModel
 		bind:showCommands

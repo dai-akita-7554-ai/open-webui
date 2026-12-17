@@ -283,6 +283,22 @@ def exercise(browser, url, admin, encrypted):
     }"""):
         raise RuntimeError('Unexpected tab icon dimensions')
 
+    if not encrypted:
+        # The empty chat renders a different composer from an existing thread.
+        first_toggle = page.get_by_test_id('esa-control').filter(visible=True).first.get_by_role('checkbox')
+        expect(first_toggle).not_to_be_checked()
+        first_toggle.check()
+        field.fill('架空乙さんのコメントを調べて')
+        with page.expect_request(lambda req: req.url.endswith('/api/chat/completions') and req.method == 'POST') as sent:
+            field.press('Control+Enter')
+        assert sent.value.post_data_json['features']['esa'] is True
+        expect(page.locator('body')).to_contain_text('ESA_RECEIVED', timeout=20000)
+        expect(first_toggle).to_be_checked()
+        page.goto(url, wait_until='domcontentloaded')
+        field.wait_for()
+        expect(first_toggle).not_to_be_checked()
+        print('PASS: esa on the first message and reset on new chat', flush=True)
+
     def ask(q, expected):
         field.fill(q)
         page.wait_for_timeout(450)
