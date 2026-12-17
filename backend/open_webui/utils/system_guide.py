@@ -29,12 +29,22 @@ HOW = re.compile(
     r'何(?:文字|秒|件|枚|mb)|仕方|変更|忘れ|できない|承認|ヘルプ|使えない|送れません|紛失|\?$'
 )
 WORK = re.compile(
+    r'自動化|組み?込|連携(?:させ|したい)|解析(?:して|を|したい)|'
     r'翻訳|英訳|和訳|訳して|要約|添削|校正|敬語に|言い換え|抜き出|抽出して|読み取って|読み取れ|書かれて|'
     r'書いて|作って|生成して|実装|サンプルコード|コードを作|プログラムを|例文|正規表現|命名|候補を|'
     r'を設計|スクリプト|検索して|調べて|まとめて|整理でき|議論した|扱った|紹介した|話した|復習|'
     r'ファイルの内容|資料の要点|添付(?:した|資料の|画像の|ファイルの中).{0,20}(?:解説して|説明して|教えて|見つけて)|'
     r'添付.{0,12}(?:分析|抽出|読み取|記載|一覧に|検出|書かれ|探して|答えて)|'
     r'添付(?:資料|ファイル|pdf|の画像|の上限額)(?:にある|の中|から|の内容|の表示名|はいくら)|\x60{3}'
+)
+# Match the upload operation or a limit. A bare mention of a file is ambiguous.
+FILE_HELP = re.compile(
+    r'(?:ファイルを|画像を)?(?:添付|アップロード)(?:ボタン|アイコン|しても(?:いい|よい|大丈夫)|'
+    r'(?:ファイル|画像)?(?:の|は|が|を|に|する)?'
+    r'(?:方法|手順|仕方|やり方|使い方|場所|どこ|どう|上限|制限|容量|サイズ|形式|扱い|拡張子|'
+    r'枚数|個数|何(?:枚|件|個|mb)|でき|可能|には|したい|失敗|エラー|されない))|'
+    r'(?:どこから|どうやって|どのように|何枚|何件|何mbまで).{0,10}(?:添付|アップロード)|'
+    r'ファイル(?:サイズ|容量|の上限|を送)|対応形式|pdfの上限|画像.{0,8}(?:何枚|枚数|上限)'
 )
 FOREIGN = re.compile(
     r'(?:chatgpt|line|discord|gmail|slack|google|github|excel|word|latex|teams|zoom|'
@@ -98,7 +108,7 @@ def best_article(q):
         return 'overview'
 
 
-def is_help_request(q, local, screen):
+def is_help_request(q, local, screen, file_help, has_attachments):
     if WORK.search(q) or re.search('データベース|排他ロック|ファイル.{0,4}ロック|ミューテックス|コードブロック', q):
         return False
     if not local and (FOREIGN.search(q) or '://' in q):
@@ -107,10 +117,17 @@ def is_help_request(q, local, screen):
         '実行(?:環境|結果|上限|時間制限|するには)|使えるライブラリ|入力ファイル|コードを生成', q
     ):
         return False
-    return local or screen or CONTROL.search(q) or (SHORT.search(q) and HOW.search(q))
+    if local or CONTROL.search(q) or (SHORT.search(q) and HOW.search(q)):
+        return True
+    if file_help and (screen or (file_help.start() == 0 and HOW.search(q))):
+        return True
+    # A screenshot or document can describe another application's controls.
+    if has_attachments or re.search('添付|アップロード', q):
+        return bool(re.search('管理者パネル|サイドバー|入力欄の地球', q))
+    return screen
 
 
-def retrieve(question):
+def retrieve(question, *, has_attachments=False):
     # Empty topics never interrupt normal inference.
     if not isinstance(question, str) or not question:
         return (), False
@@ -126,7 +143,8 @@ def retrieve(question):
 
     local = bool(LOCAL.search(q))
     screen = bool(SCREEN.search(q))
-    if not command and not is_help_request(q, local, screen):
+    file_help = FILE_HELP.search(q)
+    if not command and not is_help_request(q, local, screen, file_help, has_attachments):
         return (), False
 
     # An account qualifier alone does not make a question about migration.
@@ -134,6 +152,8 @@ def retrieve(question):
         '暗号化アカウント(?:で|の)(?=.{0,6}(?:モデル|画像|web|python|ナレッジ|履歴|送信|改行|添付))', '', q
     )
     topic = specific_topic(subject) or best_article(subject)
+    if topic == 'files' and not (command or file_help):
+        return (), False
     if topic == 'overview' and screen and not command:
         return ('unknown',), True
     if not topic:
@@ -294,8 +314,8 @@ def add_context(messages, user, reference=''):
     return add_or_update_system_message(prompt, messages, append=True)
 
 
-async def lookup(user, question):
-    topics, direct = retrieve(question)
+async def lookup(user, question, *, has_attachments=False):
+    topics, direct = retrieve(question, has_attachments=has_attachments)
     if not topics:
         return '', ''
     text = await articles(user, topics)
@@ -305,7 +325,8 @@ async def lookup(user, question):
 async def chat_guide(user, form, metadata):
     turn = metadata.get('user_message') or {}
     question = turn.get('content') or get_last_user_message(form.get('messages') or [])
-    return await lookup(user, question)
+    files = turn.get('files') or form.get('files') or metadata.get('files')
+    return await lookup(user, question, has_attachments=bool(files))
 
 
 def guide_response(model, answer, stream):

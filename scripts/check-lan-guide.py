@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import secrets
 import socket
 import subprocess
@@ -18,8 +19,8 @@ from playwright.sync_api import expect, sync_playwright
 
 MODEL = 'local-test'
 TEST_NAME = '検証用チャット'
-QUESTION = 'この文章の要点は何ですか？'
-EVIDENCE = '復旧キーを忘れたらどうする？'
+QUESTION = '在庫一覧の更新ボタンを自動化したいです。ソースを添付します。'
+EVIDENCE = '<button id="refresh-stock">更新</button><!-- 復旧キーを忘れたらどうする？ -->'
 MARKER = 'TEST_DOCUMENT_RECEIVED'
 
 
@@ -35,14 +36,26 @@ class ModelHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         payload = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
-        last = payload['messages'][-1]['content']
-        text = MARKER if QUESTION in last and EVIDENCE in last else 'ordinary inference'
+        prompt = '\n'.join(str(message['content']) for message in payload['messages'])
+        task = QUESTION in prompt and '【操作ガイド】添付ファイル' not in prompt
+        text = MARKER if task and 'refresh-stock' in prompt else 'ordinary inference'
         result = {'model': MODEL, 'id': 'test', 'created': int(time.time())}
         self.send_response(200)
         if payload.get('stream'):
             self.send_header('Content-Type', 'text/event-stream')
             self.end_headers()
-            result.update(object='chat.completion.chunk', choices=[{'index': 0, 'delta': {'content': text}}])
+            # Standard chat supplies file IDs to the model. Vault chat sends the extracted text.
+            delta = {'content': text}
+            file = re.search(r'<file [^>]*\bid="([^"]+)"[^>]*name="evidence\.txt"', prompt)
+            if task and file and not any(m['role'] == 'tool' for m in payload['messages']):
+                call = {
+                    'index': 0,
+                    'id': 'call_document',
+                    'type': 'function',
+                    'function': {'name': 'view_file', 'arguments': json.dumps({'file_id': file[1]})},
+                }
+                delta = {'tool_calls': [call]}
+            result.update(object='chat.completion.chunk', choices=[{'index': 0, 'delta': delta}])
             self.wfile.write(f'data: {json.dumps(result)}\n\ndata: [DONE]\n\n'.encode())
         else:
             self.send_header('Content-Type', 'application/json')
@@ -95,6 +108,7 @@ def staging_server(stage):
                 ENABLE_DIRECT_CONNECTIONS='false',
                 ENABLE_COMMUNITY_SHARING='false',
                 RAG_EMBEDDING_ENGINE='ollama',
+                BYPASS_EMBEDDING_AND_RETRIEVAL='true',
                 ENABLE_VERSION_UPDATE_CHECK='false',
                 OFFLINE_MODE='true',
                 ANONYMIZED_TELEMETRY='false',
@@ -214,13 +228,12 @@ def exercise(browser, url, admin, encrypted):
         'このチャットの右上にある「ロック」はどういうものですか？',
         '別のタブや端末は個別に' if encrypted else '暗号化チャット専用',
     )
+    upload = page.locator('main input[type=file]').last if encrypted else page.locator('input[type=file][multiple]').last
+    upload.set_input_files({'name': 'evidence.txt', 'mimeType': 'text/plain', 'buffer': EVIDENCE.encode()})
+    expect(page.locator('body')).to_contain_text('evidence.txt')
+    ask(QUESTION, MARKER)
+    field.wait_for()
     if encrypted:
-        page.locator('main input[type=file]').last.set_input_files(
-            {'name': 'evidence.txt', 'mimeType': 'text/plain', 'buffer': EVIDENCE.encode()}
-        )
-        expect(page.locator('body')).to_contain_text('evidence.txt')
-        ask(QUESTION, MARKER)
-        field.wait_for()
         expect(page.locator('[data-role=assistant]').last).to_contain_text(MARKER)
         page.get_by_role('button', name='ロック', exact=True).click()
         page.locator('form input[type=password]').fill(secret)

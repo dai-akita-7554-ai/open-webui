@@ -186,5 +186,17 @@
   {"id": 185, "question": "このチャットのサービス名はどこで確認できますか？", "topic": "service_name", "mode": "direct"},
   {"id": 186, "question": "サイドバーのサービス名とアイコンは自分で変更できますか？", "topic": "service_name", "mode": "direct"},
   {"id": 187, "question": "このチャットサービスの名前の候補を考えて", "topic": null, "mode": "normal"},
-  {"id": 188, "question": "サイドバーのサービス名を英訳して", "topic": null, "mode": "normal"}
+  {"id": 188, "question": "サイドバーのサービス名を英訳して", "topic": null, "mode": "normal"},
+  {"id": 189, "question": "このチャットにファイルを添付するには？", "topic": "files", "mode": "direct"},
+  {"id": 190, "question": "添付ボタンはどこですか？", "topic": "files", "mode": "direct"},
+  {"id": 191, "question": "添付ファイルの容量上限は？", "topic": "files", "mode": "direct"},
+  {"id": 192, "question": "このチャットでアップロードに失敗しました。画面を添付します。", "topic": "files", "mode": "direct"},
+  {"id": 193, "question": "操作ガイド 添付", "topic": "files", "mode": "direct"},
+  {"id": 194, "question": "在庫管理サイトの更新ボタンを押す操作を自動化したいです。ページのソースを添付します。", "topic": null, "mode": "normal"},
+  {"id": 195, "question": "予約ページのボタンが反応しません。HTMLを添付しました。", "topic": null, "mode": "normal"},
+  {"id": 196, "question": "集計ツールに送信ボタンの動作を組み込みたいです", "topic": null, "mode": "normal"},
+  {"id": 197, "question": "このチャットにソースを添付します。", "topic": null, "mode": "normal"},
+  {"id": 198, "question": "添付画像のボタンを押したいのですが、どんな処理が走りますか？", "topic": null, "mode": "normal"},
+  {"id": 199, "question": "この画面の送信ボタンを外部APIと連携させたい", "topic": null, "mode": "normal"},
+  {"id": 200, "question": "添付したフォームのユーザー名入力欄を解析してください", "topic": null, "mode": "normal"}
 ]

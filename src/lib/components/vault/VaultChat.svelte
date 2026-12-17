@@ -555,6 +555,8 @@
 			webUrls = draft = '';
 			attached = [];
 		}
+		// Only signal presence. Keep names and file contents out of guide classification.
+		const hasAttachments = inputs.length > 0;
 		// Resolve help before external searches or opening selected private material.
 		if (
 			!retry &&
@@ -567,6 +569,7 @@
 					proof: session.proof,
 					model,
 					purpose: 'guide',
+					has_attachments: hasAttachments,
 					messages: [{ role: 'user', content: question }]
 				},
 				task.signal
@@ -660,7 +663,13 @@
 		let answer = '';
 		try {
 			answer = await streamAnswer(
-				{ proof: session.proof, model, messages: context, guide_question: question },
+				{
+					proof: session.proof,
+					model,
+					messages: context,
+					guide_question: question,
+					has_attachments: hasAttachments
+				},
 				task.signal,
 				(text) => {
 					const follow =

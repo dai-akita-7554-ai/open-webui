@@ -16,6 +16,15 @@ class RoutingTests(unittest.TestCase):
             with self.subTest(id=case['id'], question=case['question']):
                 topics = (case['topic'],) if case['topic'] else ()
                 self.assertEqual(guide.retrieve(case['question']), (topics, case['mode'] == 'direct'))
+                self.assertEqual(
+                    guide.retrieve(case['question'], has_attachments=True), (topics, case['mode'] == 'direct')
+                )
+
+    def test_ambiguous_button_with_file(self):
+        q = '送信ボタンが動かない原因は？'
+        self.assertEqual(guide.retrieve(q), (('keys',), True))
+        self.assertEqual(guide.retrieve(q, has_attachments=True), ((), False))
+        self.assertEqual(guide.retrieve('/help ' + q, has_attachments=True), (('keys',), True))
 
     def test_boundaries(self):
         q = 'このチャットで改行するには？'
@@ -121,3 +130,19 @@ class AnswerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('ローカルサーバー', await self.answer('このチャットのOCRはどこで処理されますか？'))
         self.assertIn('抜粋', await self.answer('このチャットの回答の出典は？'))
         self.assertIn('やり直しません', await self.answer('このチャットで再生成するとWeb検索もやり直しますか？'))
+
+    async def test_chat_files_are_evidence_not_help_queries(self):
+        msg = {'role': 'user', 'content': '送信ボタンが動かない原因は？'}
+        files = [{'name': '復旧キー.txt'}]
+        for form, meta in (
+            ({'messages': [msg], 'files': files}, {}),
+            ({}, {'user_message': {**msg, 'files': files}}),
+            ({'messages': [msg]}, {'files': files}),
+        ):
+            self.assertEqual(await guide.chat_guide(self.user, form, meta), ('', ''))
+        for encrypted in (True, False):
+            self.user.encrypted_storage = encrypted
+            msg['content'] = '添付ボタンはどこですか？'
+            answer, ref = await guide.chat_guide(self.user, {'messages': [msg], 'files': files}, {})
+            self.assertIn('【操作ガイド】添付ファイル', answer)
+            self.assertFalse(ref)

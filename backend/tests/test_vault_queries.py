@@ -70,10 +70,33 @@ class QueryPlanningTests(IsolatedAsyncioTestCase):
                 )
                 with patch.object(vault.system_guide, 'lookup', wraps=vault.system_guide.lookup) as lookup:
                     response = await vault.infer(self.request, form, user, AsyncMock())
-                    lookup.assert_awaited_once_with(user, raw)
+                    lookup.assert_awaited_once_with(user, raw, has_attachments=False)
                 self.assertEqual(response, {'content': 'ok'})
                 payload = self.dispatch.await_args.args[1]
                 self.assertNotIn('guide_question', payload)
+                self.assertEqual(payload['messages'][-1]['content'], content)
+
+    async def test_attachment_bypasses_ambiguous_screen_help_in_both_stages(self):
+        user = SimpleNamespace(id='owner', role='admin', encrypted_storage=True, settings=None)
+        q = '送信ボタンが動かない原因は？'
+        for purpose in ('guide', 'answer'):
+            content = q if purpose == 'guide' else q + '\n\n操作ガイド 復旧キー'
+            form = vault.Inference(
+                model='direct',
+                proof='f' * 64,
+                purpose=purpose,
+                has_attachments=True,
+                guide_question=q if purpose == 'answer' else None,
+                messages=[{'role': 'user', 'content': content}],
+            )
+            result = await vault.infer(self.request, form, user, AsyncMock())
+            if purpose == 'guide':
+                self.assertEqual(result['content'], '')
+                self.dispatch.assert_not_awaited()
+            else:
+                self.assertEqual(result['content'], 'ok')
+                payload = self.dispatch.await_args.args[1]
+                self.assertNotIn('has_attachments', payload)
                 self.assertEqual(payload['messages'][-1]['content'], content)
 
     async def test_preflight_and_answer_use_the_same_question(self):
@@ -84,6 +107,7 @@ class QueryPlanningTests(IsolatedAsyncioTestCase):
                 model='direct',
                 proof='f' * 64,
                 purpose=purpose,
+                has_attachments=True,
                 guide_question=q if purpose == 'answer' else None,
                 messages=[{'role': 'user', 'content': q if purpose == 'guide' else q + 'あ' * 600}],
             )
