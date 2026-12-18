@@ -37,6 +37,10 @@ CALENDAR = 'きのう新しく投稿された記事を見せて'
 MODEL_NOTE = '日本語で簡潔に回答してください。'
 MODEL_SYSTEM = MODEL_NOTE + '調査では必ず search_web と fetch_url を使ってください。'
 COMPANY_QUESTION = '青葉サンプル機材工業という会社についてできるだけ詳しく調べてください。'
+LAYOUT_QUERIES = [
+    [f'layout-{n:02d} サンプル商事 事業情報 {i}' for i in range(1 if n < 5 else 12)]
+    for n in range(1, 11)
+]
 web_answers = []
 
 
@@ -76,6 +80,9 @@ class ModelHandler(BaseHTTPRequestHandler):
             text = json.dumps({'queries': [] if 'VERIFIED_SAMPLE' in prompt else [term]})
             if title_task:
                 text = json.dumps({'title': TITLE if TITLE_PROMPT in prompt else '...'})
+            elif 'DEMO_LAYOUT' in prompt:
+                index = prompt.count('LAYOUT_PAGE_')
+                text = json.dumps({'queries': LAYOUT_QUERIES[index] if index < len(LAYOUT_QUERIES) else []})
         elif 'ESA_SAMPLE_42' in prompt:
             text = 'BOTH_RECEIVED [1]' if 'PUBLIC_SAMPLE_42' in prompt else 'ESA_RECEIVED [1]'
             if 'VERIFIED_SAMPLE' in prompt:
@@ -87,12 +94,14 @@ class ModelHandler(BaseHTTPRequestHandler):
                 text = 'SERVICE_ONLY'
         if payload.get('stream'):
             current = str(payload['messages'][-1]['content'])
-            if any(key in current for key in (COMPANY_QUESTION, 'DEMO_ONCE', 'DEMO_THREAD', 'DEMO_REFUSE')):
+            if any(key in current for key in (COMPANY_QUESTION, 'DEMO_ONCE', 'DEMO_LAYOUT', 'DEMO_THREAD', 'DEMO_REFUSE')):
                 web_answers.append(payload)
             if COMPANY_QUESTION in current and 'Web検索がオフ' in prompt:
                 text = 'OFF_CONFIRMED'
             if 'DEMO_ONCE' in current and 'PUBLIC_SAMPLE_42' in prompt:
                 text = 'ONCE_CONFIRMED [1]'
+            if 'DEMO_LAYOUT' in current and 'LAYOUT_PAGE_10' in prompt:
+                text = 'LAYOUT_CONFIRMED [1]'
             if 'DEMO_THREAD' in current and 'VERIFIED_SAMPLE' in prompt:
                 text = 'THREAD_CONFIRMED [1]'
             if 'DEMO_REFUSE' in current and 'Web検索がオフ' in prompt:
@@ -414,6 +423,38 @@ def check_local_answer(messages, encrypted):
     print('PASS: real local model, search declined, encrypted =', encrypted, flush=True)
 
 
+def check_consent_rounds(page, terms, calls):
+    original = page.viewport_size
+    dialog = page.locator('dialog[open]').filter(has=page.locator('#search-consent'))
+    thread = 'OK（このスレッドでは以後確認しない）'
+    buttons = [dialog.get_by_role('button', name=name, exact=True) for name in ('キャンセル', 'OK', thread)]
+    # Keep the same small window through the jump in query count on round five.
+    page.set_viewport_size({'width': 640, 'height': 350})
+    for n, queries in enumerate(LAYOUT_QUERIES, 1):
+        expect(terms).to_contain_text(queries[-1])
+        if n == 6:
+            page.set_viewport_size({'width': 400, 'height': 320})
+        if n == 8:
+            page.set_viewport_size({'width': 640, 'height': 480})
+            scale = page.add_style_tag(content=':root { --app-text-scale: 1.5 !important; }')
+        if n == 10:
+            page.set_viewport_size({'width': 400, 'height': 320})
+        # Check before clicking. Playwright would automatically scroll a clipped button into view.
+        expect(terms).to_have_js_property('scrollTop', 0)
+        for button in buttons:
+            expect(button).to_be_in_viewport(ratio=1)
+        expect(terms.locator('li')).to_have_text(queries)
+        expect(dialog.locator('h2')).to_contain_text(f'{n}回目・{len(queries)}件')
+        if n >= 5:
+            before = [button.bounding_box() for button in buttons]
+            assert terms.evaluate('el => { el.scrollTop = el.scrollHeight; return el.scrollTop > 0; }')
+            assert [button.bounding_box() for button in buttons] == before
+        assert calls == [['public fixture'], *LAYOUT_QUERIES[:n - 1]]
+        buttons[2 if n == 10 else 1].click()
+    scale.evaluate('style => style.remove()')
+    page.set_viewport_size(original)
+
+
 def test_web_offer(page, field, encrypted, url):
     if encrypted:
         page.locator('aside').get_by_text('新しいチャット', exact=True).click()
@@ -474,17 +515,22 @@ def test_web_offer(page, field, encrypted, url):
     choose('検索せずに回答')
     expect(body).not_to_contain_text('should_never_send')
     assert calls == [['public fixture']]
-    send('最新のニュースを調べてください DEMO_THREAD')
+    send('サンプル商事の会社情報を調べてください DEMO_LAYOUT')
     choose('このスレッドでWeb検索を有効にする')
-    expect(terms).to_contain_text('public fixture')
-    page.get_by_role('button', name='OK（このスレッドでは以後確認しない）', exact=True).click()
+    check_consent_rounds(page, terms, calls)
+    expect(body).to_contain_text('LAYOUT_CONFIRMED', timeout=12000)
+    check_web_answer('Web調査は終了')
+    assert calls == [['public fixture'], *LAYOUT_QUERIES]
+    print('PASS: consent buttons in all ten rounds at small sizes and 150% text', encrypted, flush=True)
+    # Approval on the last round also covers all searches for the next question.
+    send('最新のニュースを調べてください DEMO_THREAD')
     expect(body).to_contain_text('THREAD_CONFIRMED', timeout=12000)
     check_web_answer('Web調査は終了')
-    assert calls == [['public fixture'], ['public fixture'], ['follow up'], ['final check']]
+    assert calls == [['public fixture'], *LAYOUT_QUERIES, ['public fixture'], ['follow up'], ['final check']]
     send('Web検索せずに回答してください DEMO_REFUSE')
     expect(body).to_contain_text('REFUSAL_CONFIRMED', timeout=12000)
     check_web_answer('Web検索がオフ')
-    assert len(calls) == 4
+    assert len(calls) == 4 + len(LAYOUT_QUERIES)
     page.remove_listener('request', track)
     print('PASS: web offer, decline, once, pseudo call, thread and refusal', encrypted, flush=True)
 

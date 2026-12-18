@@ -5,6 +5,7 @@
 	let round = 1;
 	let allowThread = true;
 	let dialog: HTMLDialogElement;
+	let queryList: HTMLOListElement;
 	let answer: ((decision: 'cancel' | 'once' | 'thread') => void) | undefined;
 	function choose(decision: 'cancel' | 'once' | 'thread') {
 		dialog?.close();
@@ -19,6 +20,7 @@
 		return new Promise<'cancel' | 'once' | 'thread'>((resolve) => {
 			answer = resolve;
 			dialog.showModal();
+			queryList.scrollTop = 0;
 		});
 	}
 	onDestroy(() => choose('cancel'));
@@ -26,28 +28,104 @@
 
 <dialog
 	bind:this={dialog}
-	aria-labelledby="search-consent"
-	class="m-auto p-6 max-w-lg rounded-2xl text-base-900 dark:text-base-50 dark:bg-base-900 backdrop:bg-black/50"
+	aria-labelledby="search-round"
+	aria-describedby="search-consent search-disclosure"
+	class="m-auto rounded-2xl text-base-900 dark:text-base-50 dark:bg-base-900 backdrop:bg-black/50"
 	on:cancel|preventDefault={() => choose('cancel')}
 >
-	<p class="text-sm mb-2">{$i18n.t('vault.confirmRound', { round })}</p>
-	<h2
-		id="search-consent"
-		class="max-h-[40dvh] overflow-auto text-lg font-semibold break-words whitespace-pre-wrap"
-	>
-		{$i18n.t('vault.ask', { terms: terms.map((t) => '"' + t + '"').join('、') })}
+	<h2 id="search-round" class="font-semibold">
+		{$i18n.t('vault.confirmRound', { round, total: terms.length })}
 	</h2>
-	<p class="text-sm my-4">{$i18n.t('vault.external')}</p>
-	<div class="flex flex-wrap gap-2">
-		<button class="p-2 rounded-lg border" on:click={() => choose('cancel')}
+	<ol
+		bind:this={queryList}
+		id="search-consent"
+		class="rounded-lg bg-base-50 dark:bg-base-800"
+	>
+		{#each terms as term}
+			<li class="whitespace-pre-wrap">{term}</li>
+		{/each}
+	</ol>
+	<p id="search-disclosure">{$i18n.t('vault.external')}</p>
+	<div class="actions">
+		<button class="rounded-lg border" on:click={() => choose('cancel')}
 			>{$i18n.t('Cancel')}</button
 		>
-		<button class="py-2 px-4 rounded-lg bg-blue-600 text-white" on:click={() => choose('once')}
+		<button class="rounded-lg bg-blue-600 text-white" on:click={() => choose('once')}
 			>OK</button
 		>
-		{#if allowThread}<button class="p-2 rounded-lg border" on:click={() => choose('thread')}
+		{#if allowThread}
+			<button class="thread rounded-lg border" on:click={() => choose('thread')}
 				>{$i18n.t('vault.acceptThread')}</button
 			>
 		{/if}
 	</div>
 </dialog>
+
+<style>
+	dialog[open] {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr);
+		grid-template-rows: auto minmax(1lh, 1fr) auto auto;
+		width: 32rem;
+		max-width: 96vw;
+		max-height: calc(100dvh - 12px);
+		padding: min(1.5rem, 4vw);
+		gap: 0.75rem;
+		line-height: 1.4;
+		overflow-wrap: anywhere;
+	}
+
+	/* Only the query list shrinks as additional search terms arrive. */
+	#search-consent {
+		list-style: decimal inside;
+		overflow-y: auto;
+		overscroll-behavior: contain;
+		padding: 0.75rem;
+	}
+
+	#search-disclosure {
+		font-size: 0.875em;
+	}
+
+	h2,
+	#search-disclosure,
+	.thread {
+		text-wrap: balance;
+	}
+
+	.actions {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		gap: 0.5rem;
+	}
+
+	button {
+		min-height: 42px;
+		padding: 0.5em;
+	}
+
+	.thread {
+		grid-column: 1 / -1;
+	}
+
+	@media (max-height: 28rem), (max-width: 30rem) and (max-height: 36rem) {
+		dialog[open] {
+			padding: 8px;
+			font-size: 0.875rem;
+			line-height: 1.25;
+		}
+
+		dialog[open],
+		.actions {
+			gap: 4px;
+		}
+
+		#search-consent {
+			padding: 4px;
+		}
+
+		button {
+			padding-block: 3px;
+		}
+	}
+</style>

@@ -10,7 +10,7 @@ from open_webui.models.config import Config
 from open_webui.models.vault_limits import vault_limits
 from open_webui.utils import guide_privacy
 from open_webui.utils.access_control import get_permissions
-from open_webui.utils.guide_manual import MANUAL
+from open_webui.utils.guide_manual import MANUAL, WEB_OFFER_GUIDANCE
 from open_webui.utils.misc import (
     add_or_update_system_message,
     chat_completion_chunk_template,
@@ -275,16 +275,11 @@ async def articles(user, topics):
             if cfg['rag.file.allowed_extensions']
             else '拡張子の許可リストは未設定です。処理できる形式は抽出機能とモデルにも依存します。'
         ),
-        web_offer=(
-            '検索がオフでも、外部調査が必要な場合は「Web検索を使用しますか？」と提案します。'
-            '「検索せずに回答」は外部検索なし、「今回だけ検索する」はその質問のみ、'
-            '「このスレッドでWeb検索を有効にする」は次の質問にも適用されます。'
-            '質問の再入力は不要です。検索語を確認して「OK」を押すと外部へ送信します。'
-            'スレッドの自動許可はWeb検索をオフにすると解除できます。'
-        ) if search and cfg['web.search.engine'] == 'duckduckgo' else '',
+        web_offer=WEB_OFFER_GUIDANCE if search and cfg['web.search.engine'] == 'duckduckgo' else '',
         web_search='入力欄の地球アイコンで「Web検索」をオンにし、質問を送ります。'
         f"今回の質問と公開Web資料から情報不足を判断し、初回を含め最大{values.get('webRounds', 10)}回まで検索します。"
-        '初回と追加検索のたびに検索語を確認し「キャンセル」「OK」「OK（このスレッドでは以後確認しない）」を選びます。'
+        '検索語の確認では「キャンセル」か「OK」を選びます。スレッドで検索を有効にすると'
+        '「OK（このスレッドでは以後確認しない）」も選べます。'
         '許可した検索語が外部に送られ、サーバーが検索結果のページも自動で取得します。'
         'キャンセルすると同時に指定したURLも取得せず、その時点の資料で回答します。'
         '「OK」は今回のみ、スレッドの許可は同じ回答の追加検索と次回以降の質問にも適用されます。'

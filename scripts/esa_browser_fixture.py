@@ -40,11 +40,16 @@ def start():
     terms = ['public fixture', 'follow up', 'final check']
 
     async def queries(term, config, limits):
-        index = terms.index(term)
+        # Each consent round contributes one new page, even for a large batch of queries.
+        index = term.split()[0] if term.startswith('layout-') else terms.index(term)
         return [dict(title='Public', body='Snippet', href=f'https://example.invalid/{index}')]
 
     async def page(url, limits, visited=None):
-        text = ['PUBLIC_SAMPLE_42', 'FOLLOW_UP_SAMPLE', 'VERIFIED_SAMPLE'][int(url[-1])]
+        name = url.rsplit('/', 1)[-1]
+        if name.startswith('layout-'):
+            text = 'LAYOUT_PAGE_' + name.removeprefix('layout-')
+        else:
+            text = ['PUBLIC_SAMPLE_42', 'FOLLOW_UP_SAMPLE', 'VERIFIED_SAMPLE'][int(name)]
         return dict(title='Public', text=text, url=url)
 
     middleware.process_web_search = web
