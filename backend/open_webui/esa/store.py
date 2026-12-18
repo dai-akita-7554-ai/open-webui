@@ -1,4 +1,4 @@
-"""Immutable snapshots. A query keeps the same inode across a concurrent refresh."""
+"""Each query sees one committed index across incremental writes and full replacements."""
 
 import hashlib
 import json
@@ -22,6 +22,9 @@ CREATE TABLE documents (
 );
 CREATE TABLE vectors (digest TEXT PRIMARY KEY, embedding BLOB NOT NULL);
 CREATE TABLE chunks (doc TEXT, digest TEXT, passage TEXT);
+CREATE INDEX documents_post ON documents(post);
+CREATE INDEX chunks_doc ON chunks(doc);
+CREATE INDEX chunks_digest ON chunks(digest);
 CREATE VIRTUAL TABLE keywords USING fts5(heading, body, content='');
 """
 SNAPSHOT = 'esa-index.sqlite3'
@@ -76,27 +79,35 @@ def passages(body):
 
 
 def reader(root):
-    db = sqlite3.connect((root / SNAPSHOT).as_uri() + '?mode=ro&immutable=1', uri=True)
+    db = sqlite3.connect((root / SNAPSHOT).as_uri() + '?mode=ro', uri=True, timeout=15)
     db.row_factory = sqlite3.Row
+    db.execute('BEGIN')
     return closing(db)
 
 
-def info(db):
-    return json.loads(db.execute('SELECT data FROM info').fetchone()[0])
+def sync_state(root):
+    try:
+        return json.loads((root / 'esa-sync.json').read_text())
+    except FileNotFoundError:
+        return {}
+
+
+def info(db, state=None):
+    summary = json.loads(db.execute('SELECT data FROM info').fetchone()[0])
+    if state:
+        summary['success'] = max(summary['success'], state.get('checked', 0))
+    return summary
 
 
 def status(root, admin=False, now=None):
     now = time.time() if now is None else now
     result = dict(label='esa', ready=False, stale=False)
+    state = sync_state(root)
     if (root / SNAPSHOT).exists():
         with reader(root) as db:
-            summary = info(db)
+            summary = info(db, state)
             result.update(summary, ready=True, stale=now - summary['success'] >= STALE)
             result.pop('model')
-    try:
-        state = json.loads((root / 'esa-sync.json').read_text())
-    except FileNotFoundError:
-        state = {}
     result['running'] = bool(state.get('running'))
     if admin:
         result.update(error=state.get('error'), next=state.get('next'), pending=(root / 'esa-sync.request').exists())
@@ -181,7 +192,8 @@ def populate(db, team, posts, encoder, old):
 class VectorBatch:
     def __init__(self, db, encoder, old):
         self.db, self.encoder, self.old = db, encoder, old
-        self.dimension = None
+        current = db.execute('SELECT length(embedding) FROM vectors LIMIT 1').fetchone()
+        self.dimension = current[0] if current else None
         self.pending = {}
 
     def insert(self, digest, blob):
@@ -210,6 +222,10 @@ class VectorBatch:
                 self.flush()
 
 
+def keywords(heading, body):
+    return ' '.join(terms(heading)), ' '.join(terms(body))
+
+
 def index_chunks(db, team, posts):
     for post in posts:
         for comment in [None, *post['comments']]:
@@ -222,9 +238,68 @@ def index_chunks(db, team, posts):
                 key = db.execute('INSERT INTO chunks VALUES (?,?,?)', (row[0], digest, part)).lastrowid
                 db.execute(
                     'INSERT INTO keywords(rowid,heading,body) VALUES (?,?,?)',
-                    (key, ' '.join(terms(heading)), ' '.join(terms(part))),
+                    (key, *keywords(heading, part)),
                 )
                 yield digest, text
+
+
+def update_info(db, team, encoder):
+    db.execute('DELETE FROM info')
+    count, wip, archived = db.execute(
+        "SELECT count(*),coalesce(sum(wip),0),coalesce(sum(archived),0) FROM documents WHERE kind='post'"
+    ).fetchone()
+    comments = db.execute("SELECT count(*) FROM documents WHERE kind='comment'").fetchone()[0]
+    summary = dict(
+        label=team + '.esa.io',
+        success=int(time.time()),
+        model=encoder.model,
+        posts=count,
+        comments=comments,
+        wip=wip,
+        archived=archived,
+    )
+    db.execute('INSERT INTO info VALUES (?)', (json.dumps(summary),))
+
+
+def update_posts(path, team, posts, encoder):
+    """Replace whole article families, including comments, in a single rollback-journal transaction."""
+    if not posts:
+        return
+    with closing(sqlite3.connect(path, timeout=30)) as db, db:
+        # Keep readers on the previous commit while new vectors are being computed.
+        db.execute('PRAGMA cache_spill=OFF')
+        db.execute('BEGIN IMMEDIATE')
+        changed = []
+        for post in posts:
+            current = set(db.execute('SELECT * FROM documents WHERE post=?', (int(post['number']),)))
+            incoming = {document(team, post, item) for item in [None, *post['comments']]}
+            if current != incoming:
+                changed.append(post)
+        if not changed:
+            return
+        removed = set()
+        for post in changed:
+            number = int(post['number'])
+            rows = db.execute(
+                'SELECT c.rowid, c.digest, d.title, d.author, d.editor, c.passage '
+                'FROM documents d JOIN chunks c ON c.doc=d.id WHERE d.post=?',
+                (number,),
+            )
+            for key, digest, title, author, editor, part in rows:
+                # Contentless FTS5 requires the original token stream to remove a row.
+                db.execute(
+                    "INSERT INTO keywords(keywords,rowid,heading,body) VALUES ('delete',?,?,?)",
+                    (key, *keywords(' '.join((title, author, editor)), part)),
+                )
+                removed.add(digest)
+            db.execute('DELETE FROM chunks WHERE doc IN (SELECT id FROM documents WHERE post=?)', (number,))
+            db.execute('DELETE FROM documents WHERE post=?', (number,))
+        populate(db, team, changed, encoder, None)
+        db.executemany(
+            'DELETE FROM vectors WHERE digest=? AND NOT EXISTS (SELECT 1 FROM chunks WHERE digest=?)',
+            ((key, key) for key in removed),
+        )
+        update_info(db, team, encoder)
 
 
 def build(path, team, posts, encoder, old=None):
@@ -234,20 +309,7 @@ def build(path, team, posts, encoder, old=None):
         if old and info(old)['model'] != encoder.model:
             old = None
         populate(db, team, posts, encoder, old)
-        count, wip, archived = db.execute(
-            "SELECT count(*),coalesce(sum(wip),0),coalesce(sum(archived),0) FROM documents WHERE kind='post'"
-        ).fetchone()
-        comments = db.execute("SELECT count(*) FROM documents WHERE kind='comment'").fetchone()[0]
-        summary = dict(
-            label=team + '.esa.io',
-            success=int(time.time()),
-            model=encoder.model,
-            posts=count,
-            comments=comments,
-            wip=wip,
-            archived=archived,
-        )
-        db.execute('INSERT INTO info VALUES (?)', (json.dumps(summary),))
+        update_info(db, team, encoder)
         db.commit()
         if db.execute('PRAGMA quick_check').fetchone()[0] != 'ok':
             raise ValueError('Invalid snapshot')

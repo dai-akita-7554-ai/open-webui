@@ -156,7 +156,7 @@ class AnswerTests(unittest.IsolatedAsyncioTestCase):
                 self.user.encrypted_storage = vault
                 answer = await self.answer(question)
                 for term in ('平文', '全ユーザー', 'コメント', '管理者専用', '残ります', '72時間', '外部に送信',
-                             '日本時間', '最終更新日', 'page:2', '最終同期日時'):
+                             '日本時間', '最終更新日', 'page:2', '最終同期日時', '5分ごと', '全件同期', '午前3時'):
                     self.assertIn(term, answer)
 
     async def test_lock_and_recovery(self):

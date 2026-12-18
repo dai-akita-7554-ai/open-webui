@@ -242,5 +242,9 @@
   {"id": 241, "question": "このチャットは私しか読めませんか？", "topic": "privacy", "mode": "direct"},
   {"id": 242, "question": "私のメッセージはだれから見えますか？", "topic": "privacy", "mode": "direct"},
   {"id": 243, "question": "この会話をほかの人にも共有したい。誰が見られる？", "topic": "share", "mode": "direct"},
-  {"id": 244, "question": "この会話をみんなに公開するには？", "topic": "share", "mode": "direct"}
+  {"id": 244, "question": "この会話をみんなに公開するには？", "topic": "share", "mode": "direct"},
+  {"id": 245, "question": "このチャットのesaの同期は何分ごとですか？", "topic": "esa", "mode": "direct"},
+  {"id": 246, "question": "この画面でesaの同期を手動で実行できますか？", "topic": "esa", "mode": "direct"},
+  {"id": 247, "question": "esaの同期を5分ごとに実装するコードを書いて", "topic": null, "mode": "normal"},
+  {"id": 248, "question": "esaの同期についての記事から課題をまとめて", "topic": null, "mode": "normal"}
 ]

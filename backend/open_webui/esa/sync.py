@@ -7,17 +7,19 @@ import getpass
 import json
 import os
 import re
+import sqlite3
 import tempfile
 import time
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import httpx
 
-from .store import SNAPSHOT, Encoder, build, directory, private_path, reader
+from .store import SNAPSHOT, Encoder, build, directory, info, private_path, reader, sync_state, update_posts
 
 JST = ZoneInfo('Asia/Tokyo')
+INTERVAL = 300
 
 
 def team_name():
@@ -78,14 +80,42 @@ class Api:
 
     def posts(self):
         for post in self.pages('posts', 'posts', include='comments', sort='number', order='asc'):
-            count = post['comments_count']
-            comments = post.get('comments') or []
-            if len(comments) != count:
-                comments = list(self.pages(f'posts/{int(post["number"])}/comments', 'comments'))
-            if len(comments) != count or len({c['id'] for c in comments}) != count:
-                raise ValueError('Incomplete comments')
-            post['comments'] = comments
-            yield post
+            yield self.with_comments(post)
+
+    def with_comments(self, post):
+        count = post['comments_count']
+        comments = post.get('comments') or []
+        if len(comments) != count:
+            comments = list(self.pages(f'posts/{int(post["number"])}/comments', 'comments'))
+        if len(comments) != count or len({c['id'] for c in comments}) != count:
+            raise ValueError('Incomplete comments')
+        post['comments'] = comments
+        return post
+
+    def recent(self, key, field, since, **params):
+        # A one-row probe avoids downloading a whole page on every idle poll.
+        latest = next(self.pages(key, key, per_page=1, **params), None)
+        if latest is None or dt.datetime.fromisoformat(latest[field]).timestamp() < since:
+            return
+        for row in self.pages(key, key, per_page=5, **params):
+            if dt.datetime.fromisoformat(row[field]).timestamp() < since:
+                break
+            yield row
+
+    def changes(self, since):
+        posts = {
+            int(row['number']): self.with_comments(row)
+            for row in self.recent('posts', 'updated_at', since, sort='updated', order='desc', include='comments')
+        }
+        # Team comments are ordered by creation, even when the parent post is years old.
+        for comment in self.recent('comments', 'created_at', since):
+            number = int(comment['post_number'])
+            if number not in posts:
+                post = self.fetch(f'posts/{number}', 1, {'include': 'comments'})
+                if int(post['number']) != number:
+                    raise ValueError('Wrong parent')
+                posts[number] = self.with_comments(post)
+        return list(posts.values())
 
 
 def publish(root, team, posts, encoder):
@@ -105,7 +135,7 @@ def client_for(token):
     )
 
 
-def refresh(root):
+def refresh(root, since=None):
     team = team_name()
     path = token_path()
     if path.stat().st_mode & 0o077:
@@ -114,7 +144,17 @@ def refresh(root):
     if not token:
         raise ValueError('Empty credential')
     with client_for(token) as client:
-        publish(root, team, Api(client, team).posts(), Encoder())
+        api = Api(client, team)
+        encoder = Encoder()
+        current = root / SNAPSHOT
+        if current.exists():
+            # A read-write connection can recover a hot rollback journal after a crash.
+            with closing(sqlite3.connect(current)) as db:
+                previous = info(db)
+            if since is not None and previous['label'] == team + '.esa.io' and previous['model'] == encoder.model:
+                update_posts(current, team, api.changes(since), encoder)
+                return
+        publish(root, team, api.posts(), encoder)
 
 
 def tomorrow(now):
@@ -126,14 +166,21 @@ def tomorrow(now):
 def tick(root, force=False):
     state = root / 'esa-sync.json'
     request = root / 'esa-sync.request'
-    previous = json.loads(state.read_text()) if state.exists() else {}
-    if not force and not request.exists() and time.time() < previous.get('next', 0):
+    previous = sync_state(root)
+    start = time.time()
+    manual = force or request.exists()
+    # Migrate daily-only state and recover interrupted runs with a complete crawl.
+    initialized = 'full_due' in previous and not previous.get('running')
+    exists = (root / SNAPSHOT).exists()
+    if not manual and initialized and start < previous['next'] and (previous.get('error') or exists):
         return True
+    full_due = previous.get('full_due', 0)
+    full = manual or not initialized or start >= full_due or 'since' not in previous or not exists
     request.unlink(missing_ok=True)
-    atomic(state, json.dumps({'running': True}))
+    atomic(state, json.dumps({**previous, 'running': True}))
     error = None
     try:
-        refresh(root)
+        refresh(root, None if full else previous['since'])
     except httpx.HTTPStatusError as exc:
         error = f'HTTP {exc.response.status_code}'
     except httpx.RequestError:
@@ -142,8 +189,20 @@ def tick(root, force=False):
         # API errors and validation exceptions can contain private data.
         error = 'configuration, data or index'
     now = time.time()
-    due = now + 3600 if error else tomorrow(now)
-    atomic(state, json.dumps({'error': error, 'next': due, 'running': False}))
+    if error:
+        if full:
+            previous.pop('since', None)
+            full_due = 0
+        retry = 3600 if error in ('HTTP 401', 'HTTP 403', 'HTTP 429') else INTERVAL
+        due = min(now + retry, full_due) if full_due else now + retry
+    else:
+        if full:
+            full_due = tomorrow(now)
+        # Include updates made while crawling and overlap timestamp precision / clock skew.
+        previous.update(since=int(start) - 60, checked=int(now))
+        due = min(start + INTERVAL, full_due)
+    previous.update(error=error, next=due, full_due=full_due, running=False)
+    atomic(state, json.dumps(previous))
     return not error
 
 
@@ -160,6 +219,7 @@ def configure():
         with client_for(token) as client:
             api = Api(client, team_name())
             posts = api.fetch('posts', 1, {'include': 'comments', 'per_page': 1})['posts']
+            api.fetch('comments', 1, {'per_page': 1})['comments']
             if posts:
                 api.fetch(f'posts/{int(posts[0]["number"])}/comments', 1, {'per_page': 1})['comments']
     except Exception:
@@ -184,7 +244,7 @@ def main():
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if cmd == 'purge':
             if input('Remove the shared esa index and sync state? Type PURGE: ') == 'PURGE':
-                for name in (SNAPSHOT, 'esa-sync.json', 'esa-sync.request'):
+                for name in (SNAPSHOT, SNAPSHOT + '-journal', 'esa-sync.json', 'esa-sync.request'):
                     (root / name).unlink(missing_ok=True)
             return
         if cmd == 'once':
@@ -192,7 +252,8 @@ def main():
         tomorrow(time.time())
         while True:
             tick(root)
-            time.sleep(15)
+            due = sync_state(root)['next']
+            time.sleep(max(1, min(15, due - time.time())))
 
 
 if __name__ == '__main__':

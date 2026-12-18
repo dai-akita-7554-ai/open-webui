@@ -1,6 +1,7 @@
 """Only generated documents and mock transports. No team credentials or live requests."""
 
 import datetime as dt
+import json
 import os
 import tempfile
 import unittest
@@ -211,17 +212,127 @@ class SnapshotTests(unittest.TestCase):
                 self.assertFalse(sync.tick(self.root, True))
                 self.assertTrue(sync.tick(self.root))
                 run.assert_called_once()
-            self.assertEqual(store.status(self.root, True)['next'], start + 3600)
+            delay = 300 if status == 500 else 3600
+            self.assertEqual(store.status(self.root, True)['next'], start + delay)
             self.assertNotIn('error', store.status(self.root))
             self.assertNotIn('secret', (self.root / 'esa-sync.json').read_text())
             self.assertEqual(len(search(self.root, '記事一覧')), 1)
         with patch.object(sync, 'refresh') as run, patch('time.time', return_value=start + 3600):
             sync.tick(self.root)
             run.assert_called_once()
-            self.assertEqual(dt.datetime.fromtimestamp(store.status(self.root, True)['next'], sync.JST).hour, 3)
+            self.assertEqual(store.status(self.root, True)['next'], min(start + 3900, sync.tomorrow(start + 3600)))
             (self.root / 'esa-sync.request').touch()
             sync.tick(self.root)
             self.assertEqual(run.call_count, 2)
+
+    def test_schedule_upgrade_no_drift_nightly_and_manual(self):
+        state = self.root / 'esa-sync.json'
+        start = dt.datetime(2026, 1, 1, 2, 53, tzinfo=sync.JST).timestamp()
+        state.write_text(json.dumps({'next': start + 420, 'running': False}))
+        with patch.object(sync, 'refresh') as run, patch('time.time') as clock:
+            clock.return_value = start
+            self.assertTrue(sync.tick(self.root))
+            run.assert_called_once_with(self.root, None)
+            clock.return_value += 299
+            sync.tick(self.root)
+            self.assertEqual(run.call_count, 1)
+            clock.return_value += 1
+            sync.tick(self.root)
+            run.assert_called_with(self.root, start - 60)
+            self.assertEqual(store.status(self.root, True)['next'], start + 420)
+            clock.return_value += 120
+            sync.tick(self.root)
+            run.assert_called_with(self.root, None)
+            self.assertEqual(json.loads(state.read_text())['full_due'], start + 420 + 86400)
+            (self.root / 'esa-sync.request').touch()
+            sync.tick(self.root)
+            self.assertEqual(run.call_count, 4)
+            run.assert_called_with(self.root, None)
+
+    def test_failed_delta_preserves_cursor_and_failed_full_retries_in_full(self):
+        with patch.object(sync, 'refresh') as run, patch('time.time', return_value=1000) as clock:
+            sync.tick(self.root)
+            clock.return_value += 300
+            run.side_effect = ValueError('private')
+            self.assertFalse(sync.tick(self.root))
+            clock.return_value += 300
+            run.side_effect = None
+            sync.tick(self.root)
+            run.assert_called_with(self.root, 940)
+            run.side_effect = ValueError()
+            self.assertFalse(sync.tick(self.root, True))
+            run.side_effect = None
+            clock.return_value += 300
+            sync.tick(self.root)
+            run.assert_called_with(self.root, None)
+
+    def test_delta_replaces_only_changed_families_and_rolls_back(self):
+        path = self.root / store.SNAPSHOT
+        other = dict(sample(2), comments=[], comments_count=0)
+        sync.publish(self.root, 'example', [self.post, other], self.encoder)
+        before = path.read_bytes()
+        store.update_posts(path, 'example', [self.post], self.encoder)
+        self.assertEqual(before, path.read_bytes())
+        changed = dict(self.post, body_md='Revised', wip=False, comments=[], comments_count=0)
+        with patch.object(FakeEncoder, '__call__', side_effect=ValueError()), self.assertRaises(ValueError):
+            store.update_posts(path, 'example', [changed], self.encoder)
+        self.assertEqual(before, path.read_bytes())
+        self.encoder.calls.clear()
+        store.update_posts(path, 'example', [changed], self.encoder)
+        self.assertEqual(len(self.encoder.calls), 1)
+        with store.reader(self.root) as db:
+            self.assertEqual(store.info(db)['comments'], 0)
+            self.assertEqual(store.info(db)['wip'], 1)
+            self.assertEqual(db.execute('SELECT count(*) FROM vectors').fetchone()[0], 2)
+            self.assertEqual(db.execute("SELECT count(*) FROM keywords WHERE keywords MATCH 'カー'").fetchone()[0], 0)
+            self.assertEqual(
+                db.execute("SELECT count(*) FROM keywords WHERE keywords MATCH 'revised'").fetchone()[0], 1
+            )
+            self.assertEqual(db.execute("SELECT count(*) FROM keywords WHERE keywords MATCH 'ax109'").fetchone()[0], 1)
+        self.assertEqual(len(search(self.root, '記事一覧')), 2)
+
+    def test_new_post_and_comment_are_visible_together_after_commit(self):
+        old_comment = self.post['comments'][0]
+        new_comment = dict(old_comment, id=100, body_md='追加資料')
+        changed = dict(self.post, comments=[old_comment, new_comment], comments_count=2)
+        new_post = dict(sample(2), comments=[], comments_count=0, body_md='New article')
+        original = self.encoder.__class__.__call__
+
+        def encode(encoder, texts):
+            # A search during embedding still sees the complete previous index.
+            state = store.status(self.root)
+            self.assertEqual((state['posts'], state['comments']), (1, 1))
+            return original(encoder, texts)
+
+        with patch.object(FakeEncoder, '__call__', encode):
+            store.update_posts(self.root / store.SNAPSHOT, 'example', [changed, new_post], self.encoder)
+        state = store.status(self.root)
+        self.assertEqual((state['posts'], state['comments']), (2, 2))
+        self.assertEqual(len(self.encoder.calls), 4)
+        self.assertEqual(len(search(self.root, 'コメント一覧')), 2)
+
+    def test_idle_poll_only_reads_two_rows(self):
+        path = self.root / store.SNAPSHOT
+        calls = []
+
+        def route(req):
+            key = req.url.path.split('/')[-1]
+            calls.append(key)
+            self.assertEqual(req.url.params['per_page'], '1')
+            rows = [self.post] if key == 'posts' else self.post['comments']
+            return httpx.Response(200, json=dict(page=1, next_page=None, total_count=1, **{key: rows}))
+
+        token = self.root / 'token'
+        sync.atomic(token, 'synthetic')
+        before = path.stat().st_mtime_ns
+        with (
+            patch.dict(os.environ, ESA_TEAM='example', ESA_TOKEN_FILE=str(token)),
+            patch.object(sync, 'Encoder', return_value=self.encoder),
+            patch.object(sync, 'client_for', return_value=httpx.Client(transport=httpx.MockTransport(route))),
+        ):
+            sync.refresh(self.root, dt.datetime(2026, 2, 1, tzinfo=sync.JST).timestamp())
+        self.assertEqual(calls, ['posts', 'comments'])
+        self.assertEqual(path.stat().st_mtime_ns, before)
 
     def test_full_refresh_never_passes_pat_to_encoder(self):
         path = self.root / 'esa-token'
@@ -321,6 +432,31 @@ class ApiTests(unittest.TestCase):
 
         with httpx.Client(transport=httpx.MockTransport(route)) as client:
             self.assertEqual(list(sync.Api(client, 'example').posts()), [sample(), sample(2)])
+
+    def test_delta_pages_ties_and_new_comments_on_old_posts(self):
+        timestamp = sample()['updated_at']
+        since = dt.datetime.fromisoformat(timestamp).timestamp()
+        parents = []
+
+        def route(req):
+            key = req.url.path.split('/')[-1]
+            page = int(req.url.params['page'])
+            if key == 'posts':
+                self.assertEqual(req.url.params['sort'], 'updated')
+                posts = [sample(page)] if page < 3 else [dict(sample(3), updated_at=sample()['created_at'])]
+                return httpx.Response(
+                    200, json=dict(page=page, total_count=3, next_page=page + 1 if page < 3 else None, posts=posts)
+                )
+            if key == 'comments':
+                comments = [dict(id=i, post_number=n, created_at=timestamp) for i, n in enumerate([1, 4, 4])]
+                return httpx.Response(200, json=dict(page=1, total_count=3, next_page=None, comments=comments))
+            parents.append(key)
+            return httpx.Response(200, json=sample(int(key)))
+
+        with httpx.Client(transport=httpx.MockTransport(route)) as client:
+            changed = sync.Api(client, 'example').changes(since)
+        self.assertEqual([p['number'] for p in changed], [1, 2, 4])
+        self.assertEqual(parents, ['4'])
 
     def test_missing_or_duplicate_rows_rejected(self):
         for posts in [[sample()], [sample(), sample()]]:
