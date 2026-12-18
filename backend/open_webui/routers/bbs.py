@@ -1,8 +1,12 @@
-"""Explicit plaintext board for verified, interactive accounts only."""
+"""Public plaintext board with a separate, short-lived moderator login."""
 
 import asyncio
+import hashlib
 import logging
 import os
+import secrets
+from dataclasses import dataclass
+from time import monotonic
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
@@ -12,11 +16,16 @@ from open_webui.bbs import web
 from open_webui.bbs.local import Local
 from open_webui.bbs.runtime import Board
 from open_webui.bbs.store import Store
-from open_webui.env import DATA_DIR, UVICORN_WORKERS
+from open_webui.config import ENABLE_PASSWORD_AUTH
+from open_webui.env import DATA_DIR, UVICORN_WORKERS, WEBUI_AUTH_TRUSTED_EMAIL_HEADER
+from open_webui.models.auths import Auths
 from open_webui.models.users import Users
+from open_webui.routers.auths import signin_rate_limiter
 from open_webui.utils.answer_queue import answers
-from open_webui.utils.auth import get_human_user
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
+from open_webui.utils.auth import verify_password
+from open_webui.utils.local_accounts import LoginName, local_address
+from open_webui.utils.mfa import get_mfa_config
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictBool, model_validator
 
 log = logging.getLogger(__name__)
 
@@ -43,12 +52,34 @@ async def start(authenticated):
         return None
 
 
-class PrivateRoute(APIRoute):
+async def check_request(request: Request):
+    # Do not let unrelated sites use a visitor's browser to reach a LAN-only board.
+    origin = request.headers.get('origin')
+    if request.headers.get('sec-fetch-site') in ('cross-site', 'same-site') or (
+        origin is not None and origin != str(request.base_url).rstrip('/')
+    ):
+        raise HTTPException(403, '同じサイトから操作してください。')
+    if request.method != 'GET':
+        if request.headers.get('content-type', '').partition(';')[0].strip().lower() != 'application/json':
+            raise HTTPException(415, 'JSON 形式で送信してください。')
+        # Limit the body before the JSON decoder sees it, including chunked requests.
+        size = 0
+        chunks = []
+        async for chunk in request.stream():
+            size += len(chunk)
+            if size > 64 * 1024:
+                raise HTTPException(413, '送信内容が大きすぎます。')
+            chunks.append(chunk)
+        request._body = b''.join(chunks)
+
+
+class BoardRoute(APIRoute):
     def get_route_handler(self):
         handler = super().get_route_handler()
 
         async def handle(request):
             try:
+                await check_request(request)
                 return await handler(request)
             except HTTPException:
                 raise
@@ -62,13 +93,11 @@ class PrivateRoute(APIRoute):
         return handle
 
 
-router = APIRouter(route_class=PrivateRoute)
+router = APIRouter(route_class=BoardRoute)
 Number = Annotated[int, Path(ge=1, le=2**53 - 1)]
 
 
-async def member(request: Request, response: Response, user=Depends(get_human_user)):
-    if user.role not in ('user', 'admin') or not request.headers.get('authorization', '').startswith('Bearer '):
-        raise HTTPException(403)
+async def public_board(request: Request, response: Response):
     board = getattr(request.app.state, 'bbs', None)
     if board is None:
         raise HTTPException(404, '掲示板は現在利用できません。')
@@ -76,10 +105,79 @@ async def member(request: Request, response: Response, user=Depends(get_human_us
     return board
 
 
-async def admin(board=Depends(member), user=Depends(get_human_user)):
-    if user.role != 'admin':
-        raise HTTPException(403)
-    return board
+class Login(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    username: LoginName
+    password: SecretStr = Field(min_length=1, max_length=4096)
+
+
+@dataclass(frozen=True)
+class AdminSession:
+    user_id: str
+    stamp: str | None
+    expires: float
+
+
+ADMIN_SECONDS = 15 * 60
+
+
+def digest(token: str) -> bytes:
+    return hashlib.sha256(token.encode()).digest()
+
+
+async def password_login_enabled():
+    # This endpoint cannot satisfy an additional factor or an identity proxy.
+    return ENABLE_PASSWORD_AUTH and not WEBUI_AUTH_TRUSTED_EMAIL_HEADER and not (await get_mfa_config()).ENABLE_MFA
+
+
+@router.post('/admin/login')
+async def login(form: Login, request: Request, board=Depends(public_board)):
+    if not await password_login_enabled():
+        raise HTTPException(403, '現在の認証設定では掲示板の管理にログインできません。')
+    address = local_address(form.username)
+    if await signin_rate_limiter.is_limited(request.app.state.redis, address):
+        raise HTTPException(429, 'しばらく待ってから再度ログインしてください。')
+    result = await Auths.authenticate_user(
+        address, lambda hashed: verify_password(form.password.get_secret_value(), hashed)
+    )
+    if not result or result[0].role != 'admin':
+        raise HTTPException(403, '管理者のユーザー名とパスワードを確認してください。')
+    user, auth = result
+    # The board runs in a single worker. Neither the key nor the session is written to disk.
+    sessions = board.admin_sessions
+    now = monotonic()
+    for key, session in list(sessions.items()):
+        if session.expires <= now:
+            del sessions[key]
+    token = secrets.token_urlsafe(32)
+    sessions[digest(token)] = AdminSession(user.id, auth.session_stamp, now + ADMIN_SECONDS)
+    return {'token': token, 'expires_in': ADMIN_SECONDS}
+
+
+async def admin(request: Request, board=Depends(public_board)):
+    key = digest(request.headers.get('x-bbs-admin', ''))
+    session = board.admin_sessions.get(key)
+    if session and session.expires > monotonic() and await password_login_enabled():
+        user = await Users.get_user_by_id(session.user_id)
+        auth = await Auths.get_auth_by_id(session.user_id)
+        if (
+            user
+            and user.role == 'admin'
+            and auth
+            and auth.active
+            and auth.session_stamp == session.stamp
+            and session.expires > monotonic()
+            and board.admin_sessions.get(key) is session
+        ):
+            return board
+    board.admin_sessions.pop(key, None)
+    raise HTTPException(401, '掲示板の管理にログインしてください。')
+
+
+@router.post('/admin/logout')
+async def logout(request: Request, board=Depends(admin)):
+    board.admin_sessions.pop(digest(request.headers['x-bbs-admin']), None)
+    return {'ok': True}
 
 
 class Form(BaseModel):
@@ -92,7 +190,6 @@ class Publication(Form):
     name: str = Field(default='', max_length=40)
     body: str = Field(min_length=1, max_length=4000)
     plaintext: StrictBool
-    confirm_plaintext: StrictBool = False
 
     @model_validator(mode='after')
     def explicit(self):
@@ -113,38 +210,23 @@ class Settings(Form):
 
 
 @router.get('/threads')
-async def threads(archive: bool = False, before: int = Query(0, ge=0, le=2**53 - 1), board=Depends(member)):
+async def threads(archive: bool = False, before: int = Query(0, ge=0, le=2**53 - 1), board=Depends(public_board)):
     return await asyncio.to_thread(board.store.threads, archive, before)
 
 
 @router.get('/threads/{thread_id}')
-async def thread(thread_id: Number, board=Depends(member)):
+async def thread(thread_id: Number, board=Depends(public_board)):
     return await asyncio.to_thread(board.store.thread, thread_id)
 
 
-def needs_notice(user) -> bool:
-    return user.encrypted_storage and not (user.settings and user.settings.bbs_plaintext_ack_v1)
-
-
-@router.get('/notice', dependencies=[Depends(member)])
-async def notice(user=Depends(get_human_user)):
-    return {'required': needs_notice(user)}
-
-
 @router.post('/posts')
-async def post(form: Publication, board=Depends(member), user=Depends(get_human_user)):
-    if needs_notice(user):
-        if not form.confirm_plaintext:
-            raise HTTPException(409, '画面を再読み込みし、投稿前の確認を行ってください。')
-        # Remember only the acknowledgement, independent of any post ID, content or timestamp.
-        if not await Users.update_user_settings_by_id(user.id, {'bbs_plaintext_ack_v1': True}):
-            raise HTTPException(503, '確認を保存できませんでした。もう一度お試しください。')
+async def post(form: Publication, board=Depends(public_board)):
     # Never forward account identifiers to the store, model, or embedding service.
     return await board.publish(thread_id=form.thread_id, title=form.title, name=form.name, body=form.body)
 
 
 @router.post('/search')
-async def search(form: Search, board=Depends(member)):
+async def search(form: Search, board=Depends(public_board)):
     return {'items': await board.search(form.query, form.semantic)}
 
 

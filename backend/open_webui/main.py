@@ -2580,6 +2580,7 @@ async def get_app_config(request: Request):
             'tether': ENABLE_WEBSOCKET_SUPPORT and (UVICORN_WORKERS == 1 or bool(REDIS_URL)),
             # Public: required by login/signup page pre-auth
             'auth': WEBUI_AUTH,
+            'bbs': getattr(app.state, 'bbs', None) is not None,
             'auth_trusted_header': bool(WEBUI_AUTH_TRUSTED_EMAIL_HEADER),
             'enable_signup_password_confirmation': ENABLE_SIGNUP_PASSWORD_CONFIRMATION,
             'enable_ldap': config.get('ldap.enable'),
@@ -2595,7 +2596,6 @@ async def get_app_config(request: Request):
             **(
                 {
                     'enable_system_load': ENABLE_SYSTEM_LOAD,
-                    'bbs': getattr(app.state, 'bbs', None) is not None,
                     'enable_api_keys': config.get('auth.enable_api_keys'),
                     'enable_password_change_form': config.get('ui.enable_password_change_form'),
                     'enable_version_update_check': ENABLE_VERSION_UPDATE_CHECK,

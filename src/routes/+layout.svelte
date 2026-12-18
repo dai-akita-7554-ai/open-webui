@@ -97,7 +97,13 @@
 	};
 
 	// handle frontend updates (https://svelte.dev/docs/kit/configuration#version)
-	beforeNavigate(async ({ willUnload, to }) => {
+	beforeNavigate(async ({ willUnload, from, to, cancel }) => {
+		// BBS and chat bootstrap independently, including on browser history navigation.
+		if (!willUnload && from && to && (from.route.id === '/bbs') !== (to.route.id === '/bbs')) {
+			cancel();
+			location.href = to.url.href;
+			return;
+		}
 		if (updated.current && !mfaManagement && !willUnload && to?.url) {
 			await unregisterServiceWorkers();
 			location.href = to.url.href;
@@ -912,6 +918,19 @@
 	};
 
 	onMount(async () => {
+		// Public board tabs never restore a chat session, open its socket or fetch account settings.
+		if ($page.route.id === '/bbs') {
+			const info = await getBackendConfig('', 'omit').catch(() => null);
+			await initI18n(info?.default_locale, info?.i18n ?? {});
+			if (info) {
+				config.set(info);
+				WEBUI_NAME.set(info.name);
+			}
+			document.getElementById('splash-screen')?.remove();
+			loaded = true;
+			return;
+		}
+
 		const originalFetch = window.fetch.bind(window);
 		stopTether = await initializeTether(originalFetch);
 		window.fetch = async (input, init) => {
@@ -1311,7 +1330,9 @@
 				<slot />
 			{/if}
 		</div>
-		<CommentsHost />
+		{#if $page.route.id !== '/bbs'}
+			<CommentsHost />
+		{/if}
 	</div>
 {/if}
 

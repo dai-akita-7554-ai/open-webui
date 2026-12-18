@@ -276,8 +276,9 @@ def staging_server(stage):
                     check_assets(client, stage)
                     assert client.get('/api/v1/vault/esa/status').status_code in (401, 403)
                     assert client.get('/api/v1/system-load').status_code in (401, 403)
-                    assert client.get('/api/v1/bbs/threads').status_code in (401, 403)
-                    assert client.get('/api/v1/bbs/notice').status_code in (401, 403)
+                    assert client.get('/api/config').raise_for_status().json()['features']['bbs']
+                    assert not client.get('/api/v1/bbs/threads').raise_for_status().json()['items']
+                    assert client.get('/api/v1/bbs/admin').status_code in (401, 403)
                     assert client.get('/api/v1/answer-queue').status_code in (401, 403)
                 yield url
             finally:
@@ -376,61 +377,42 @@ def test_load(page, encrypted):
     print('PASS: desktop and mobile load panel, graph and preference', encrypted, flush=True)
 
 
-def watch_bbs_notice(board):
-    events = []
-    # Cancel the first prompt, accept on retry. Record even unexpected dialogs.
-    decisions = iter((False, True))
+def watch_bbs(board, *, moderation=False):
+    failures = []
 
     def prompt(dialog):
-        events.append((dialog.type, dialog.message))
-        if next(decisions, False):
+        if moderation and dialog.type == 'confirm' and ('削除しますか' in dialog.message or '過去ログ' in dialog.message):
             dialog.accept()
-        else:
-            dialog.dismiss()
+            return
+        failures.append('unexpected dialog')
+        dialog.dismiss()
 
     def request(req):
-        if req.url.endswith('/api/v1/bbs/notice'):
-            events.append(req.method)
-        elif req.url.endswith('/api/v1/bbs/posts'):
-            data = req.post_data_json
-            events.append((req.method, data['plaintext'], data.get('confirm_plaintext', False)))
+        if any(path in req.url for path in ('/api/v1/auths/', '/api/v1/users/user/settings', '/ws/socket.io')):
+            failures.append('chat session bootstrap')
+        if '/api/v1/bbs/' not in req.url and not req.url.endswith('/api/config'):
+            return
+        path = req.url.split('/api/v1/bbs/', 1)[-1]
+        headers = req.all_headers()
+        if 'authorization' in headers or 'cookie' in headers:
+            failures.append('chat credentials')
+        if 'x-bbs-admin' in headers and (not path.startswith('admin') or path == 'admin/login'):
+            failures.append('unexpected admin credentials')
+        if path == 'notice':
+            failures.append('obsolete post notice')
 
     board.on('dialog', prompt)
     board.on('request', request)
-    return events
+    return failures
 
 
-def submit_first_bbs_post(board, url, user, events, thread_id=None):
-    api = '/api/v1/bbs'
-    item = board.get_by_test_id
-    encrypted = user['encrypted_storage']
+def submit_bbs_post(board):
     expect(board.locator('main')).not_to_contain_text('平文')
-    assert not events
-    with httpx.Client(base_url=url, trust_env=False, headers={'Authorization': 'Bearer ' + user['token']}) as client:
-        assert client.get(api + '/notice').raise_for_status().json() == {'required': encrypted}
-        if encrypted:
-            title = '' if thread_id else item('bbs-title').input_value()
-            body = item('bbs-body').input_value()
-            draft = dict(thread_id=thread_id, title=title, body=body, plaintext=True)
-            assert client.post(api + '/posts', json=draft).status_code == 409
-            with board.expect_event('dialog'):
-                item('bbs-submit').click()
-            expect(item('bbs-submit')).to_be_enabled()
-            expect(item('bbs-body')).to_have_value(body)
-            if not thread_id:
-                expect(item('bbs-title')).to_have_value(title)
-            prompt = ['GET', ('confirm', '暗号化アカウントでも投稿は平文で共有・保存されます。')]
-            assert events == prompt  # No browser POST on cancellation.
-            assert client.get(api + '/notice').raise_for_status().json() == {'required': True}
-        with board.expect_response('**/bbs/posts') as submitted:
-            item('bbs-submit').click()
-        assert submitted.value.ok
-        assert events == (prompt * 2 if encrypted else []) + [('POST', True, encrypted)]
-        events.clear()
-        assert client.get(api + '/notice').raise_for_status().json() == {'required': False}
-        for raw in ('false', 'true'):
-            settings = client.get('/api/v1/users/user/settings', params={'raw': raw}).raise_for_status()
-            assert 'bbs_plaintext_ack_v1' not in settings.text
+    with board.expect_response('**/bbs/posts') as submitted:
+        board.get_by_test_id('bbs-submit').click()
+    assert submitted.value.ok
+    data = submitted.value.request.post_data_json
+    assert data['plaintext'] is True and 'confirm_plaintext' not in data
 
 
 def test_bbs(page, url, admin, user, encrypted):
@@ -442,11 +424,11 @@ def test_bbs(page, url, admin, user, encrypted):
         link.click()
     board = tab.value
     board.set_default_timeout(12000)
-    events = watch_bbs_notice(board)
+    failures = watch_bbs(board)
     item = board.get_by_test_id
     expect(board.locator('h1')).to_have_text('BBS')
     expect(board.locator('main')).not_to_contain_text('平文')
-    expect(item('bbs-admin')).to_have_count(0)
+    expect(item('bbs-admin')).to_be_visible()
     if encrypted:
         expect(board.get_by_text('時計の仕組み 観測', exact=True)).to_be_visible()
     item('bbs-new').click()
@@ -454,7 +436,7 @@ def test_bbs(page, url, admin, user, encrypted):
     item('bbs-title').fill(title)
     body = '月の表面 <img src=x onerror=alert(1)>'
     item('bbs-body').fill(body)
-    submit_first_bbs_post(board, url, user, events)
+    submit_bbs_post(board)
     first = item('bbs-post-1')
     expect(first).to_contain_text('名無しさん')
     expect(first).to_contain_text(body)
@@ -463,28 +445,26 @@ def test_bbs(page, url, admin, user, encrypted):
     if encrypted:
         board.reload(wait_until='domcontentloaded')
     item('bbs-reply-1').click()
-    expect(board.locator('main')).not_to_contain_text('平文')
-    assert not events
+    expect(item('bbs-close')).to_have_count(0)
+    expect(item('bbs-delete-1')).to_have_count(0)
     expect(item('bbs-body')).to_have_value('>>1\n')
     item('bbs-name').fill('旅人')
     item('bbs-body').fill('>>1\n昼の月')
-    item('bbs-submit').click()
+    submit_bbs_post(board)
     expect(item('bbs-post-2')).to_contain_text('旅人')
     expect(item('bbs-post-2').get_by_text('>>1', exact=True)).to_have_attribute('href', '#p1')
-    assert events == (['GET'] if encrypted else []) + [('POST', True, False)]
-    events.clear()
     settings = dict(enabled=True, interval=3600, web=encrypted)
     with httpx.Client(base_url=url, trust_env=False, headers={'Authorization': 'Bearer ' + user['token']}) as client:
-        assert client.get(root).status_code == 403
-        assert client.put(root, json=settings).status_code == 403
+        assert client.get(root).status_code in (401, 403)
+        assert client.put(root, json=settings).status_code in (401, 403)
         thread = client.get(f'{api}/threads/{tid}').raise_for_status()
         assert thread.headers['cache-control'] == 'no-store'
         first, reply = thread.json()['posts']
         for post in (first, reply):
             assert set(post) == {'id', 'number', 'body', 'name', 'created', 'deleted', 'thread_id'}
         path = f"{root}/posts/{reply['id']}/delete"
-        assert client.post(path).status_code == 403
-        assert client.post(f'{root}/threads/{tid}/close').status_code == 403
+        assert client.post(path, json={}).status_code in (401, 403)
+        assert client.post(f'{root}/threads/{tid}/close', json={}).status_code in (401, 403)
         for invalid in ({'plaintext': False}, {'plaintext': True, 'resident_id': 1}, {}):
             response = client.post(api + '/posts', json=dict(title=title, body='TestAccount', **invalid))
             assert response.status_code == 422 and 'TestAccount' not in response.text
@@ -500,8 +480,8 @@ def test_bbs(page, url, admin, user, encrypted):
         assert search.value.request.post_data_json['semantic']
         item(f"bbs-result-{first['id']}").click()
         expect(item('bbs-post-1')).to_be_visible()
-        admin.post(path).raise_for_status()
-        admin.post(f'{root}/threads/{tid}/close').raise_for_status()
+        admin.post(path, json={}).raise_for_status()
+        admin.post(f'{root}/threads/{tid}/close', json={}).raise_for_status()
         assert client.post(api + '/posts', json=dict(thread_id=tid, body='終了', plaintext=True)).status_code == 422
         item('bbs-archive').click()
         item(f'bbs-thread-{tid}').click()
@@ -528,66 +508,127 @@ def test_bbs(page, url, admin, user, encrypted):
     expect(item('bbs-post-1')).to_contain_text('名無しさん')
     board.set_viewport_size({'width': 350, 'height': 650})
     assert board.evaluate('document.documentElement.scrollWidth <= innerWidth')
-    assert not events
+    assert not failures
     board.close()
     page.bring_to_front()
     print('PASS: BBS posting, search, archive, access boundaries, idle generation, web policy', encrypted, flush=True)
 
 
-def open_bbs(browser, url, token):
+def open_bbs(browser, url, token=None):
     page = browser.new_page(locale='ja-JP', viewport={'width': 1280, 'height': 860}, service_workers='block')
     page.route('**/*', lambda r: r.continue_() if r.request.url.startswith(url + '/') else r.abort())
-    page.add_init_script('if(window===top){localStorage.token=' + json.dumps(token) + ";localStorage.locale='ja-JP';}")
+    if token:
+        page.add_init_script('if(window===top){localStorage.token=' + json.dumps(token) + ';}')
+        page.context.add_cookies([dict(url=url, name='token', value=token, httpOnly=True)])
     page.set_default_timeout(10000)
     page.goto(url + '/bbs', wait_until='domcontentloaded')
     return page
 
 
-def test_bbs_first_reply(browser, url, admin):
-    # Another encrypted account must still confirm, even when first posting via a search result.
-    user = create_user(url, admin, 'replying', True)
-    page = open_bbs(browser, url, user['token'])
-    events = watch_bbs_notice(page)
+def login_bbs(page, credentials):
     item = page.get_by_test_id
+    expect(item('bbs-login')).to_be_visible()
+    expect(item('bbs-enabled')).to_have_count(0)
+    item('bbs-username').fill(credentials['username'])
+    item('bbs-password').fill(credentials['password'])
+    with page.expect_response('**/bbs/admin/login') as response:
+        item('bbs-login').click()
+    assert response.value.ok and response.value.headers['cache-control'] == 'no-store'
+    assert 'set-cookie' not in response.value.all_headers()
+    session = response.value.json()
+    assert set(session) == {'token', 'expires_in'} and session['expires_in'] == 900
+    expect(item('bbs-enabled')).to_be_visible()
+    for value in (credentials['password'], session['token']):
+        assert not page.evaluate('s => JSON.stringify([localStorage, sessionStorage]).includes(s)', value)
+    return {'X-BBS-Admin': session['token']}
+
+
+def test_bbs_guest(browser, url, credentials):
+    page = open_bbs(browser, url)
+    failures = watch_bbs(page)
+    item = page.get_by_test_id
+    item('bbs-new').click()
+    item('bbs-title').fill('未ログインのスレッド')
+    item('bbs-body').fill('月の満ち欠け')
+    submit_bbs_post(page)
+    expect(item('bbs-post-1')).to_contain_text('月の満ち欠け')
+    page.reload(wait_until='domcontentloaded')
+    expect(item('bbs-post-1')).to_contain_text('名無しさん')
     item('bbs-search').click()
     item('bbs-query').fill('時計の仕組み 観測')
     item('bbs-find').click()
     page.get_by_role('link', name='時計の仕組み 観測 >>1').click()
     item('bbs-reply-1').click()
     item('bbs-body').fill('>>1\n時計を観察しました')
-    submit_first_bbs_post(page, url, user, events, int(re.search(r'thread=(\d+)', page.url)[1]))
+    submit_bbs_post(page)
     expect(item('bbs-post-2')).to_contain_text('時計を観察しました')
+    expect(item('bbs-close')).to_have_count(0)
+    item('bbs-admin').click()
+    headers = login_bbs(page, credentials)
+    assert page.evaluate('localStorage.getItem("token")') is None
+    assert page.request.get(url + '/api/v1/auths/').status in (401, 403)
+    root = '/api/v1/bbs/admin'
+    with httpx.Client(base_url=url, trust_env=False) as client:
+        token = headers['X-BBS-Admin']
+        assert client.get('/api/v1/auths/', headers={'Authorization': 'Bearer ' + token}).status_code in (401, 403)
+        assert client.get(root).status_code in (401, 403)
+        # Revoke the token server-side while the user still has the management screen open.
+        client.post(root + '/logout', headers=headers, json={}).raise_for_status()
+        item('bbs-refresh').click()
+        expect(item('bbs-login')).to_be_visible()
+        expect(item('bbs-enabled')).to_have_count(0)
+    item('bbs-list').click()
+    expect(page.get_by_text('未ログインのスレッド', exact=True)).to_be_visible()
+    assert not failures
     page.context.close()
-    print('PASS: encrypted BBS confirmation isolated by account, first reply after search', flush=True)
+    print('PASS: guest BBS posting, search, replies, management without chat access, revocation', flush=True)
 
 
-def test_bbs_admin(browser, url, admin):
-    # Exercise a distinct account and browser context after the same board was used by both users.
-    assert admin.get('/api/v1/bbs/notice').raise_for_status().json() == {'required': False}
-    page = open_bbs(browser, url, admin.headers['Authorization'].removeprefix('Bearer '))
+def test_bbs_admin(browser, url, admin, credentials):
+    # Even a chat admin needs a separate BBS sign-in. Keep the original chat session intact.
+    root = '/api/v1/bbs/admin'
+    token = admin.headers['Authorization'].removeprefix('Bearer ')
+    assert admin.get(root).status_code in (401, 403)
+    assert admin.get(root, headers={'X-BBS-Admin': token}).status_code in (401, 403)
+    page = open_bbs(browser, url, token)
+    failures = watch_bbs(page, moderation=True)
     item = page.get_by_test_id
     item('bbs-admin').click()
+    item('bbs-username').fill(credentials['username'])
+    item('bbs-password').fill(secrets.token_urlsafe(32))
+    with page.expect_response('**/bbs/admin/login') as rejected:
+        item('bbs-login').click()
+    assert rejected.value.status in (401, 403)
+    login_bbs(page, credentials)
+    page.reload(wait_until='domcontentloaded')
+    headers = login_bbs(page, credentials)
     expect(item('bbs-enabled')).not_to_be_checked()
     expect(item('bbs-interval')).to_have_value('0')
     item('bbs-interval').fill('10')
     item('bbs-save').click()
     expect(page.get_by_text('保存しました。', exact=True)).to_be_visible()
-    assert admin.get('/api/v1/bbs/admin').raise_for_status().json()['interval'] == 10
+    assert admin.get(root, headers=headers).raise_for_status().json()['interval'] == 10
     item('bbs-list').click()
     page.get_by_text('時計の仕組み 検索', exact=True).click()
-    page.on('dialog', lambda d: d.accept())
     item('bbs-delete-1').click()
     expect(item('bbs-post-1')).not_to_contain_text('時の流れ')
     item('bbs-close').click()
     expect(item('bbs-submit')).to_have_count(0)
-    page.evaluate('localStorage.removeItem("token")')
-    page.evaluate('window.dispatchEvent(new Event("storage"))')
-    page.wait_for_url(lambda value: '/bbs' not in value.split('?')[0])
+    with page.expect_response('**/bbs/admin/logout') as logout:
+        item('bbs-logout').click()
+    assert logout.value.ok
+    assert admin.get(root, headers=headers).status_code in (401, 403)
+    assert page.evaluate('localStorage.getItem("token")') == token
+    assert page.request.get(url + '/api/v1/auths/').ok
+    item('bbs-admin').click()
+    expect(item('bbs-login')).to_be_visible()
+    expect(item('bbs-enabled')).to_have_count(0)
+    assert not failures
     page.context.close()
     print('PASS: BBS admin, moderation and logout', flush=True)
 
 
-def test_wait(page, field, admin, encrypted):
+def test_wait(page, field, admin, bbs_admin, encrypted):
     def block(index):
         return admin.post(
             '/api/chat/completions',
@@ -626,7 +667,7 @@ def test_wait(page, field, admin, encrypted):
             assert (load['generating'], load['waiting']) == (2, 1)
             bbs_calls.clear()
             settings = dict(enabled=True, interval=0, web=False)
-            admin.put('/api/v1/bbs/admin', json=settings).raise_for_status()
+            bbs_admin.put('/api/v1/bbs/admin', json=settings).raise_for_status()
             other = page.evaluate("""async () => (await fetch('/api/v1/answer-queue', {
                 headers: {Authorization: 'Bearer ' + localStorage.token, 'X-Answer-Id': 'gate-2'}
             })).json()""")
@@ -643,7 +684,7 @@ def test_wait(page, field, admin, encrypted):
                     page.wait_for_timeout(900)
             assert not bbs_calls
             settings['enabled'] = False
-            admin.put('/api/v1/bbs/admin', json=settings).raise_for_status()
+            bbs_admin.put('/api/v1/bbs/admin', json=settings).raise_for_status()
             finish[0].set()
             assert started[2].wait(8)
             expect(notice).to_contain_text('次はあなたの番', timeout=7000)
@@ -852,15 +893,15 @@ def create_user(url, admin, name, encrypted):
         json=dict(username=name, name=name, password=password, role='user', encrypted_storage=encrypted),
     ).raise_for_status()
     with httpx.Client(base_url=url, trust_env=False) as client:
-        user = (
-            client.post('/api/v1/auths/signin', json=dict(username=name, password=password)).raise_for_status().json()
-        )
+        credentials = dict(username=name, password=password)
+        assert client.post('/api/v1/bbs/admin/login', json=credentials).status_code in (401, 403)
+        user = client.post('/api/v1/auths/signin', json=credentials).raise_for_status().json()
     if user['role'] != 'user' or user['encrypted_storage'] != encrypted:
         raise RuntimeError('Invalid fixture user')
     return user
 
 
-def exercise(browser, url, admin, encrypted):
+def exercise(browser, url, admin, bbs_admin, encrypted):
     name = 'encrypted' if encrypted else 'ordinary'
     user = create_user(url, admin, name, encrypted)
     with httpx.Client(base_url=url, trust_env=False, headers={'Authorization': 'Bearer ' + user['token']}) as client:
@@ -921,7 +962,7 @@ def exercise(browser, url, admin, encrypted):
         raise RuntimeError('Unexpected tab icon dimensions')
 
     test_load(page, encrypted)
-    test_bbs(page, url, admin, user, encrypted)
+    test_bbs(page, url, bbs_admin, user, encrypted)
     if not encrypted:
         # The empty chat renders a different composer from an existing thread.
         first_toggle = page.get_by_test_id('esa-control').filter(visible=True).first.get_by_role('checkbox')
@@ -992,7 +1033,7 @@ def exercise(browser, url, admin, encrypted):
         'このチャットの右上にある「ロック」はどういうものですか？',
         '別のタブや端末は個別に' if encrypted else '暗号化チャット専用',
     )
-    test_wait(page, field, admin, encrypted)
+    test_wait(page, field, admin, bbs_admin, encrypted)
     upload = (
         page.locator('main input[type=file]').last if encrypted else page.locator('input[type=file][multiple]').last
     )
@@ -1033,11 +1074,9 @@ if __name__ == '__main__':
         )
         try:
             with httpx.Client(base_url=url, trust_env=False) as admin:
+                credentials = dict(username='testadmin', password=secrets.token_urlsafe(32))
                 account = (
-                    admin.post(
-                        '/api/v1/auths/signup',
-                        json=dict(username='testadmin', name='Test', password=secrets.token_urlsafe(32)),
-                    )
+                    admin.post('/api/v1/auths/signup', json=dict(name='Test', **credentials))
                     .raise_for_status()
                     .json()
                 )
@@ -1053,9 +1092,15 @@ if __name__ == '__main__':
                     '/api/v1/models/create',
                     json=dict(id=MODEL, name=MODEL, meta={}, params={'system': MODEL_SYSTEM}, access_grants=[grant]),
                 ).raise_for_status()
-                for encrypted in (False, True):
-                    exercise(browser, url, admin, encrypted)
-                test_bbs_first_reply(browser, url, admin)
-                test_bbs_admin(browser, url, admin)
+                with httpx.Client(base_url=url, trust_env=False) as bbs_admin:
+                    root = '/api/v1/bbs/admin'
+                    login = bbs_admin.post(root + '/login', json=credentials).raise_for_status()
+                    assert not bbs_admin.cookies
+                    bbs_admin.headers['X-BBS-Admin'] = login.json()['token']
+                    for encrypted in (False, True):
+                        exercise(browser, url, admin, bbs_admin, encrypted)
+                    bbs_admin.post(root + '/logout', json={}).raise_for_status()
+                test_bbs_guest(browser, url, credentials)
+                test_bbs_admin(browser, url, admin, credentials)
         finally:
             browser.close()

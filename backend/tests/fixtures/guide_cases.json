@@ -269,5 +269,16 @@
   {"id": 268, "question": "電子掲示板（BBS）はいつ登場したのですか？", "topic": null, "mode": "normal"},
   {"id": 269, "question": "学校の掲示板に投稿する際のマナーを教えて", "topic": null, "mode": "normal"},
   {"id": 270, "question": "Welcome to the Matrixって何ですか？", "topic": "bbs", "mode": "direct"},
-  {"id": 271, "question": "このチャットで電子掲示板の歴史を教えて", "topic": null, "mode": "normal"}
+  {"id": 271, "question": "このチャットで電子掲示板の歴史を教えて", "topic": null, "mode": "normal"},
+  {"id": 272, "question": "ログインせずにBBSの過去ログも検索できますか？", "topic": "bbs", "mode": "direct"},
+  {"id": 273, "question": "アカウントがなくても掲示板に返信できますか？", "topic": "bbs", "mode": "direct"},
+  {"id": 274, "question": "BBSって以前の投稿も誰でも読めるの？", "topic": "bbs", "mode": "direct"},
+  {"id": 275, "question": "/bbsを直接開くにはログインが必要ですか？", "topic": "bbs", "mode": "direct"},
+  {"id": 276, "question": "BBSの「管理」に入るとチャットにもログインしますか？", "topic": "bbs", "mode": "direct"},
+  {"id": 277, "question": "掲示板の管理画面を再読み込みしたら、またパスワードが必要ですか？", "topic": "bbs", "mode": "direct"},
+  {"id": 278, "question": "BBSはログインなしでスレを立てられる？", "topic": "bbs", "mode": "direct"},
+  {"id": 279, "question": "BBSの管理者向けにログイン手順の例文を書いて", "topic": null, "mode": "normal"},
+  {"id": 280, "question": "この掲示板の投稿を英訳してください", "topic": null, "mode": "normal"},
+  {"id": 281, "question": "学校の掲示板をログイン制にする利点は何ですか？", "topic": null, "mode": "normal"},
+  {"id": 282, "question": "ログインなしでBBSに書き込める機能を実装するには？", "topic": null, "mode": "normal"}
 ]

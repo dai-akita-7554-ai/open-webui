@@ -350,7 +350,6 @@ class AuthsTable:
         db: AsyncSession | None = None,
     ) -> tuple[UserModel, AuthModel] | None:
         """Verify email + password credentials and return the matching user."""
-        log.info('authenticate_user: %s', email)
         resolved = await Users.get_user_by_email(email, db=db)
         if not resolved:
             await verify_password(PLACEHOLDER_HASH)

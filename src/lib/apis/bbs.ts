@@ -37,25 +37,35 @@ export type BoardAdmin = {
 export class LostSession extends Error {}
 export class BoardError extends Error {}
 
+export function requiresBoardAdmin(path: string) {
+	return path === '/admin' || (path.startsWith('/admin/') && path !== '/admin/login');
+}
+
 // Never put a search term or post in a URL, logs, or client-side storage.
 export async function boardRequest<T>(
-	token: string,
+	adminToken: string,
 	path: string,
 	signal: AbortSignal,
 	data?: unknown,
 	method: 'GET' | 'POST' | 'PUT' = data === undefined ? 'GET' : 'POST'
 ): Promise<T> {
-	if (!token || localStorage.token !== token) throw new LostSession();
+	const headers: Record<string, string> = {};
+	if (method !== 'GET') headers['Content-Type'] = 'application/json';
+	if (requiresBoardAdmin(path)) {
+		if (!adminToken) throw new LostSession();
+		headers['X-BBS-Admin'] = adminToken;
+	}
 	const response = await fetch(WEBUI_API_BASE_URL + '/bbs' + path, {
 		method,
-		headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+		headers,
+		credentials: 'omit',
 		signal,
 		body: data === undefined ? undefined : JSON.stringify(data),
 		cache: 'no-store',
 		redirect: 'error',
 		referrerPolicy: 'no-referrer'
 	});
-	if (response.status === 401 || response.status === 403 || localStorage.token !== token) {
+	if (requiresBoardAdmin(path) && (response.status === 401 || response.status === 403)) {
 		throw new LostSession();
 	}
 	if (!response.ok) {

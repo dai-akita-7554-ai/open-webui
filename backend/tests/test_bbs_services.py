@@ -2,8 +2,10 @@
 
 import json
 import unittest
-from unittest.mock import AsyncMock, patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
 
+import httpx
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 from open_webui.bbs import local
@@ -128,36 +130,6 @@ class PublicTests(unittest.IsolatedAsyncioTestCase):
 
 
 class PrivacyTests(unittest.IsolatedAsyncioTestCase):
-    async def test_bbs_session_authorized_without_correlatable_user_activity(self):
-        import asyncio
-        from types import SimpleNamespace
-
-        from fastapi import BackgroundTasks, HTTPException, Request, Response
-        from open_webui.utils import auth
-
-        user = SimpleNamespace(id='test-user', role='user', encrypted_storage=True)
-        scope = dict(type='http', app=SimpleNamespace(state=SimpleNamespace()), method='POST', headers=[])
-        credentials = SimpleNamespace(credentials='mock')
-        with (
-            patch.object(auth, 'decode_token', return_value={'id': user.id}),
-            patch.object(auth, 'is_valid_token', new_callable=AsyncMock, return_value=True),
-            patch.object(auth.Users, 'get_user_by_id', new_callable=AsyncMock, return_value=user),
-            patch.object(auth.Users, 'update_last_active_by_id', new_callable=AsyncMock) as active,
-        ):
-            for path in ('/api/v1/bbs/posts', '/api/v1/bbs/search'):
-                request = Request(dict(scope, path=path))
-                result = await auth.get_current_user(request, Response(), BackgroundTasks(), credentials)
-                self.assertIs(await auth.get_human_user(request, result), user)
-            await asyncio.sleep(0)
-            active.assert_not_called()
-            # Encrypted chat writes must still be rejected and other account routes stay unchanged.
-            with self.assertRaises(HTTPException):
-                auth.check_storage_route(Request(dict(scope, path='/api/v1/chats/new')), user)
-            request = Request(dict(scope, path='/api/v1/users/preferences'))
-            await auth.get_current_user(request, Response(), BackgroundTasks(), credentials)
-            await asyncio.sleep(0)
-            active.assert_awaited_once_with(user.id)
-
     async def test_disabled_startup_never_creates_a_database_or_client(self):
         from open_webui.routers import bbs
 
@@ -173,50 +145,145 @@ class PrivacyTests(unittest.IsolatedAsyncioTestCase):
             db.assert_not_called()
             model.assert_not_called()
 
-    async def test_notice_is_private_and_bound_to_the_encrypted_account(self):
-        from types import SimpleNamespace
-
-        from fastapi import HTTPException
+    async def test_legacy_acknowledgement_remains_private(self):
         from open_webui.models.users import UserSettings
+
+        for value in (True, False, None, 'true', 1):
+            settings = UserSettings(bbs_plaintext_ack_v1=value, ui={'theme': 'dark'})
+            self.assertEqual(settings.model_dump(exclude_unset=True), {'ui': {'theme': 'dark'}})
+
+
+class AccessTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        from fastapi import FastAPI
         from open_webui.routers import bbs
 
-        board = SimpleNamespace(publish=AsyncMock())
-        account = SimpleNamespace(id='fixture', encrypted_storage=True, settings=None)
-        fields = dict(thread_id=3, title='', name='', body='確認テスト')
-        form = bbs.Publication(**fields, plaintext=True)
-        self.assertEqual(await bbs.notice(account), {'required': True})
-        with patch.object(bbs.Users, 'update_user_settings_by_id', new_callable=AsyncMock) as save:
-            with self.assertRaises(HTTPException) as denied:
-                await bbs.post(form, board, account)
-            self.assertEqual(denied.exception.status_code, 409)
-            save.assert_not_awaited()
-            board.publish.assert_not_awaited()
+        self.bbs = bbs
+        self.app = FastAPI()
+        self.app.state.redis = None
+        self.app.include_router(bbs.router)
+        self.board = self.app.state.bbs = SimpleNamespace(
+            admin_sessions={},
+            store=SimpleNamespace(threads=Mock(return_value={'items': []}), thread=Mock(return_value={'posts': []})),
+            publish=AsyncMock(return_value={'id': 1}),
+            search=AsyncMock(return_value=[]),
+            status=AsyncMock(return_value={'enabled': False}),
+            moderate=AsyncMock(),
+            configure=AsyncMock(),
+        )
+        self.client = httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app), base_url='https://example.invalid')
+        self.addAsyncCleanup(self.client.aclose)
+        self.user = SimpleNamespace(id='fixture', role='admin')
+        self.auth = SimpleNamespace(active=True, session_stamp='original')
+        self.credentials = {'username': 'testadmin', 'password': ' synthetic passphrase '}
+        self.mfa = SimpleNamespace(ENABLE_MFA=False)
+        self.enterContext(patch.object(bbs, 'ENABLE_PASSWORD_AUTH', True))
+        self.enterContext(patch.object(bbs, 'WEBUI_AUTH_TRUSTED_EMAIL_HEADER', None))
+        self.enterContext(patch.object(bbs, 'get_mfa_config', return_value=self.mfa))
+        self.limited = self.enterContext(patch.object(bbs.signin_rate_limiter, 'is_limited', return_value=False))
+        self.authenticate = self.enterContext(
+            patch.object(bbs.Auths, 'authenticate_user', return_value=(self.user, self.auth))
+        )
+        self.users = self.enterContext(patch.object(bbs.Users, 'get_user_by_id', return_value=self.user))
+        self.get_auth = self.enterContext(patch.object(bbs.Auths, 'get_auth_by_id', return_value=self.auth))
 
-            confirmed = bbs.Publication(**fields, plaintext=True, confirm_plaintext=True)
-            save.return_value = None
-            with self.assertRaises(HTTPException) as failed:
-                await bbs.post(confirmed, board, account)
-            self.assertEqual(failed.exception.status_code, 503)
-            board.publish.assert_not_awaited()
+    async def test_guest_requests_do_not_use_accounts(self):
+        for path in ('/threads', '/threads?archive=true', '/threads/1'):
+            result = await self.client.get(path)
+            self.assertEqual(result.status_code, 200)
+            self.assertEqual(result.headers['cache-control'], 'no-store')
+        for semantic in (True, False):
+            result = await self.client.post('/search', json={'query': '時計', 'semantic': semantic})
+            self.assertEqual(result.status_code, 200)
+        for thread_id, title in ((None, '時計'), (3, '')):
+            fields = dict(thread_id=thread_id, title=title, name='', body='観測')
+            result = await self.client.post('/posts', json=dict(fields, plaintext=True))
+            self.assertEqual(result.status_code, 200)
+            self.board.publish.assert_awaited_with(**fields)
+        self.assertEqual((await self.client.get('/notice')).status_code, 404)
+        self.authenticate.assert_not_called()
+        self.users.assert_not_called()
+        self.get_auth.assert_not_called()
+        self.app.state.bbs = None
+        self.assertEqual((await self.client.get('/threads')).status_code, 404)
+        self.assertEqual((await self.client.post('/admin/login', json=self.credentials)).status_code, 404)
+        self.authenticate.assert_not_called()
 
-            save.reset_mock()
-            save.return_value = account
-            await bbs.post(confirmed, board, account)
-            save.assert_awaited_once_with('fixture', {'bbs_plaintext_ack_v1': True})
-            board.publish.assert_awaited_once_with(**fields)
-            account.settings = UserSettings(**save.await_args.args[1], ui={'theme': 'dark'})
-            self.assertEqual(await bbs.notice(account), {'required': False})
-            self.assertEqual(account.settings.model_dump(), {'ui': {'theme': 'dark'}})
-            # A generic settings patch cannot set or clear the private marker.
-            for value in (True, False, None, 'true', 1):
-                patch_settings = UserSettings(bbs_plaintext_ack_v1=value)
-                self.assertEqual(patch_settings.model_dump(exclude_unset=True), {})
-                self.assertEqual(patch_settings.bbs_plaintext_ack_v1, value is True)
-            await bbs.post(form, board, account)
-            save.assert_awaited_once()
-            account.encrypted_storage = False
-            account.settings = None
-            self.assertEqual(await bbs.notice(account), {'required': False})
-            await bbs.post(form, board, account)
-            save.assert_awaited_once()
-            self.assertEqual(board.publish.await_count, 3)
+    async def test_reject_cross_origin_and_invalid_input_without_echo(self):
+        for headers in ({'Origin': 'https://other.invalid'}, {'Origin': 'null'}, {'Sec-Fetch-Site': 'cross-site'}):
+            self.assertEqual((await self.client.get('/threads', headers=headers)).status_code, 403)
+            response = await self.client.post('/admin/login', headers=headers, json=self.credentials)
+            self.assertEqual(response.status_code, 403)
+        self.assertEqual((await self.client.post('/posts', data={'body': 'example'})).status_code, 415)
+        self.assertEqual((await self.client.post('/posts', json={'body': 'x' * 65536})).status_code, 413)
+        self.board.publish.assert_not_called()
+        response = await self.client.post('/admin/login', json={**self.credentials, 'extra': True})
+        self.assertEqual(response.status_code, 422)
+        self.assertNotIn('passphrase', response.text)
+        self.authenticate.assert_not_called()
+
+    async def test_every_management_operation_requires_dedicated_login(self):
+        for headers in ({}, {'Authorization': 'Bearer fixture', 'Cookie': 'token=fixture'}, {'X-BBS-Admin': 'invalid'}):
+            for method, path, body in (
+                ('GET', '/admin', None),
+                ('PUT', '/admin', {'enabled': False, 'web': False, 'interval': 0}),
+                ('POST', '/admin/posts/1/delete', {}),
+                ('POST', '/admin/threads/1/close', {}),
+                ('POST', '/admin/logout', {}),
+            ):
+                result = await self.client.request(method, path, json=body, headers=headers)
+                self.assertEqual(result.status_code, 401)
+        self.board.status.assert_not_called()
+        self.board.moderate.assert_not_called()
+        self.board.configure.assert_not_called()
+
+    async def test_admin_disabled_and_denied(self):
+        async def attempt():
+            return (await self.client.post('/admin/login', json=self.credentials)).status_code
+
+        with patch.object(self.bbs, 'ENABLE_PASSWORD_AUTH', False):
+            self.assertEqual(await attempt(), 403)
+        with patch.object(self.bbs, 'WEBUI_AUTH_TRUSTED_EMAIL_HEADER', 'test'):
+            self.assertEqual(await attempt(), 403)
+        self.mfa.ENABLE_MFA = True
+        self.assertEqual(await attempt(), 403)
+        self.mfa.ENABLE_MFA = False
+        self.limited.return_value = True
+        self.assertEqual(await attempt(), 429)
+        self.authenticate.assert_not_called()
+        self.limited.return_value = False
+        for role in ('pending', 'user'):
+            self.user.role = role
+            self.assertEqual(await attempt(), 403)
+        self.authenticate.return_value = None
+        self.assertEqual(await attempt(), 403)
+        self.assertFalse(self.board.admin_sessions)
+
+    async def test_admin_expires_and_is_revocable(self):
+        async def login():
+            result = await self.client.post('/admin/login', json=self.credentials)
+            self.assertEqual(result.status_code, 200)
+            self.assertNotIn('set-cookie', result.headers)
+            self.assertEqual(result.headers['cache-control'], 'no-store')
+            self.assertEqual(result.json()['expires_in'], 900)
+            return {'X-BBS-Admin': result.json()['token']}
+
+        first = await login()
+        second = await login()
+        self.assertNotEqual(first, second)
+        self.assertEqual((await self.client.post('/admin/logout', json={}, headers=first)).status_code, 200)
+        self.assertEqual((await self.client.get('/admin', headers=first)).status_code, 401)
+        self.assertEqual((await self.client.get('/admin', headers=second)).status_code, 200)
+        with patch.object(self.bbs, 'monotonic', return_value=self.bbs.monotonic() + 901):
+            self.assertEqual((await self.client.get('/admin', headers=second)).status_code, 401)
+        for obj, attr, value in (
+            (self.auth, 'session_stamp', 'changed'),
+            (self.auth, 'active', False),
+            (self.user, 'role', 'user'),
+            (self.mfa, 'ENABLE_MFA', True),
+        ):
+            headers = await login()
+            with patch.object(obj, attr, value):
+                self.assertEqual((await self.client.get('/admin', headers=headers)).status_code, 401)
+            self.assertEqual((await self.client.get('/admin', headers=headers)).status_code, 401)
+        self.assertFalse(self.board.admin_sessions)

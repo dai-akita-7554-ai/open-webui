@@ -2,9 +2,10 @@
 	import { onDestroy, tick } from 'svelte';
 	import { beforeNavigate, goto } from '$app/navigation';
 	import { page } from '$app/stores';
-	import { config, user, WEBUI_NAME } from '$lib/stores';
+	import { config, WEBUI_NAME } from '$lib/stores';
 	import {
 		boardRequest,
+		requiresBoardAdmin,
 		BoardError,
 		LostSession,
 		type BoardAdmin,
@@ -15,8 +16,11 @@
 
 	type View = 'list' | 'thread' | 'new' | 'archive' | 'search' | 'admin';
 	type Result = Post & { title: string };
-	const token = localStorage.token;
-	let expired = false;
+	let username = '';
+	let password = '';
+	let adminToken = '';
+	let adminUntil = 0;
+	let expiryTimer: ReturnType<typeof setTimeout>;
 	let main: HTMLElement;
 	let textarea: HTMLTextAreaElement;
 	let view: View = 'list';
@@ -36,12 +40,10 @@
 	let settings = { enabled: false, web: false, interval: 0 };
 	let saved = false;
 	let error = '';
-	let pending: AbortController | null = null;
+	let pending: { controller: AbortController; admin: boolean } | null = null;
 	let writing = false;
 
-	$: admin = $user?.role === 'admin';
-	$: allowed = !expired && token && $config?.features?.bbs && (admin || $user?.role === 'user');
-	$: if (!expired && (!token || !$user)) leave();
+	$: allowed = $config?.features?.bbs;
 	// Only a route/query change loads new data. An in-thread anchor must preserve the draft.
 	$: route = $page.url.search;
 	$: if (allowed) visit(route);
@@ -64,26 +66,68 @@
 	const pageLink = (archive: boolean, cursor: number) =>
 		'/bbs?view=' + (archive ? 'archive' : 'list') + '&before=' + cursor;
 
-	function leave() {
-		expired = true;
-		cancel();
-		// A fresh navigation also clears the previous account's data from this tab.
-		location.replace(localStorage.token ? '/' : '/auth?redirect=%2Fbbs');
+	function clearAdmin() {
+		clearTimeout(expiryTimer);
+		if (pending?.admin) cancel();
+		adminToken = username = password = '';
+		adminUntil = 0;
+		stats = null;
+		saved = false;
+		settings = { enabled: false, web: false, interval: 0 };
 	}
 
-	function checkSession() {
-		if (token !== localStorage.token) leave();
+	function checkExpiry() {
+		if (adminToken && Date.now() >= adminUntil) clearAdmin();
+	}
+
+	function login() {
+		if (pending || adminToken || !username.trim() || !password) return;
+		run<{ token: string; expires_in: number }>(
+			'/admin/login',
+			({ token, expires_in }) => {
+				if (!token || !Number.isFinite(expires_in) || expires_in <= 0) {
+					error = 'ログインできませんでした。';
+					return;
+				}
+				username = '';
+				adminToken = token;
+				const duration = Math.min(expires_in, 900) * 1000;
+				adminUntil = Date.now() + duration;
+				expiryTimer = setTimeout(clearAdmin, duration);
+				refresh();
+			},
+			{ username: username.trim(), password },
+			'POST'
+		);
+		password = '';
+	}
+
+	async function logout() {
+		if (pending || !adminToken) return;
+		const token = adminToken;
+		clearAdmin();
+		error = '';
+		try {
+			await boardRequest(token, '/admin/logout', AbortSignal.timeout(10000), {});
+		} catch (e) {
+			if (!(e instanceof LostSession) && !adminToken) {
+				error = 'このタブの管理を終了しました。サーバーでの終了を確認できませんでした。';
+			}
+		}
 	}
 
 	function cancel() {
-		pending?.abort();
+		pending?.controller.abort();
 		pending = null;
 		writing = false;
 	}
 
-	onDestroy(cancel);
+	onDestroy(() => {
+		cancel();
+		clearAdmin();
+	});
 	beforeNavigate(({ cancel: prevent }) => {
-		if (!expired && writing) prevent();
+		if (writing) prevent();
 	});
 
 	async function run<T>(
@@ -93,22 +137,26 @@
 		method?: 'PUT' | 'POST'
 	) {
 		if (pending || !allowed) return;
+		checkExpiry();
 		error = '';
 		saved = false;
-		writing = method !== undefined || path === '/notice';
-		const task = new AbortController();
+		writing = method !== undefined;
+		const task = {
+			controller: new AbortController(),
+			admin: path === '/admin/login' || requiresBoardAdmin(path)
+		};
 		pending = task;
-		const timer = setTimeout(() => task.abort(), 45000);
+		const timer = setTimeout(() => task.controller.abort(), 45000);
 		try {
-			const result = await boardRequest<T>(token, path, task.signal, data, method);
-			if (token !== localStorage.token) throw new LostSession();
+			const result = await boardRequest<T>(adminToken, path, task.controller.signal, data, method);
+			checkExpiry();
 			if (pending !== task) return;
 			pending = null;
 			writing = false;
 			update(result);
 		} catch (e) {
 			if (pending !== task) return;
-			if (e instanceof LostSession) return leave();
+			if (e instanceof LostSession) return clearAdmin();
 			error =
 				e instanceof BoardError
 					? e.message
@@ -134,17 +182,16 @@
 		const section = params.get('view');
 		view = threadId
 			? 'thread'
-			: section === 'admin' && admin
-				? 'admin'
-				: section === 'new' || section === 'archive' || section === 'search'
-					? section
-					: 'list';
+			: section === 'admin' || section === 'new' || section === 'archive' || section === 'search'
+				? section
+				: 'list';
 		thread = null;
 		threads = [];
 		posts = [];
 		next = null;
 		stats = null;
 		saved = false;
+		username = password = '';
 		title = name = body = error = '';
 		if (main) main.scrollTop = 0;
 		refresh();
@@ -162,7 +209,7 @@
 				posts = result.posts;
 				void focusPost(focus);
 			});
-		} else if (view === 'admin' && admin) {
+		} else if (view === 'admin' && adminToken) {
 			run<BoardAdmin>('/admin', showStatus);
 		} else if (view === 'list' || view === 'archive') {
 			run<{ items: Thread[]; next: number | null }>(
@@ -196,15 +243,6 @@
 	function submit() {
 		const opening = view === 'new';
 		if (!body.trim() || (opening ? !title.trim() : !thread || thread.closed)) return;
-		if (!$user?.encrypted_storage) return publish(opening, false);
-		// Check the account before sending any draft, even if another tab was open first.
-		run<{ required: boolean }>('/notice', ({ required }) => {
-			if (required && !confirm('暗号化アカウントでも投稿は平文で共有・保存されます。')) return;
-			publish(opening, required);
-		});
-	}
-
-	function publish(opening: boolean, confirmed: boolean) {
 		run<Post>(
 			'/posts',
 			(post) => {
@@ -218,15 +256,14 @@
 				title: opening ? title.trim() : '',
 				name: name.trim(),
 				body: body.trim(),
-				plaintext: true,
-				confirm_plaintext: confirmed
+				plaintext: true
 			},
 			'POST'
 		);
 	}
 
 	function moderate(post?: Post) {
-		if (!admin || !thread) return;
+		if (!adminToken || !thread) return;
 		const question = post
 			? post.number + ' 番の投稿を削除しますか？'
 			: 'このスレッドの受付を終了し、過去ログに移しますか？';
@@ -251,7 +288,7 @@
 	}
 
 	function save() {
-		if (!admin || !stats) return;
+		if (!adminToken || !stats) return;
 		run<BoardAdmin>(
 			'/admin',
 			(result) => {
@@ -264,7 +301,8 @@
 	}
 </script>
 
-<svelte:window on:storage={checkSession} on:pageshow={checkSession} on:focus={checkSession} />
+<svelte:window on:pagehide={clearAdmin} on:pageshow={checkExpiry} on:focus={checkExpiry} />
+<svelte:document on:visibilitychange={checkExpiry} />
 
 <svelte:head>
 	<title>BBS</title>
@@ -289,7 +327,7 @@
 	<div class="board">
 		<header>
 			<h1><a href="/bbs">BBS</a></h1>
-			<a class="back" href="/">← {$WEBUI_NAME}</a>
+			<a class="back" href="/" data-sveltekit-reload>← {$WEBUI_NAME}</a>
 		</header>
 		{#if allowed}
 			<nav aria-label="BBS">
@@ -311,11 +349,14 @@
 					data-testid="bbs-archive"
 					aria-current={view === 'archive' ? 'page' : undefined}>過去ログ</a
 				>
-				{#if admin}
-					<a
-						href="/bbs?view=admin"
-						data-testid="bbs-admin"
-						aria-current={view === 'admin' ? 'page' : undefined}>管理</a
+				<a
+					href="/bbs?view=admin"
+					data-testid="bbs-admin"
+					aria-current={view === 'admin' ? 'page' : undefined}>管理</a
+				>
+				{#if adminToken}
+					<button type="button" data-testid="bbs-logout" disabled={!!pending} on:click={logout}
+						>管理を終了</button
 					>
 				{/if}
 			</nav>
@@ -328,12 +369,14 @@
 						{:else if view === 'archive'}過去ログ
 						{:else}スレッド一覧{/if}
 					</h2>
-					<button
-						type="button"
-						data-testid="bbs-refresh"
-						disabled={!!pending}
-						on:click={() => refresh(0)}>更新</button
-					>
+					{#if view !== 'admin' || adminToken}
+						<button
+							type="button"
+							data-testid="bbs-refresh"
+							disabled={!!pending}
+							on:click={() => refresh(0)}>更新</button
+						>
+					{/if}
 				</div>
 			{/if}
 			{#if error}
@@ -376,7 +419,7 @@
 						<span>過去ログ</span>
 					{:else}
 						<a href="#composer">書き込む ↓</a>
-						{#if admin}
+						{#if adminToken}
 							<button
 								type="button"
 								class="subtle"
@@ -394,7 +437,7 @@
 							{#if !post.deleted}<bdi>{post.name || '名無しさん'}</bdi>{/if}
 							<time>{stamp(post.created)}</time>
 							{#if !post.deleted}
-								{#if admin}
+								{#if adminToken}
 									<button
 										class="subtle"
 										data-testid={'bbs-delete-' + post.number}
@@ -469,7 +512,37 @@
 						</article>
 					{/each}
 				{/if}
-			{:else if view === 'admin' && stats && admin}
+			{:else if view === 'admin' && !adminToken}
+				<form class="login" method="post" on:submit|preventDefault={login}>
+					<p class="muted">管理者ログインはこのタブで15分間有効です。</p>
+					<label class="field"
+						>ユーザー名<input
+							data-testid="bbs-username"
+							autocomplete="username"
+							autocapitalize="none"
+							spellcheck="false"
+							bind:value={username}
+							required
+							disabled={!!pending}
+						/></label
+					>
+					<label class="field"
+						>パスワード<input
+							data-testid="bbs-password"
+							type="password"
+							autocomplete="current-password"
+							bind:value={password}
+							required
+							disabled={!!pending}
+						/></label
+					>
+					<button
+						class="primary"
+						data-testid="bbs-login"
+						disabled={!!pending || !username.trim() || !password}>ログイン</button
+					>
+				</form>
+			{:else if view === 'admin' && stats && adminToken}
 				{@const days = stats.first
 					? Math.max(1, Math.min(30, (Date.now() / 1000 - stats.first) / 86400))
 					: 1}
@@ -850,6 +923,9 @@
 		margin: 1rem 0 2rem;
 		display: grid;
 		gap: 0.85rem;
+	}
+	.login {
+		max-width: 24rem;
 	}
 	label {
 		font-size: 0.88rem;

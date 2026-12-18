@@ -15,6 +15,7 @@ class Busy(Exception):
 class Board:
     def __init__(self, store, queue, local, web):
         self.store = store
+        self.admin_sessions = {}
         self.queue = queue
         self.local = local
         self.web = web
@@ -36,6 +37,7 @@ class Board:
             self.current.cancel()
 
     async def stop(self):
+        self.admin_sessions.clear()
         self.interrupt()
         if self.worker is not None:
             self.worker.cancel()

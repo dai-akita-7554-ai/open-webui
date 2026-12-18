@@ -1036,12 +1036,15 @@ export const getUsage = async (token: string = '') => {
 	return res;
 };
 
-export const getBackendConfig = async (token: string = '') => {
+export const getBackendConfig = async (
+	token: string = '',
+	credentials: RequestCredentials = 'include'
+) => {
 	let error = null;
 
 	const res = await fetch(`${WEBUI_BASE_URL}/api/config`, {
 		method: 'GET',
-		credentials: 'include',
+		credentials,
 		headers: {
 			'Content-Type': 'application/json',
 			...(token && { authorization: `Bearer ${token}` })
@@ -1069,7 +1072,7 @@ export const getBackendConfig = async (token: string = '') => {
 			try {
 				const probeRes = await fetch(`${WEBUI_BASE_URL}/api/config`, {
 					method: 'GET',
-					credentials: 'include',
+					credentials,
 					redirect: 'manual',
 					headers: { 'Content-Type': 'application/json' }
 				});

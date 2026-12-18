@@ -403,9 +403,6 @@ def check_storage_route(request, user):
     if not user.encrypted_storage or request.method in ('GET', 'HEAD', 'OPTIONS'):
         return
     path = request.scope['path']
-    # These shared plaintext endpoints cannot persist a chat, file, or unapproved identity.
-    if request.method == 'POST' and path in ('/api/v1/bbs/posts', '/api/v1/bbs/search'):
-        return
     if path.startswith(('/api/v1/vault/', '/api/v1/auths/', '/api/v1/users/')):
         return
     if user.role == 'admin' and not path.startswith((

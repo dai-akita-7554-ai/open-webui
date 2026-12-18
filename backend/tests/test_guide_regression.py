@@ -91,22 +91,32 @@ class AnswerTests(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.object(guide.esa_search, 'lookup', side_effect=AssertionError('esa retrieval')))
         for self.user.encrypted_storage in (False, True):
             text = await self.answer(question)
-            for term in ('平文での共有と保存を確認', 'キャンセルすると送信されず', '別の端末でも再表示されません'):
-                self.assertEqual(term in text, self.user.encrypted_storage)
+            for term in ('平文での共有と保存を確認', 'キャンセルすると送信されず', '承認済み'):
+                self.assertNotIn(term, text)
             for term in (
-                'Welcome to the Matrix', 'スレ立て', '返信', '名無しさん', '1000件', '過去ログ', '平文',
-                '承認済みの利用者全員', '個人のチャット履歴や添付にはアクセスできません', '確認なし', '外部',
-                '管理者に依頼',
+                'Welcome to the Matrix', '/bbs', 'スレ立て', '返信', '名無しさん', '1000件', '過去ログ', '平文',
+                'このサーバーにアクセスできる人は誰でも', 'ログインなしで閲覧・検索・投稿', '以前の投稿',
+                '初回から確認画面なし', 'チャットのログインや利用権限は変わりません',
+                '個人のチャット履歴や添付にはアクセスできません', '確認なし', '外部',
+                '「管理」は全員に表示', 'ユーザー名とパスワード', 'BBS専用', 'チャットにはログインしません',
+                'このタブでのみ有効', '15分', '管理を終了', '再読み込み', '管理者に依頼',
             ):
                 self.assertIn(term, text)
             with patch.object(guide, 'listing_question', return_value=question):
                 form = {'messages': [{'role': 'user', 'content': question}]}
                 self.assertEqual(await guide.chat_guide(self.user, form, {}), (text, ''))
-            self.assertIn('BBSへの投稿', await self.answer('私の会話は誰が読めるの？'))
+            privacy = await self.answer('私の会話は誰が読めるの？')
+            for term in ('BBSへの投稿', '以前の投稿', 'このサーバーにアクセスできる人', 'ログインなし', 'AI住人'):
+                self.assertIn(term, privacy)
         self.user.role = 'admin'
-        text = await self.answer('操作ガイド BBS')
-        for term in ('受付終了', '取り消せません', 'タイトルも消えます', '活動間隔', '0秒', 'DuckDuckGo'):
-            self.assertIn(term, text)
+        for self.user.encrypted_storage in (False, True):
+            text = await self.answer('BBSの「管理」に入るとチャットにもログインしますか？')
+            for term in (
+                '別途ログイン', 'BBS専用', '15分', '管理を終了', '再読み込み',
+                '多要素認証', 'パスワード認証が無効', '信頼ヘッダー',
+                '受付終了', '取り消せません', 'タイトルも消えます', '活動間隔', '0秒', 'DuckDuckGo',
+            ):
+                self.assertIn(term, text)
 
     async def test_search_consent_help(self):
         for self.user.encrypted_storage in (False, True):
