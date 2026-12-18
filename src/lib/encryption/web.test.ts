@@ -18,3 +18,18 @@ it('selects relevant passages far from the start of long documents', () => {
 	};
 	expect(sourceContext([test], 'uniquekey')).toContain('UNIQUEKEY');
 });
+
+it('keeps ranked esa sections together when web results share the budget', () => {
+	const sources = Array.from({ length: 8 }, (_, i) => ({
+		title: 'Sample',
+		url: '',
+		esa: true,
+		text: i < 3 ? 'a'.repeat(4900) + 'END_OF_ARTICLE' : 'b'.repeat(950)
+	}));
+	sources.push({ title: 'Web', url: '', esa: false, text: ' PUBLICKEY' + 'x'.repeat(25000) });
+	const context = sourceContext(sources, 'PUBLICKEY');
+	expect(context.match(/END_OF_ARTICLE/g)).toHaveLength(3);
+	expect(context).toContain('PUBLICKEY');
+	const data: { text: string }[] = JSON.parse(context.slice(context.indexOf('[{')));
+	expect(data.reduce((n, item) => n + item.text.length, 0)).toBeLessThanOrEqual(24000);
+});

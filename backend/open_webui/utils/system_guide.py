@@ -314,7 +314,7 @@ def add_context(messages, user, reference=''):
         '無関係な質問にはこの説明を持ち出さない。'
     )
     if reference:
-        prompt += '\n関連するローカル手順\n' + reference
+        prompt += '\n関連するローカル情報\n' + reference
     return add_or_update_system_message(prompt, messages, append=True)
 
 

@@ -18,7 +18,11 @@ def start():
 
     post = sample()
     post['comments'][0]['body_md'] = 'ESA_SAMPLE_42'
-    sync.publish(store.directory(), 'example', [post], store.Encoder())
+    service = dict(
+        sample(2), name='Sample Assistant', body_md='FIXTURE_START\n# GPU\nFIXTURE_END',
+        wip=False, category='Service', comments=[], comments_count=0,
+    )
+    sync.publish(store.directory(), 'example', [post, service], store.Encoder())
 
     async def web(request, form, user):
         if form.queries != ['public fixture']:

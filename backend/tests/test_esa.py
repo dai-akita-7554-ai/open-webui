@@ -121,6 +121,58 @@ class SnapshotTests(unittest.TestCase):
         self.assertNotIn('<', ref['source']['name'])
         self.assertNotIn('<', ref['document'][0])
 
+    def test_service_name_expands_ranking_only(self):
+        self.post.update(name='Example Assistant', body_md='概要\n# 仕様\nGPU-A\n# 注意\n準備中')
+        self.sync()
+        q = 'このチャットのGPUは？'
+        with patch.dict(os.environ, LAN_CHAT_SERVICE_NAME='Example Assistant'):
+            hit = search(self.root, q, self.encoder)[0]
+            self.assertTrue(self.encoder.calls[-1].endswith('Query: Example Assistant ' + q))
+            self.assertEqual(hit['text'], self.post['body_md'])
+            self.assertEqual(search(self.root, 'title:別件 ' + q, self.encoder), [])
+            search(self.root, '画像処理用のGPUは？', self.encoder)
+            self.assertTrue(self.encoder.calls[-1].endswith('Query: 画像処理用のGPUは？'))
+            count = len(self.encoder.calls)
+            search(self.root, q + '一覧', self.encoder)
+            self.assertEqual(len(self.encoder.calls), count)
+
+    def test_exact_service_article_and_fallback(self):
+        posts = [
+            dict(sample(i), name=name, category='Examples', wip=False, comments=[], comments_count=0)
+            for i, name in enumerate(['Example Assistant', 'Example Assistant 2', 'Other GPU'], 1)
+        ]
+        sync.publish(self.root, 'example', posts, self.encoder)
+        q = 'このサービスのGPUは？'
+        with patch.dict(os.environ, LAN_CHAT_SERVICE_NAME='Example Assistant'):
+            self.assertEqual([r['url'].split('/')[-1] for r in search(self.root, q, self.encoder)], ['1'])
+            self.assertEqual(len(search(self.root, q + ' 比較して', self.encoder)), 3)
+            self.assertTrue(search(self.root, q + ' title:Other', self.encoder)[0]['url'].endswith('/3'))
+            posts[0]['wip'] = True
+            sync.publish(self.root, 'example', posts, self.encoder)
+            self.assertEqual(len(search(self.root, q, self.encoder)), 3)
+
+    def test_long_article_merges_overlap_and_keeps_distant_hits(self):
+        body = '  # 最初\n' + 'あ' * 870 + 'カードFIRST' + 'い' * 8500 + '\n# 最後\nカードLAST  '
+        self.post.update(body_md=body, comments=[], comments_count=0)
+        self.sync()
+        items = search(self.root, '入館証', self.encoder)
+        self.assertEqual(len(items), 1)
+        text = items[0]['text']
+        self.assertEqual(text.count('FIRST'), 1)
+        self.assertLess(text.index('FIRST'), text.index('LAST'))
+        self.assertIn('[…]', text)
+        self.assertLessEqual(len(text), 5000)
+
+    def test_total_budget_and_distinct_documents(self):
+        posts = [
+            dict(sample(i), comments=[], comments_count=0, body_md='GPU' + 'あ' * 4997) for i in range(1, 12)
+        ]
+        sync.publish(self.root, 'example', posts, self.encoder)
+        items = search(self.root, 'GPU', self.encoder)
+        self.assertEqual(len(set(item['url'] for item in items)), 8)
+        self.assertEqual([len(item['text']) for item in items[:3]], [5000] * 3)
+        self.assertLessEqual(sum(len(item['text']) for item in items), 19750)
+
     def test_reuse_edits_and_removals(self):
         self.assertEqual(len(self.encoder.calls), 2)
         self.sync()

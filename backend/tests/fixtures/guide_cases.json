@@ -206,5 +206,11 @@
   {"id": 205, "question": "このチャットの待ち件数には回答中の質問も入りますか？", "topic": "answer_queue", "mode": "direct"},
   {"id": 206, "question": "この画面で順番待ちを取り消すには？", "topic": "answer_queue", "mode": "direct"},
   {"id": 207, "question": "受付窓口の待ち件数を集計するコードを書いて", "topic": null, "mode": "normal"},
-  {"id": 208, "question": "病院の順番待ちの仕組みを教えて", "topic": null, "mode": "normal"}
+  {"id": 208, "question": "病院の順番待ちの仕組みを教えて", "topic": null, "mode": "normal"},
+  {"id": 209, "question": "このチャットのGPUと動作環境は？", "topic": null, "mode": "normal"},
+  {"id": 210, "question": "ここのLLMはどんなマシンで動いていますか", "topic": null, "mode": "normal"},
+  {"id": 211, "question": "このチャットで話したGPUの比較を要約して", "topic": null, "mode": "normal"},
+  {"id": 212, "question": "このAI論文のモデル構成を説明して", "topic": null, "mode": "normal"},
+  {"id": 213, "question": "このチャットのesa検索の使い方は？", "topic": "esa", "mode": "direct"},
+  {"id": 214, "question": "このサービスのesa検索ではどこまで読めますか？", "topic": "esa", "mode": "direct"}
 ]

@@ -59,11 +59,20 @@ def terms(text):
                 yield word[i : i + 2]
 
 
-def passages(body):
+def passage_spans(body):
+    """Keep offsets so adjacent search hits can share context without repeating text."""
+    offset = len(body) - len(body.lstrip())
     for block in re.split(r'(?m)(?=^#{1,6} )', body.strip()):
         for pos in range(0, len(block), 850):
-            if part := block[pos : pos + 950].strip():
-                yield part
+            chunk = block[pos : pos + 950]
+            if chunk.strip():
+                yield offset + pos + len(chunk) - len(chunk.lstrip()), offset + pos + len(chunk.rstrip())
+        offset += len(block)
+
+
+def passages(body):
+    for start, end in passage_spans(body):
+        yield body[start:end]
 
 
 def reader(root):

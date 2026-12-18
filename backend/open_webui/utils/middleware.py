@@ -81,6 +81,7 @@ from open_webui.socket.main import (
     get_event_emitter,
 )
 from open_webui.tasks import append_response_stream, clear_response_stream, save_response_stream
+from open_webui.utils import local_service
 from open_webui.utils.access_control import has_permission
 from open_webui.utils.access_control.files import get_owner_accessible_folder_files
 from open_webui.utils.access_control.folders import has_folder_access
@@ -2445,6 +2446,8 @@ async def process_chat_payload(request, form_data, user, metadata, model):
 
     features = form_data.pop('features', None) or {}
     use_esa = features.get('esa') is True
+    service = local_service.for_question(get_last_user_message(form_data['messages']))
+    plan_web_first = use_esa or bool(service)
     extra_params['__features__'] = features
     if features:
         if 'voice' in features and features['voice']:
@@ -2470,7 +2473,7 @@ async def process_chat_payload(request, form_data, user, metadata, model):
             ):
                 # Finish public retrieval before injecting private material. Native web tools
                 # must not get a second opportunity to plan queries from that material.
-                if use_esa:
+                if plan_web_first:
                     public = await chat_web_search_handler(request, {**form_data, 'files': []}, extra_params, user)
                     if public.get('files'):
                         public['metadata'] = {**metadata, 'files': public['files']}
@@ -2909,7 +2912,7 @@ async def process_chat_payload(request, form_data, user, metadata, model):
                     '__event_emitter__': event_emitter,
                     '__skill_ids__': sorted(resolved_skill_ids),
                 },
-                {**features, 'web_search': False} if use_esa else features,
+                {**features, 'web_search': False} if plan_web_first else features,
                 model,
                 is_note_chat=is_note_chat,
             )
@@ -2993,6 +2996,9 @@ async def process_chat_payload(request, form_data, user, metadata, model):
         sources.extend(esa_search.citations(entries))
         guidance = esa_search.GUIDANCE if entries else '今回のesa検索は該当なしです。その旨を明記してください。'
         form_data['messages'] = add_or_update_system_message(guidance, form_data['messages'], append=True)
+    if service:
+        facts = await local_service.context(service, form_data['model'])
+        form_data['messages'] = add_or_update_system_message(facts, form_data['messages'], append=True)
     metadata['sources'] = sources[:] if sources else []
 
     # If context is not empty, insert it into the messages

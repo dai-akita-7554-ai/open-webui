@@ -55,6 +55,11 @@ class ModelHandler(BaseHTTPRequestHandler):
             text = json.dumps({'queries': [term]})
         elif 'ESA_SAMPLE_42' in prompt:
             text = 'BOTH_RECEIVED [1]' if 'PUBLIC_SAMPLE_42' in prompt else 'ESA_RECEIVED [1]'
+        if payload.get('stream') and 'FIXTURE_MACHINE' in prompt:
+            if 'FIXTURE_START' in prompt and 'FIXTURE_END' in prompt:
+                text = 'SERVICE_WITH_ARTICLE [1]'
+            elif 'FIXTURE_' not in prompt.replace('FIXTURE_MACHINE', ''):
+                text = 'SERVICE_ONLY'
         result = {'model': MODEL, 'id': 'test', 'created': int(time.time())}
         self.send_response(200)
         if payload.get('stream'):
@@ -124,6 +129,8 @@ def staging_server(stage):
                 ENABLE_SIGNUP='false',
                 LAN_CHAT_BROWSER_FIXTURE='synthetic',
                 LAN_CHAT_QUEUE_SLOTS='2',
+                LAN_CHAT_SERVICE_NAME='Sample Assistant',
+                LAN_CHAT_MACHINE='FIXTURE_MACHINE',
                 ESA_ENABLED='true',
                 ESA_DIR=scratch + '/data',
                 ESA_EMBED_URL=f'http://127.0.0.1:{model.server_port}/v1/embeddings',
@@ -382,6 +389,13 @@ def exercise(browser, url, admin, encrypted):
         'このチャットの右上にある「ロック」はどういうものですか？',
         '別のタブや端末は個別に' if encrypted else '暗号化チャット専用',
     )
+    toggle = page.get_by_test_id('esa-control').filter(visible=True).first.get_by_role('checkbox')
+    expect(toggle).not_to_be_checked()
+    ask('このチャットの動作環境を教えて', 'SERVICE_ONLY')
+    toggle.check()
+    ask('このサービスのGPUは何ですか？', 'SERVICE_WITH_ARTICLE')
+    toggle.uncheck()
+    print('PASS: service facts with and without esa', encrypted, flush=True)
     test_wait(page, field, admin, encrypted)
     upload = (
         page.locator('main input[type=file]').last if encrypted else page.locator('input[type=file][multiple]').last

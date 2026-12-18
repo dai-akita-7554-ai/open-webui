@@ -31,7 +31,7 @@ from open_webui.utils.access_control import has_permission
 from open_webui.utils.auth import get_admin_user, get_human_user
 from open_webui.utils.chat import dispatch_chat_completion
 from open_webui.utils.answer_queue import answering
-from open_webui.utils import system_guide
+from open_webui.utils import local_service, system_guide
 from open_webui.utils.models import check_model_access, get_all_models
 from open_webui.utils.vault_embedding import embed
 from open_webui.utils.vault_fetch import read_pages
@@ -657,6 +657,8 @@ async def infer(request: Request, form: Inference, user=Depends(owner), db: Asyn
             if user.role != 'admin':
                 await check_model_access(user, model)
             return {'content': answer}
+        if question.role == 'user' and (service := local_service.for_question(text)):
+            reference = (reference + '\n' + await local_service.context(service, form.model)).strip()
         messages = system_guide.add_context(messages, user, reference)
 
     # Restrict short, structured query planning to a single turn on compatible servers.
