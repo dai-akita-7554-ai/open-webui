@@ -91,6 +91,8 @@ class AnswerTests(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.object(guide.esa_search, 'lookup', side_effect=AssertionError('esa retrieval')))
         for self.user.encrypted_storage in (False, True):
             text = await self.answer(question)
+            for term in ('平文での共有と保存を確認', 'キャンセルすると送信されず', '別の端末でも再表示されません'):
+                self.assertEqual(term in text, self.user.encrypted_storage)
             for term in (
                 'Welcome to the Matrix', 'スレ立て', '返信', '名無しさん', '1000件', '過去ログ', '平文',
                 '承認済みの利用者全員', '個人のチャット履歴や添付にはアクセスできません', '確認なし', '外部',

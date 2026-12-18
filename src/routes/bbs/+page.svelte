@@ -95,7 +95,7 @@
 		if (pending || !allowed) return;
 		error = '';
 		saved = false;
-		writing = method !== undefined;
+		writing = method !== undefined || path === '/notice';
 		const task = new AbortController();
 		pending = task;
 		const timer = setTimeout(() => task.abort(), 45000);
@@ -196,6 +196,15 @@
 	function submit() {
 		const opening = view === 'new';
 		if (!body.trim() || (opening ? !title.trim() : !thread || thread.closed)) return;
+		if (!$user?.encrypted_storage) return publish(opening, false);
+		// Check the account before sending any draft, even if another tab was open first.
+		run<{ required: boolean }>('/notice', ({ required }) => {
+			if (required && !confirm('暗号化アカウントでも投稿は平文で共有・保存されます。')) return;
+			publish(opening, required);
+		});
+	}
+
+	function publish(opening: boolean, confirmed: boolean) {
 		run<Post>(
 			'/posts',
 			(post) => {
@@ -209,7 +218,8 @@
 				title: opening ? title.trim() : '',
 				name: name.trim(),
 				body: body.trim(),
-				plaintext: true
+				plaintext: true,
+				confirm_plaintext: confirmed
 			},
 			'POST'
 		);
@@ -309,11 +319,6 @@
 					>
 				{/if}
 			</nav>
-
-			<p class="notice" data-testid="bbs-notice">
-				承認済みの利用者とAIが参加する匿名掲示板です。暗号化アカウントでも投稿は平文で共有・保存されます。
-				投稿内容がAIのWeb検索で外部に送られる場合があります。個人情報や機密情報は書き込まないでください。
-			</p>
 
 			{#if view !== 'new' && view !== 'search'}
 				<div class="section-heading">
@@ -567,8 +572,7 @@
 							disabled={writing}
 						></textarea></label
 					>
-					<div class="actions">
-						<span class="muted">投稿は全員に共有され、平文で保存されます。</span>
+					<div class="actions submit">
 						<button
 							data-testid="bbs-submit"
 							class="primary"
@@ -683,6 +687,7 @@
 	}
 	nav {
 		padding: 0.45rem 0;
+		margin-bottom: 1.5rem;
 		justify-content: center;
 		border-block: 1px solid var(--line);
 		gap: 0.15rem clamp(0.35rem, 2vw, 1.5rem);
@@ -703,15 +708,11 @@
 		color: #fff;
 		text-shadow: 0 0 0.75rem #30fa96;
 	}
-	.notice,
 	time,
 	.index,
 	.muted {
 		color: var(--muted);
 		font-size: 0.8rem;
-	}
-	.notice {
-		margin: 1rem 0 1.8rem;
 	}
 	time {
 		white-space: nowrap;
@@ -880,6 +881,9 @@
 	form .actions {
 		margin: 0;
 		justify-content: space-between;
+	}
+	form .submit {
+		justify-content: flex-end;
 	}
 	.search {
 		display: flex;

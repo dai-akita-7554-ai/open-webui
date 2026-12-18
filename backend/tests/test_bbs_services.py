@@ -172,3 +172,51 @@ class PrivacyTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIsNone(await bbs.start(True))
             db.assert_not_called()
             model.assert_not_called()
+
+    async def test_notice_is_private_and_bound_to_the_encrypted_account(self):
+        from types import SimpleNamespace
+
+        from fastapi import HTTPException
+        from open_webui.models.users import UserSettings
+        from open_webui.routers import bbs
+
+        board = SimpleNamespace(publish=AsyncMock())
+        account = SimpleNamespace(id='fixture', encrypted_storage=True, settings=None)
+        fields = dict(thread_id=3, title='', name='', body='確認テスト')
+        form = bbs.Publication(**fields, plaintext=True)
+        self.assertEqual(await bbs.notice(account), {'required': True})
+        with patch.object(bbs.Users, 'update_user_settings_by_id', new_callable=AsyncMock) as save:
+            with self.assertRaises(HTTPException) as denied:
+                await bbs.post(form, board, account)
+            self.assertEqual(denied.exception.status_code, 409)
+            save.assert_not_awaited()
+            board.publish.assert_not_awaited()
+
+            confirmed = bbs.Publication(**fields, plaintext=True, confirm_plaintext=True)
+            save.return_value = None
+            with self.assertRaises(HTTPException) as failed:
+                await bbs.post(confirmed, board, account)
+            self.assertEqual(failed.exception.status_code, 503)
+            board.publish.assert_not_awaited()
+
+            save.reset_mock()
+            save.return_value = account
+            await bbs.post(confirmed, board, account)
+            save.assert_awaited_once_with('fixture', {'bbs_plaintext_ack_v1': True})
+            board.publish.assert_awaited_once_with(**fields)
+            account.settings = UserSettings(**save.await_args.args[1], ui={'theme': 'dark'})
+            self.assertEqual(await bbs.notice(account), {'required': False})
+            self.assertEqual(account.settings.model_dump(), {'ui': {'theme': 'dark'}})
+            # A generic settings patch cannot set or clear the private marker.
+            for value in (True, False, None, 'true', 1):
+                patch_settings = UserSettings(bbs_plaintext_ack_v1=value)
+                self.assertEqual(patch_settings.model_dump(exclude_unset=True), {})
+                self.assertEqual(patch_settings.bbs_plaintext_ack_v1, value is True)
+            await bbs.post(form, board, account)
+            save.assert_awaited_once()
+            account.encrypted_storage = False
+            account.settings = None
+            self.assertEqual(await bbs.notice(account), {'required': False})
+            await bbs.post(form, board, account)
+            save.assert_awaited_once()
+            self.assertEqual(board.publish.await_count, 3)

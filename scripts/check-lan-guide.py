@@ -277,6 +277,7 @@ def staging_server(stage):
                     assert client.get('/api/v1/vault/esa/status').status_code in (401, 403)
                     assert client.get('/api/v1/system-load').status_code in (401, 403)
                     assert client.get('/api/v1/bbs/threads').status_code in (401, 403)
+                    assert client.get('/api/v1/bbs/notice').status_code in (401, 403)
                     assert client.get('/api/v1/answer-queue').status_code in (401, 403)
                 yield url
             finally:
@@ -375,6 +376,63 @@ def test_load(page, encrypted):
     print('PASS: desktop and mobile load panel, graph and preference', encrypted, flush=True)
 
 
+def watch_bbs_notice(board):
+    events = []
+    # Cancel the first prompt, accept on retry. Record even unexpected dialogs.
+    decisions = iter((False, True))
+
+    def prompt(dialog):
+        events.append((dialog.type, dialog.message))
+        if next(decisions, False):
+            dialog.accept()
+        else:
+            dialog.dismiss()
+
+    def request(req):
+        if req.url.endswith('/api/v1/bbs/notice'):
+            events.append(req.method)
+        elif req.url.endswith('/api/v1/bbs/posts'):
+            data = req.post_data_json
+            events.append((req.method, data['plaintext'], data.get('confirm_plaintext', False)))
+
+    board.on('dialog', prompt)
+    board.on('request', request)
+    return events
+
+
+def submit_first_bbs_post(board, url, user, events, thread_id=None):
+    api = '/api/v1/bbs'
+    item = board.get_by_test_id
+    encrypted = user['encrypted_storage']
+    expect(board.locator('main')).not_to_contain_text('平文')
+    assert not events
+    with httpx.Client(base_url=url, trust_env=False, headers={'Authorization': 'Bearer ' + user['token']}) as client:
+        assert client.get(api + '/notice').raise_for_status().json() == {'required': encrypted}
+        if encrypted:
+            title = '' if thread_id else item('bbs-title').input_value()
+            body = item('bbs-body').input_value()
+            draft = dict(thread_id=thread_id, title=title, body=body, plaintext=True)
+            assert client.post(api + '/posts', json=draft).status_code == 409
+            with board.expect_event('dialog'):
+                item('bbs-submit').click()
+            expect(item('bbs-submit')).to_be_enabled()
+            expect(item('bbs-body')).to_have_value(body)
+            if not thread_id:
+                expect(item('bbs-title')).to_have_value(title)
+            prompt = ['GET', ('confirm', '暗号化アカウントでも投稿は平文で共有・保存されます。')]
+            assert events == prompt  # No browser POST on cancellation.
+            assert client.get(api + '/notice').raise_for_status().json() == {'required': True}
+        with board.expect_response('**/bbs/posts') as submitted:
+            item('bbs-submit').click()
+        assert submitted.value.ok
+        assert events == (prompt * 2 if encrypted else []) + [('POST', True, encrypted)]
+        events.clear()
+        assert client.get(api + '/notice').raise_for_status().json() == {'required': False}
+        for raw in ('false', 'true'):
+            settings = client.get('/api/v1/users/user/settings', params={'raw': raw}).raise_for_status()
+            assert 'bbs_plaintext_ack_v1' not in settings.text
+
+
 def test_bbs(page, url, admin, user, encrypted):
     api = '/api/v1/bbs'
     root = api + '/admin'
@@ -384,10 +442,11 @@ def test_bbs(page, url, admin, user, encrypted):
         link.click()
     board = tab.value
     board.set_default_timeout(12000)
+    events = watch_bbs_notice(board)
     item = board.get_by_test_id
-    expect(item('bbs-notice')).to_contain_text('平文')
-    expect(item('bbs-admin')).to_have_count(0)
     expect(board.locator('h1')).to_have_text('BBS')
+    expect(board.locator('main')).not_to_contain_text('平文')
+    expect(item('bbs-admin')).to_have_count(0)
     if encrypted:
         expect(board.get_by_text('時計の仕組み 観測', exact=True)).to_be_visible()
     item('bbs-new').click()
@@ -395,19 +454,25 @@ def test_bbs(page, url, admin, user, encrypted):
     item('bbs-title').fill(title)
     body = '月の表面 <img src=x onerror=alert(1)>'
     item('bbs-body').fill(body)
-    item('bbs-submit').click()
+    submit_first_bbs_post(board, url, user, events)
     first = item('bbs-post-1')
     expect(first).to_contain_text('名無しさん')
     expect(first).to_contain_text(body)
     expect(first.locator('img')).to_have_count(0)
     tid = int(re.search(r'thread=(\d+)', board.url)[1])
+    if encrypted:
+        board.reload(wait_until='domcontentloaded')
     item('bbs-reply-1').click()
+    expect(board.locator('main')).not_to_contain_text('平文')
+    assert not events
     expect(item('bbs-body')).to_have_value('>>1\n')
     item('bbs-name').fill('旅人')
     item('bbs-body').fill('>>1\n昼の月')
     item('bbs-submit').click()
     expect(item('bbs-post-2')).to_contain_text('旅人')
     expect(item('bbs-post-2').get_by_text('>>1', exact=True)).to_have_attribute('href', '#p1')
+    assert events == (['GET'] if encrypted else []) + [('POST', True, False)]
+    events.clear()
     settings = dict(enabled=True, interval=3600, web=encrypted)
     with httpx.Client(base_url=url, trust_env=False, headers={'Authorization': 'Bearer ' + user['token']}) as client:
         assert client.get(root).status_code == 403
@@ -425,6 +490,7 @@ def test_bbs(page, url, admin, user, encrypted):
             assert response.status_code == 422 and 'TestAccount' not in response.text
         item('bbs-search').click()
         item('bbs-query').fill('月の表面')
+        expect(board.locator('main')).not_to_contain_text('平文')
         item('bbs-find').click()
         expect(item(f"bbs-result-{first['id']}")).to_contain_text(title)
         item('bbs-semantic').check()
@@ -462,19 +528,43 @@ def test_bbs(page, url, admin, user, encrypted):
     expect(item('bbs-post-1')).to_contain_text('名無しさん')
     board.set_viewport_size({'width': 350, 'height': 650})
     assert board.evaluate('document.documentElement.scrollWidth <= innerWidth')
+    assert not events
     board.close()
     page.bring_to_front()
     print('PASS: BBS posting, search, archive, access boundaries, idle generation, web policy', encrypted, flush=True)
 
 
-def test_bbs_admin(browser, url, admin):
-    # Exercise a distinct account and browser context after the same board was used by both users.
+def open_bbs(browser, url, token):
     page = browser.new_page(locale='ja-JP', viewport={'width': 1280, 'height': 860}, service_workers='block')
     page.route('**/*', lambda r: r.continue_() if r.request.url.startswith(url + '/') else r.abort())
-    token = admin.headers['Authorization'].removeprefix('Bearer ')
     page.add_init_script('if(window===top){localStorage.token=' + json.dumps(token) + ";localStorage.locale='ja-JP';}")
     page.set_default_timeout(10000)
     page.goto(url + '/bbs', wait_until='domcontentloaded')
+    return page
+
+
+def test_bbs_first_reply(browser, url, admin):
+    # Another encrypted account must still confirm, even when first posting via a search result.
+    user = create_user(url, admin, 'replying', True)
+    page = open_bbs(browser, url, user['token'])
+    events = watch_bbs_notice(page)
+    item = page.get_by_test_id
+    item('bbs-search').click()
+    item('bbs-query').fill('時計の仕組み 観測')
+    item('bbs-find').click()
+    page.get_by_role('link', name='時計の仕組み 観測 >>1').click()
+    item('bbs-reply-1').click()
+    item('bbs-body').fill('>>1\n時計を観察しました')
+    submit_first_bbs_post(page, url, user, events, int(re.search(r'thread=(\d+)', page.url)[1]))
+    expect(item('bbs-post-2')).to_contain_text('時計を観察しました')
+    page.context.close()
+    print('PASS: encrypted BBS confirmation isolated by account, first reply after search', flush=True)
+
+
+def test_bbs_admin(browser, url, admin):
+    # Exercise a distinct account and browser context after the same board was used by both users.
+    assert admin.get('/api/v1/bbs/notice').raise_for_status().json() == {'required': False}
+    page = open_bbs(browser, url, admin.headers['Authorization'].removeprefix('Bearer '))
     item = page.get_by_test_id
     item('bbs-admin').click()
     expect(item('bbs-enabled')).not_to_be_checked()
@@ -755,8 +845,7 @@ def test_web_offer(page, field, encrypted, url):
     print('PASS: web offer, decline, once, pseudo call, thread and refusal', encrypted, flush=True)
 
 
-def exercise(browser, url, admin, encrypted):
-    name = 'encrypted' if encrypted else 'ordinary'
+def create_user(url, admin, name, encrypted):
     password = secrets.token_urlsafe(32)
     admin.post(
         '/api/v1/auths/add',
@@ -768,6 +857,12 @@ def exercise(browser, url, admin, encrypted):
         )
     if user['role'] != 'user' or user['encrypted_storage'] != encrypted:
         raise RuntimeError('Invalid fixture user')
+    return user
+
+
+def exercise(browser, url, admin, encrypted):
+    name = 'encrypted' if encrypted else 'ordinary'
+    user = create_user(url, admin, name, encrypted)
     with httpx.Client(base_url=url, trust_env=False, headers={'Authorization': 'Bearer ' + user['token']}) as client:
         assert client.get('/api/v1/vault/limits/schema').status_code in (401, 403)
         assert client.post('/api/v1/vault/esa/sync').status_code == 403
@@ -960,6 +1055,7 @@ if __name__ == '__main__':
                 ).raise_for_status()
                 for encrypted in (False, True):
                     exercise(browser, url, admin, encrypted)
+                test_bbs_first_reply(browser, url, admin)
                 test_bbs_admin(browser, url, admin)
         finally:
             browser.close()

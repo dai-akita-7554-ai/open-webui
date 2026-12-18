@@ -148,8 +148,15 @@ class InterfaceSettings(BaseModel):
 
 class UserSettings(BaseModel):
     ui: dict | None = {}
+    # Private to the BBS routes. Omit from both settings responses and generic settings patches.
+    bbs_plaintext_ack_v1: bool = Field(default=False, exclude=True, repr=False)
     model_config = ConfigDict(extra='allow')
-    pass
+
+    @field_validator('bbs_plaintext_ack_v1', mode='before')
+    @classmethod
+    def plaintext_acknowledged(cls, value):
+        # Pre-existing settings allow arbitrary JSON. Only an explicit boolean counts.
+        return value is True
 
 
 class User(Base):  # identity & profile

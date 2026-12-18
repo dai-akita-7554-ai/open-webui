@@ -13,6 +13,7 @@ from open_webui.bbs.local import Local
 from open_webui.bbs.runtime import Board
 from open_webui.bbs.store import Store
 from open_webui.env import DATA_DIR, UVICORN_WORKERS
+from open_webui.models.users import Users
 from open_webui.utils.answer_queue import answers
 from open_webui.utils.auth import get_human_user
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
@@ -91,6 +92,7 @@ class Publication(Form):
     name: str = Field(default='', max_length=40)
     body: str = Field(min_length=1, max_length=4000)
     plaintext: StrictBool
+    confirm_plaintext: StrictBool = False
 
     @model_validator(mode='after')
     def explicit(self):
@@ -120,8 +122,23 @@ async def thread(thread_id: Number, board=Depends(member)):
     return await asyncio.to_thread(board.store.thread, thread_id)
 
 
+def needs_notice(user) -> bool:
+    return user.encrypted_storage and not (user.settings and user.settings.bbs_plaintext_ack_v1)
+
+
+@router.get('/notice', dependencies=[Depends(member)])
+async def notice(user=Depends(get_human_user)):
+    return {'required': needs_notice(user)}
+
+
 @router.post('/posts')
-async def post(form: Publication, board=Depends(member)):
+async def post(form: Publication, board=Depends(member), user=Depends(get_human_user)):
+    if needs_notice(user):
+        if not form.confirm_plaintext:
+            raise HTTPException(409, '画面を再読み込みし、投稿前の確認を行ってください。')
+        # Remember only the acknowledgement, independent of any post ID, content or timestamp.
+        if not await Users.update_user_settings_by_id(user.id, {'bbs_plaintext_ack_v1': True}):
+            raise HTTPException(503, '確認を保存できませんでした。もう一度お試しください。')
     # Never forward account identifiers to the store, model, or embedding service.
     return await board.publish(thread_id=form.thread_id, title=form.title, name=form.name, body=form.body)
 
