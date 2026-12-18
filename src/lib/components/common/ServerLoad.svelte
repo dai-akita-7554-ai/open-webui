@@ -109,12 +109,12 @@
 >
 	<Activity className="size-4" />
 	{#if pinned}
-		<span class="hidden lg:flex items-center gap-3" data-testid="load-summary">
+		<span class="hidden lg:flex items-center gap-1.5" data-testid="load-summary">
 			{#each metrics as key}
 				{@const n = value(latest, key)}
 				<span class="inline-flex items-center gap-1">
 					<span class="text-[10px] font-medium">{key.toUpperCase()}</span>
-					<strong class="text-start font-semibold w-[4ch]"
+					<strong class="w-[5ch] shrink-0 whitespace-nowrap text-start font-semibold"
 						>{n == null ? '—' : Math.round(n) + '%'}</strong
 					>
 				</span>

@@ -1036,7 +1036,7 @@
 		>
 			{$i18n.t('vault.attach')}
 		</div>{/if}
-	<header class="flex items-center px-3 py-2 gap-2">
+	<header class="flex flex-wrap items-center justify-end px-3 py-2 gap-2">
 		<div class="flex items-center gap-1 md:hidden">
 			<button
 				class={icon}
@@ -1051,7 +1051,7 @@
 			>
 		</div>
 		<div
-			class="truncate text-sm text-base-600 dark:text-base-300 bg-base-50 dark:bg-base-850 px-3 py-1.5 rounded-lg"
+			class="flex-1 max-w-max lg:min-w-16 truncate text-sm text-base-600 dark:text-base-300 bg-base-50 dark:bg-base-850 px-3 py-1.5 rounded-lg"
 		>
 			{current?.label || $i18n.t('New Chat')}
 		</div>

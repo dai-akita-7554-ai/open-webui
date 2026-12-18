@@ -251,6 +251,45 @@ def staging_server(stage):
                     proc.wait()
 
 
+def check_load_percentages(page, summary):
+    def memory(percent):
+        if percent is None:
+            return None
+        return {'percent': percent, 'total': 100, 'used': percent, 'free': 100 - percent}
+
+    # Feed the normal polling loop deterministic readings, without stressing the host.
+    endpoint = '**/api/v1/system-load'
+    sample = {'generating': 0, 'waiting': 0}
+    page.route(endpoint, lambda route: route.fulfill(json=sample))
+    readings = summary.locator('strong')
+    baseline = None
+    try:
+        for values, expected in [
+            ((0, 9, 10, 99), ['0%', '9%', '10%', '99%']),
+            ((99.5, 100, 100, 100), ['100%'] * 4),
+            ((None,) * 4, ['—'] * 4),
+        ]:
+            cpu, ram, gpu, vram = values
+            sample.update(cpu=cpu, gpu=gpu, ram=memory(ram), vram=memory(vram))
+            expect(readings).to_have_text(expected)
+            boxes = readings.evaluate_all("""async nodes => {
+                await document.fonts.ready;
+                return nodes.map(node => {
+                    const range = document.createRange();
+                    range.selectNodeContents(node);
+                    const box = node.getBoundingClientRect();
+                    if (range.getClientRects().length !== 1 || node.scrollWidth > node.clientWidth)
+                        throw Error('Wrapped or overflowing load value: ' + node.textContent);
+                    return [box.x, box.y, box.width, box.height];
+                });
+            }""")
+            if baseline is None:
+                baseline = boxes
+            assert boxes == baseline, 'Load summary shifted as percentages changed'
+    finally:
+        page.unroute(endpoint)
+
+
 def test_load(page, encrypted):
     button = page.get_by_test_id('server-load')
     summary = page.get_by_test_id('load-summary')
@@ -280,6 +319,20 @@ def test_load(page, encrypted):
     page.keyboard.press('Escape')
     page.set_viewport_size({'width': 1360, 'height': 900})
     expect(summary).to_be_visible()
+    if encrypted:
+        # The expanded sidebar and lock button share the available width with the summary.
+        page.set_viewport_size({'width': 1024, 'height': 900})
+        scale = page.add_style_tag(content=':root { --app-text-scale: 1.5 !important; }')
+        try:
+            check_load_percentages(page, summary)
+            expect(button).to_be_in_viewport(ratio=1)
+            expect(page.get_by_role('button', name='ロック', exact=True)).to_be_in_viewport(ratio=1)
+        finally:
+            scale.evaluate('node => node.remove()')
+            page.set_viewport_size({'width': 1360, 'height': 900})
+    else:
+        check_load_percentages(page, summary)
+    print('PASS: stable single-line load percentages through 100% and unavailable', encrypted, flush=True)
     print('PASS: desktop and mobile load panel, graph and preference', encrypted, flush=True)
 
 
