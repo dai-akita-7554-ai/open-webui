@@ -4,9 +4,11 @@ import json
 import re
 import unicodedata
 
+from open_webui.config import ENABLE_ADMIN_CHAT_ACCESS, ENABLE_ADMIN_EXPORT
 from open_webui.esa import search as esa_search, store as esa_store
 from open_webui.models.config import Config
 from open_webui.models.vault_limits import vault_limits
+from open_webui.utils import guide_privacy
 from open_webui.utils.access_control import get_permissions
 from open_webui.utils.guide_manual import MANUAL
 from open_webui.utils.misc import (
@@ -143,7 +145,10 @@ def retrieve(question, *, has_attachments=False):
     if (not q and command) or q in ('ヘルプ', '使い方', '操作方法'):
         return ('overview',), True
 
-    local = bool(LOCAL.search(q))
+    intent = guide_privacy.topic(q)
+    if intent and (guide_privacy.OTHER.search(q) or FOREIGN.search(q) or '://' in q):
+        return (), False
+    local = bool(intent or LOCAL.search(q))
     screen = bool(SCREEN.search(q))
     file_help = FILE_HELP.search(q)
     if not command and not is_help_request(q, local, screen, file_help, has_attachments):
@@ -153,7 +158,7 @@ def retrieve(question, *, has_attachments=False):
     subject = re.sub(
         '暗号化アカウント(?:で|の)(?=.{0,6}(?:モデル|画像|web|python|ナレッジ|履歴|送信|改行|添付))', '', q
     )
-    topic = specific_topic(subject) or best_article(subject)
+    topic = intent or specific_topic(subject) or best_article(subject)
     if topic == 'files' and not (command or file_help):
         return (), False
     if topic == 'overview' and screen and not command:
@@ -182,7 +187,9 @@ async def articles(user, topics):
             '画面名と行いたい操作を教えてください。パスワードや復旧キーは入力しないでください。'
         )
     mode, role = identity(user)
+    endpoints = ('openai.enable', 'openai.api_base_urls', 'ollama.enable', 'ollama.base_urls')
     cfg = await Config.get_many(
+        *(endpoints if 'privacy' in topics else ()),
         'user.permissions',
         'ui.enable_signup',
         'ui.enable_login_form',
@@ -282,6 +289,24 @@ async def articles(user, topics):
         + ('、'.join(names[k] for k, v in features.items() if v) or 'ありません')
         + '。モデルや接続状況にも依存します。',
     )
+    if 'privacy' in topics:
+        if ENABLE_ADMIN_CHAT_ACCESS:
+            access = 'WebUIの管理者は保存された通常チャットを閲覧できます。'
+        else:
+            access = '管理画面で他の人のチャットを閲覧する機能は無効です。'
+        if ENABLE_ADMIN_EXPORT:
+            access += '管理者は通常チャットを一括出力できます。'
+        else:
+            access += '管理者向けの一括出力は無効です。'
+        if search:
+            external = 'Web検索を実行すると検索語が外部サービスに送信されます。'
+            if not vault:
+                external += values['confirmation']
+        elif web:
+            external = 'Web検索は使えませんが、ページ取得では指定先に接続します。'
+        else:
+            external = '現在のアカウントではWeb検索は使えません。'
+        values.update(access=access, location=guide_privacy.inference_location(cfg), external=external)
     sections = []
     for topic in topics:
         item = MANUAL[topic]
@@ -293,12 +318,6 @@ async def articles(user, topics):
             body = f'現在の設定または権限では{names[topic]}を利用できません。管理者に確認してください。'
         else:
             body = (item.encrypted if vault and item.encrypted else item.common).format(**values)
-            if topic == 'privacy':
-                body += (
-                    ' 暗号化してもアカウント情報は対象外です。推論時は必要な内容が平文でモデルに渡ります。'
-                    '画像の文字認識はローカルサーバーで行い、Web検索では検索語が外部に送られます。'
-                    'システムの改変や処理中の取得を防ぐものではありません。'
-                )
             if topic in ('files', 'vision') and not vault and cfg['rag.file.max_count']:
                 body += f' ファイル数の上限は{cfg["rag.file.max_count"]}件です。'
         sections.append(f'【操作ガイド】{item.title}\n\n{body}')
@@ -349,13 +368,17 @@ def listing_question(form, metadata):
 
 
 async def chat_guide(user, form, metadata):
-    if query := listing_question(form, metadata):
-        result = await esa_search.lookup(user, query, details=True)
-        if result.answer:
-            return result.answer, ''
     turn = metadata.get('user_message') or {}
     question = turn.get('content') or get_last_user_message(form.get('messages') or [])
     files = turn.get('files') or form.get('files') or metadata.get('files')
+    # Match account help before requesting any shared documents, as in vault chat.
+    if query := listing_question(form, metadata):
+        topics, direct = retrieve(question, has_attachments=bool(files))
+        if direct and topics == ('privacy',):
+            return await articles(user, topics), ''
+        result = await esa_search.lookup(user, query, details=True)
+        if result.answer:
+            return result.answer, ''
     return await lookup(user, question, has_attachments=bool(files))
 
 

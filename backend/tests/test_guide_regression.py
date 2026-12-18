@@ -85,6 +85,61 @@ class AnswerTests(unittest.IsolatedAsyncioTestCase):
         self.user.encrypted_storage = True
         self.assertIn('モデルを呼び出しません', await self.answer(q))
 
+    async def test_privacy_before_esa(self):
+        question = 'ここの会話は誰が閲覧可能でしょうか'
+        msg = {'role': 'user', 'content': question}
+        self.cfg.update({'openai.enable': True, 'openai.api_base_urls': ['http://127.0.0.1:8000/v1']})
+        self.enterContext(patch.object(guide.esa_search, 'lookup', side_effect=AssertionError('esa retrieval')))
+        for encrypted in (False, True):
+            self.user.encrypted_storage = encrypted
+            expected = await self.answer(question)
+            for text in ('平文', '共有', '標準のモデル接続先はローカル', '検索語', '外部サービス'):
+                self.assertIn(text, expected)
+            if encrypted:
+                for text in ('暗号化アカウント', '保存データだけ', 'ロック', '改変', '更新時刻'):
+                    self.assertIn(text, expected)
+                self.assertNotIn('一括出力', expected)
+            else:
+                for text in ('通常アカウント', '共有先', 'サーバー管理者', '戻せません', 'バックアップ'):
+                    self.assertIn(text, expected)
+            for listing in ('', question):
+                with patch.object(guide, 'listing_question', return_value=listing):
+                    result = await guide.chat_guide(self.user, {'messages': [msg]}, {})
+                    self.assertEqual(result, (expected, ''))
+
+    async def test_privacy_permissions(self):
+        question = 'ここの会話は誰が閲覧可能でしょうか'
+        for access in (False, True):
+            for export in (False, True):
+                with patch.object(guide, 'ENABLE_ADMIN_CHAT_ACCESS', access), patch.object(
+                    guide, 'ENABLE_ADMIN_EXPORT', export
+                ):
+                    answer = await self.answer(question)
+                    self.assertEqual('通常チャットを閲覧できます' in answer, access)
+                    self.assertEqual('一括出力できます' in answer, export)
+                    self.assertIn('サーバー管理者', answer)
+        self.cfg['web.search.confirmation.enable'] = False
+        self.assertIn('検索前の確認は無効', await self.answer(question))
+        self.permissions['chat']['delete'] = False
+        self.assertIn('削除権限はありません', await self.answer('他の人に見られたくないのでこの会話を消したい'))
+        self.permissions['features']['web_search'] = False
+        self.assertIn('Web検索は使えません', await self.answer(question))
+        self.user.encrypted_storage = True
+        self.assertNotIn('検索語', await self.answer(question))
+
+    async def test_private_connection_details_not_disclosed(self):
+        question = '私の会話は誰が読めるの？'
+        self.cfg['openai.enable'] = True
+        for other in ('https://test.invalid', 'http://localhost@test.invalid', 'http://[invalid', None):
+            self.cfg['openai.api_base_urls'] = ['http://localhost', other]
+            answer = await self.answer(question)
+            self.assertNotIn('標準のモデル接続先はローカル', answer)
+            self.assertNotIn('test.invalid', answer)
+        self.cfg['openai.api_base_urls'] = ['http://[::1]']
+        self.cfg['ollama.enable'] = True
+        self.cfg['ollama.base_urls'] = ['https://other.invalid']
+        self.assertNotIn('標準のモデル接続先はローカル', await self.answer(question))
+
     async def test_answer_queue(self):
         for encrypted in (False, True):
             self.user.encrypted_storage = encrypted

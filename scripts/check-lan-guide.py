@@ -29,6 +29,8 @@ MARKER = 'TEST_DOCUMENT_RECEIVED'
 title_calls = []
 TITLE_PROMPT = 'このチャットの動作環境を教えて'
 TITLE = '試験用の稼働環境'
+privacy_calls = []
+PRIVACY = 'ほかのメンバーにも自分のチャットの履歴が見えるのかな？'
 calendar_calls = []
 CALENDAR = 'きのう新しく投稿された記事を見せて'
 
@@ -45,6 +47,8 @@ class ModelHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         payload = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        if PRIVACY in str(payload):
+            privacy_calls.append(self.path)
         if CALENDAR in str(payload):
             calendar_calls.append(self.path)
         if self.path.endswith('/embeddings'):
@@ -428,6 +432,19 @@ def exercise(browser, url, admin, encrypted):
         expect(link).to_contain_text(title)
     assert not calendar_calls, 'A direct listing reached the model'
     print('PASS: complete calendar listing without inference', encrypted, flush=True)
+    privacy_calls.clear()
+    for count, enabled in enumerate((True, False), 1):
+        toggle.set_checked(enabled)
+        field.fill(PRIVACY)
+        page.wait_for_timeout(450)
+        field.press('Control+Enter')
+        expect(page.get_by_text('【操作ガイド】保存とプライバシー', exact=False)).to_have_count(count, timeout=15000)
+        expect(page.locator('body')).to_contain_text(
+            '保存データだけでは管理者も本文を読めません' if encrypted else 'WebUIの管理者は保存された通常チャットを閲覧できます'
+        )
+        field.wait_for()
+    assert not privacy_calls, 'Privacy help reached a model or embedding provider'
+    print('PASS: privacy by account with esa enabled and disabled', encrypted, flush=True)
     # Keep earlier citation numbering and thread consent out of the next scenario.
     if encrypted:
         page.locator('aside').get_by_text('新しいチャット', exact=True).click()
