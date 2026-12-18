@@ -26,6 +26,9 @@ TEST_NAME = '検証用チャット'
 QUESTION = '在庫一覧の更新ボタンを自動化したいです。ソースを添付します。'
 EVIDENCE = '<button id="refresh-stock">更新</button><!-- 復旧キーを忘れたらどうする？ -->'
 MARKER = 'TEST_DOCUMENT_RECEIVED'
+title_calls = []
+TITLE_PROMPT = 'このチャットの動作環境を教えて'
+TITLE = '試験用の稼働環境'
 calendar_calls = []
 CALENDAR = 'きのう新しく投稿された記事を見せて'
 
@@ -52,11 +55,16 @@ class ModelHandler(BaseHTTPRequestHandler):
             self.wfile.write(json.dumps({'data': rows}).encode())
             return
         prompt = '\n'.join(str(message['content']) for message in payload['messages'])
+        title_task = '日本語のタイトル' in prompt
+        if title_task or 'chat_template_kwargs' in payload:
+            title_calls.append((title_task, payload.get('chat_template_kwargs'), payload.get('max_tokens')))
         task = QUESTION in prompt and '【操作ガイド】添付ファイル' not in prompt
         text = MARKER if task and 'refresh-stock' in prompt else 'ordinary inference'
         if not payload.get('stream'):
             term = 'unsafe' if 'ESA_SAMPLE_42' in prompt else 'public fixture'
             text = json.dumps({'queries': [term]})
+            if title_task:
+                text = json.dumps({'title': TITLE if TITLE_PROMPT in prompt else '...'})
         elif 'ESA_SAMPLE_42' in prompt:
             text = 'BOTH_RECEIVED [1]' if 'PUBLIC_SAMPLE_42' in prompt else 'ESA_RECEIVED [1]'
         if payload.get('stream') and 'FIXTURE_MACHINE' in prompt:
@@ -132,6 +140,7 @@ def staging_server(stage):
                 WEBUI_AUTH='true',
                 ENABLE_SIGNUP='false',
                 LAN_CHAT_BROWSER_FIXTURE='synthetic',
+                LAN_CHAT_FAST_TITLE_MODEL=MODEL,
                 LAN_CHAT_QUEUE_SLOTS='2',
                 LAN_CHAT_SERVICE_NAME='Sample Assistant',
                 LAN_CHAT_MACHINE='FIXTURE_MACHINE',
@@ -323,6 +332,14 @@ def exercise(browser, url, admin, encrypted):
         assert client.post('/api/v1/vault/esa/sync').status_code == 403
         assert client.post('/api/v1/vault/esa/search', json=dict(proof='0' * 64, question='test')).status_code == 403
         assert 'error' not in client.get('/api/v1/vault/esa/status').raise_for_status().json()
+        if not encrypted:
+            client.get('/api/models').raise_for_status()
+            long_prompt = '見出しの記号を処理するためのテスト用の少し長い文章で動作を確認してください'
+            result = client.post(
+                '/api/v1/tasks/title/completions',
+                json={'model': MODEL, 'messages': [{'role': 'user', 'content': long_prompt}]},
+            ).raise_for_status().json()
+            assert json.loads(result['choices'][0]['message']['content']) == {'title': long_prompt[:30]}
     page = browser.new_page(locale='ja-JP', viewport={'width': 1360, 'height': 900}, service_workers='block')
     page.route('**/*', lambda route: route.continue_() if route.request.url.startswith(url + '/') else route.abort())
     page.add_init_script(
@@ -381,6 +398,7 @@ def exercise(browser, url, admin, encrypted):
         page.goto(url, wait_until='domcontentloaded')
         field.wait_for()
         expect(first_toggle).not_to_be_checked()
+        expect(page.get_by_text('架空乙さんのコメントの内容を要約して', exact=True).first).to_be_visible(timeout=10000)
         print('PASS: esa on the first message and reset on new chat', flush=True)
 
     def ask(q, expected):
@@ -391,7 +409,15 @@ def exercise(browser, url, admin, encrypted):
 
     toggle = page.get_by_test_id('esa-control').filter(visible=True).first.get_by_role('checkbox')
     expect(toggle).not_to_be_checked()
-    ask('このチャットの動作環境を教えて', 'SERVICE_ONLY')
+    title_calls.clear()
+    ask(TITLE_PROMPT, 'SERVICE_ONLY')
+    if encrypted:
+        expect(page.locator('aside')).to_contain_text(TITLE_PROMPT)
+        assert not title_calls
+    else:
+        expect(page.get_by_text(TITLE, exact=True).first).to_be_visible(timeout=10000)
+        assert title_calls == [(True, {'enable_thinking': False}, 96)]
+    print('PASS: title settings isolated from answers', encrypted, flush=True)
     toggle.check()
     ask('このサービスのGPUは何ですか？', 'SERVICE_WITH_ARTICLE')
     calendar_calls.clear()

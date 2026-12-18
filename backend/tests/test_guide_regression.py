@@ -79,6 +79,12 @@ class AnswerTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(answer.startswith('【操作ガイド】'))
         return answer
 
+    async def test_chat_title_help(self):
+        q = 'このチャットのタイトルはどう決まりますか？'
+        self.assertIn('冒頭30文字', await self.answer(q))
+        self.user.encrypted_storage = True
+        self.assertIn('モデルを呼び出しません', await self.answer(q))
+
     async def test_answer_queue(self):
         for encrypted in (False, True):
             self.user.encrypted_storage = encrypted

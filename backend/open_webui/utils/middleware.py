@@ -81,7 +81,7 @@ from open_webui.socket.main import (
     get_event_emitter,
 )
 from open_webui.tasks import append_response_stream, clear_response_stream, save_response_stream
-from open_webui.utils import local_service
+from open_webui.utils import chat_titles, local_service
 from open_webui.utils.access_control import has_permission
 from open_webui.utils.access_control.files import get_owner_accessible_folder_files
 from open_webui.utils.access_control.folders import has_folder_access
@@ -157,7 +157,6 @@ from open_webui.utils.skills import (
     apply_skills_create_prompt,
     extract_skill_ids_from_messages,
     has_prior_user_message,
-    replace_skill_mentions_with_labels,
     strip_skill_mentions,
 )
 from open_webui.utils.task import (
@@ -3834,86 +3833,41 @@ async def background_tasks_handler(ctx):
 
             if is_saved_chat_id(metadata.get('chat_id')):  # Only update titles and tags for saved chats
                 if TASKS.TITLE_GENERATION in tasks:
-                    user_message = get_last_user_message(messages)
-                    if user_message and len(user_message) > 100:
-                        user_message = user_message[:100] + '...'
-
-                    title = None
-                    expected_title = None
-                    if str(message['model']).startswith('agent:'):
-                        first_user = next((m for m in messages if m.get('role') == 'user'), {})
-                        title = (
-                            replace_skill_mentions_with_labels(first_user.get('content', '')).strip()[:50] or 'New Chat'
-                        )
+                    expected_title = 'New Chat'
+                    agent = str(message['model']).startswith('agent:')
+                    if agent:
+                        initial = chat_titles.first_question(messages, limit=50)
                         updated = await Chats.update_chat_title_by_id(
-                            metadata['chat_id'], title, expected_title='New Chat'
+                            metadata['chat_id'], initial, expected_title=expected_title
                         )
                         if not updated:
                             return  # The chat was deleted or already renamed.
-                        await event_emitter({'type': 'chat:title', 'data': title})
-                        expected_title = title
+                        await event_emitter({'type': 'chat:title', 'data': initial})
+                        expected_title = initial
+
+                    title = ''
                     if tasks[TASKS.TITLE_GENERATION]:
-                        res = await generate_title(
-                            request,
-                            {
-                                'model': model_id,
-                                'messages': messages,
-                                'chat_id': metadata['chat_id'],
-                            },
-                            user,
-                        )
-
-                        if res and isinstance(res, dict):
-                            if len(res.get('choices', [])) == 1:
-                                response_message = res.get('choices', [])[0].get('message', {})
-
-                                title_string = (
-                                    response_message.get('content')
-                                    or response_message.get(
-                                        'reasoning_content',
-                                    )
-                                    or message.get('content', user_message)
-                                )
-                            else:
-                                title_string = ''
-
-                            title_string = title_string[title_string.find('{') : title_string.rfind('}') + 1]
-
-                            try:
-                                title = JSONCodec.loads(title_string).get('title', expected_title or user_message)
-                            except Exception as e:
-                                title = ''
-
-                            if not title:
-                                title = expected_title or replace_skill_mentions_with_labels(
-                                    messages[0].get('content', user_message)
-                                )
-
-                            if expected_title is not None and (not isinstance(title, str) or not title.strip()):
-                                title = expected_title
-                            updated = await Chats.update_chat_title_by_id(
-                                metadata['chat_id'], title, expected_title=expected_title
+                        try:
+                            response = await generate_title(
+                                request,
+                                {'model': model_id, 'messages': messages, 'chat_id': metadata['chat_id']},
+                                user,
                             )
+                            title = chat_titles.generated_title(response)
+                        except Exception:
+                            log.warning('Title generation failed, using first question')
+                        if not title and not agent:
+                            title = chat_titles.first_question(messages)
+                    elif not agent and len(messages) == 2 and len(messages_map) <= 2:
+                        # Inference-free listings and users who opted out keep their question.
+                        title = chat_titles.first_question(messages, limit=None)
 
-                            if updated:
-                                await event_emitter(
-                                    {
-                                        'type': 'chat:title',
-                                        'data': title,
-                                    }
-                                )
-
-                    if title == None and len(messages) == 2 and (not messages_map or len(messages_map) <= 2):
-                        title = replace_skill_mentions_with_labels(messages[0].get('content', user_message))
-
-                        await Chats.update_chat_title_by_id(metadata['chat_id'], title)
-
-                        await event_emitter(
-                            {
-                                'type': 'chat:title',
-                                'data': title,
-                            }
+                    if title:
+                        updated = await Chats.update_chat_title_by_id(
+                            metadata['chat_id'], title, expected_title=expected_title
                         )
+                        if updated:
+                            await event_emitter({'type': 'chat:title', 'data': title})
 
                 if TASKS.TAGS_GENERATION in tasks and tasks[TASKS.TAGS_GENERATION]:
                     res = await generate_chat_tags(

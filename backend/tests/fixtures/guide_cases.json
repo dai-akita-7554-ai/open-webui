@@ -216,5 +216,9 @@
   {"id": 215, "question": "この画面でesa検索の期間指定はどうする？", "topic": "esa", "mode": "direct"},
   {"id": 216, "question": "このシステムのesa検索で日付を指定する方法は？", "topic": "esa", "mode": "direct"},
   {"id": 217, "question": "先週追加された記事を教えて", "topic": null, "mode": "normal"},
-  {"id": 218, "question": "きのうの投稿記事の内容を要約して", "topic": null, "mode": "normal"}
+  {"id": 218, "question": "きのうの投稿記事の内容を要約して", "topic": null, "mode": "normal"},
+  {"id": 219, "question": "このチャットのタイトルはどう決まりますか？", "topic": "chat", "mode": "direct"},
+  {"id": 220, "question": "この画面でタイトルの自動生成に失敗するとどうなりますか？", "topic": "chat", "mode": "direct"},
+  {"id": 221, "question": "この小説のタイトルはどう思いますか？", "topic": null, "mode": "normal"},
+  {"id": 222, "question": "ブログ記事のタイトルの自動生成を実装して", "topic": null, "mode": "normal"}
 ]

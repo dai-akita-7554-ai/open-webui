@@ -1,3 +1,4 @@
+import json
 import logging
 import re
 from typing import Optional
@@ -19,6 +20,7 @@ from open_webui.config import (
 from open_webui.constants import ERROR_MESSAGES, TASKS
 from open_webui.models.config import Config
 from open_webui.routers.pipelines import process_pipeline_inlet_filter
+from open_webui.utils import chat_titles
 from open_webui.utils.auth import get_admin_user, get_verified_user
 from open_webui.utils.chat import generate_chat_completion
 from open_webui.utils.models import add_tether_model
@@ -140,7 +142,17 @@ async def update_task_config(request: Request, form_data: TaskConfigForm, user=D
 
 
 @router.post('/title/completions')
-async def generate_title(request: Request, form_data: dict, user=Depends(get_verified_user)):
+async def title_completion(request: Request, form_data: dict, user=Depends(get_verified_user)):
+    result = await generate_title(request, form_data, user)
+    # Manual regeneration uses this endpoint. Keep disabled/error responses intact.
+    if isinstance(result, dict) and 'choices' in result and not chat_titles.generated_title(result):
+        title = chat_titles.first_question(form_data['messages'])
+        message = {'role': 'assistant', 'content': json.dumps({'title': title}, ensure_ascii=False)}
+        return {**result, 'choices': [{'index': 0, 'message': message, 'finish_reason': 'stop'}]}
+    return result
+
+
+async def generate_title(request: Request, form_data: dict, user):
     if not await Config.get('task.title.enable'):
         return JSONResponse(
             status_code=status.HTTP_200_OK,
@@ -168,10 +180,8 @@ async def generate_title(request: Request, form_data: dict, user=Depends(get_ver
     log.debug('generating chat title using model %s for user %s ', task_model_id, user.email)
 
     title_template = await Config.get('task.title.prompt_template')
-    if title_template != '':
-        template = title_template
-    else:
-        template = DEFAULT_TITLE_GENERATION_PROMPT_TEMPLATE
+    fast = chat_titles.fast_model(task_model_id)
+    template = title_template or (chat_titles.FAST_TEMPLATE if fast else DEFAULT_TITLE_GENERATION_PROMPT_TEMPLATE)
 
     content = await title_generation_template(template, form_data['messages'], user)
     task_model_params = task_model_params or {
@@ -197,6 +207,8 @@ async def generate_title(request: Request, form_data: dict, user=Depends(get_ver
         raise e
 
     payload = apply_task_model_params(payload, models, task_model_id, task_model_params)
+    if fast and payload.get('model') == task_model_id:
+        chat_titles.configure_fast_title(payload)
 
     try:
         return await generate_chat_completion(request, form_data=payload, user=user)
