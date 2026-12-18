@@ -282,7 +282,7 @@ def test_esa(page, field, encrypted):
         page.get_by_role('button', name='Web検索（検索結果のページも取得）').click()
     else:
         page.get_by_role('button', name=re.compile('ソースの表示を切り替え')).last.click()
-        expect(page.get_by_role('button', name=re.compile('ソースを表示.*架空乙')).first).to_contain_text('WIP')
+        expect(page.get_by_role('button', name=re.compile('ソースを表示.*コメント.*架空乙')).first).to_contain_text('WIP')
         page.wait_for_timeout(650)
         page.reload(wait_until='domcontentloaded')
         field.wait_for()
@@ -385,17 +385,24 @@ def exercise(browser, url, admin, encrypted):
         field.press('Control+Enter')
         expect(page.locator('body')).to_contain_text(expected, timeout=20000)
 
-    ask(
-        'このチャットの右上にある「ロック」はどういうものですか？',
-        '別のタブや端末は個別に' if encrypted else '暗号化チャット専用',
-    )
     toggle = page.get_by_test_id('esa-control').filter(visible=True).first.get_by_role('checkbox')
     expect(toggle).not_to_be_checked()
     ask('このチャットの動作環境を教えて', 'SERVICE_ONLY')
     toggle.check()
     ask('このサービスのGPUは何ですか？', 'SERVICE_WITH_ARTICLE')
-    toggle.uncheck()
+    # Keep earlier citation numbering and thread consent out of the next scenario.
+    if encrypted:
+        page.locator('aside').get_by_text('新しいチャット', exact=True).click()
+    else:
+        page.goto(url, wait_until='domcontentloaded')
+    field.wait_for()
+    expect(toggle).not_to_be_checked()
     print('PASS: service facts with and without esa', encrypted, flush=True)
+
+    ask(
+        'このチャットの右上にある「ロック」はどういうものですか？',
+        '別のタブや端末は個別に' if encrypted else '暗号化チャット専用',
+    )
     test_wait(page, field, admin, encrypted)
     upload = (
         page.locator('main input[type=file]').last if encrypted else page.locator('input[type=file][multiple]').last
