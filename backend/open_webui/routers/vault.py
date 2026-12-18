@@ -545,6 +545,7 @@ async def esa_sync(user=Depends(owner)):
 
 
 class EsaQuery(Proof):
+    details: bool = False
     question: str = Field(min_length=1, max_length=65536)
 
 
@@ -553,7 +554,7 @@ async def esa_lookup(form: EsaQuery, user=Depends(owner), db: AsyncSession = Dep
     await authorize(db, user.id, form, migrating=False)
     await db.rollback()
     try:
-        return await esa_search.lookup(user, form.question)
+        return await esa_search.lookup(user, form.question, details=form.details)
     except (PermissionError, ValueError) as exc:
         raise HTTPException(503, str(exc)) from None
 

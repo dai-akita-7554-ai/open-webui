@@ -1,5 +1,6 @@
 """Isolated browser test entry point. Replace network providers only inside this process."""
 
+import datetime as dt
 import os
 import sys
 from pathlib import Path
@@ -22,7 +23,12 @@ def start():
         sample(2), name='Sample Assistant', body_md='FIXTURE_START\n# GPU\nFIXTURE_END',
         wip=False, category='Service', comments=[], comments_count=0,
     )
-    sync.publish(store.directory(), 'example', [post, service], store.Encoder())
+    yesterday = (dt.datetime.now(sync.JST) - dt.timedelta(days=1)).isoformat()
+    recent = [
+        dict(service, number=i, name=title, created_at=yesterday, updated_at=yesterday, tags=[], body_md='短い記事')
+        for i, title in [(3, '試験用の手引き'), (4, '架空の観測記録')]
+    ]
+    sync.publish(store.directory(), 'example', [post, service, *recent], store.Encoder())
 
     async def web(request, form, user):
         if form.queries != ['public fixture']:

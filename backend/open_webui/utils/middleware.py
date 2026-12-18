@@ -2992,9 +2992,11 @@ async def process_chat_payload(request, form_data, user, metadata, model):
     # Compaction summarizes the user's text without injected retrieval context.
     metadata['base_user_prompt'] = get_last_user_message(form_data['messages'])
     if use_esa and prompt:
-        entries = await esa_search.lookup(user, prompt)
-        sources.extend(esa_search.citations(entries))
-        guidance = esa_search.GUIDANCE if entries else '今回のesa検索は該当なしです。その旨を明記してください。'
+        result = await esa_search.lookup(user, prompt, details=True)
+        sources.extend(esa_search.citations(result.items))
+        guidance = result.summary + '\n' + (
+            esa_search.GUIDANCE if result.items else '今回のesa検索では資料を取得していません。その旨を明記してください。'
+        )
         form_data['messages'] = add_or_update_system_message(guidance, form_data['messages'], append=True)
     if service:
         facts = await local_service.context(service, form_data['model'])

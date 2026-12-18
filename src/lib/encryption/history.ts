@@ -12,7 +12,7 @@ export type ChatMessage = {
 	python?: string;
 	pythonMode?: boolean;
 	urls?: string;
-	research?: { queries: string[]; sources: Source[] };
+	research?: { queries: string[]; sources: Source[]; esaAnswer?: string; esaSummary?: string };
 };
 export type History = { currentId: string | null; messages: Record<string, ChatMessage> };
 

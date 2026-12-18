@@ -1400,6 +1400,9 @@ async def chat_completion(
         initial_title_generation = None
         if is_new_chat and tasks and TASKS.TITLE_GENERATION in tasks and model.get('owned_by') != 'router':
             initial_title_generation = tasks.pop(TASKS.TITLE_GENERATION)
+            if initial_title_generation and system_guide.listing_question(form_data, metadata):
+                # Use the existing first-message fallback for inference-free listings.
+                initial_title_generation = False
         elif is_new_chat and agent_model:
             initial_title_generation = False  # Still give agent chats a first-message title.
 

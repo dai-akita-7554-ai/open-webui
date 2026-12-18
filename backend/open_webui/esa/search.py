@@ -1,17 +1,17 @@
 """Local dense retrieval, Japanese keyword matching and metadata queries."""
 
 import asyncio
-import datetime as dt
 import html
 import re
 from heapq import nlargest
 from itertools import islice
-from zoneinfo import ZoneInfo
 
 import numpy as np
 
 from open_webui.utils import local_service
 
+from .listing import Result, listing, stamp
+from .query import parse
 from .store import Encoder, directory, enabled, info, normalize, passage_spans, reader, terms
 
 GUIDANCE = (
@@ -22,45 +22,8 @@ GUIDANCE = (
 
 
 def filters(question, today):
-    q = normalize(question)
-    clauses, args = [], []
-    for column, pattern in [('wip', r'(?<![a-z])wip(?![a-z])|書きかけ|下書き'), ('archived', r'アーカイブ|archived')]:
-        if re.search(pattern, q):
-            clauses.append(f'{column}=1')
-    if 'コメント' in q and '記事とコメント' not in q:
-        clauses.append("kind='comment'")
-    elif '記事' in q and ('一覧' in q or '投稿した' in q or '書いた' in q):
-        clauses.append("kind='post'")
-    match = re.search(r'(20\d\d|昨|今|先)年(度)?', q)
-    if match:
-        year = match[1]
-        fiscal = bool(match[2])
-        start = int(year) if year.isdigit() else today.year - int(fiscal and today.month < 4) - int(year != '今')
-        month = '04' if fiscal else '01'
-        column = 'updated' if '更新' in q else 'created'
-        clauses += [f'{column} >= ?', f'{column} < ?']
-        args += [f'{start}-{month}-01', f'{start + 1}-{month}-01']
-    author_filters(q, clauses, args)
-    return ' AND '.join(clauses) or '1', args
-
-
-def author_filters(q, clauses, args):
-    for match in re.finditer(r'(author|editor|after|before|title|page):([^\s]+)', q):
-        key, value = match.groups()
-        if key in ('author', 'editor', 'title'):
-            clauses.append(f'instr(norm({key}),?)>0')
-            args.append(value)
-        elif key != 'page' and re.fullmatch(r'\d{4}-\d{2}-\d{2}', value):
-            clauses.append('created ' + ('>= ?' if key == 'after' else '< ?'))
-            args.append(value)
-    if not re.search('(?:author|editor):', q):
-        who = re.search(r'@([a-z0-9_-]+)|([一-鿿々ぁ-んァ-ヿa-z0-9_-]{1,30}?)(?:さん|氏)(?:が|の|は|による|から)', q)
-        if who:
-            name = who[1] or re.split('に|で|した|から|昨年度|今年度', who[2])[-1]
-            if name:
-                column = 'editor' if '更新' in q else 'author'
-                clauses.append(f'instr(norm({column}),?)>0')
-                args.append('@' + name + ')' if who[1] else name)
+    plan = parse(question, today)
+    return plan.where, plan.args
 
 
 def source(row, part, summary=''):
@@ -92,11 +55,18 @@ def ranking(db, where, args, question, encoder):
     keyword = {}
     if words:
         expr = ' OR '.join(f'"{w}"' for w in words)
+        # Filter both keyword and dense candidates before limiting the ranking.
+        eligible = (
+            f' AND rowid IN (SELECT c.rowid FROM chunks c JOIN documents d ON c.doc=d.id WHERE {where})'
+            if where != '1'
+            else ''
+        )
         keyword = {
             row[0]: 1 / (1 + i / 12)
             for i, row in enumerate(
                 db.execute(
-                    'SELECT rowid FROM keywords WHERE keywords MATCH ? ORDER BY bm25(keywords, 3, 1) LIMIT 300', (expr,)
+                    f'SELECT rowid FROM keywords WHERE keywords MATCH ?{eligible} ORDER BY bm25(keywords, 3, 1) LIMIT 300',
+                    [expr, *args],
                 )
             )
         }
@@ -139,39 +109,44 @@ def service_articles(db, name):
     rows = db.execute("SELECT id,title FROM documents WHERE kind='post' AND NOT archived AND NOT wip")
     target = local_service.normalized(name)
     return [
-        doc for doc, title in rows
-        if local_service.normalized(title.split(' / #')[0].rsplit(' / ', 1)[-1]) == target
+        doc for doc, title in rows if local_service.normalized(title.split(' / #')[0].rsplit(' / ', 1)[-1]) == target
     ]
 
 
-def search(root, question, encoder=None):
+def retrieve(root, question, encoder=None, *, today=None):
+    plan = parse(question, today)
     with reader(root) as db:
         db.create_function('norm', 1, normalize)
-        where, args = filters(question, dt.datetime.now(ZoneInfo('Asia/Tokyo')))
-        if '一覧' in question or re.search(r'page:\d+', question):
-            page = re.search(r'page:(\d{1,6})', question)
-            page = max(1, int(page[1])) if page else 1
-            count = db.execute(f'SELECT count(*) FROM documents WHERE {where}', args).fetchone()[0]
-            summary = f'全{count}件の{page}ページ目（20件ずつ、続きは page:{page + 1}）。'
-            rows = db.execute(
-                f'SELECT * FROM documents WHERE {where} ORDER BY created DESC,id LIMIT 20 OFFSET ?',
-                [*args, (page - 1) * 20],
-            )
-            return [source(r, r['body'][:240], summary) for r in rows]
-        encoder = encoder or Encoder()
-        if info(db)['model'] != encoder.model:
-            raise ValueError('Index needs a refresh')
+        where, args = plan.where, plan.args
+        snapshot = info(db)
+        if plan.error:
+            return Result([], plan.error, plan.error)
         # Expand only the local ranking query. Filters, list queries and user text stay intact.
         name = local_service.for_question(question)
-        query = f'{name} {question}' if name and normalize(name) not in normalize(question) else question
+        query = plan.topic or question
+        if name and normalize(name) not in normalize(query):
+            query = f'{name} {query}'
         # A dedicated current article avoids confusing other servers with this one.
         # Preserve cross-document requests and explicit metadata filters.
-        if name and where == '1' and not re.search(
-            '比較|比べ|違い|ほか|他の|別の|以外|複数|関連記事|関連する記事', question
+        if (
+            not plan.listing
+            and name
+            and where == '1'
+            and not re.search('比較|比べ|違い|ほか|他の|別の|以外|複数|関連記事|関連する記事', question)
         ):
             if ids := service_articles(db, name):
                 where = 'd.id IN (' + ','.join('?' for _ in ids) + ')'
                 args = ids
+                plan.scope = 'サービス名に一致する記事'
+        count = db.execute(f'SELECT count(*) FROM documents d WHERE {where}', args).fetchone()[0]
+        if plan.listing:
+            return listing(db, plan, count, snapshot['success'], source)
+        if not count:
+            summary = f"同期済みのesa（{plan.scope}）は条件に合う資料が0件です。{stamp(snapshot['success'])}"
+            return Result([], summary)
+        encoder = encoder or Encoder()
+        if snapshot['model'] != encoder.model:
+            raise ValueError('Index needs a refresh')
         result = []
         for index, hits in enumerate(ranking(db, where, args, query, encoder)):
             key = hits[0][1]
@@ -181,14 +156,24 @@ def search(root, question, encoder=None):
             # Keep lower-ranked evidence narrow. At most 3 * 5000 + 5 * 950 characters overall.
             text = evidence(db, row, hits) if index < 3 else row['passage']
             result.append(source(row, text))
-        return result
+        summary = (
+            f"同期済みのesa（{plan.scope}）。条件内の検索対象は{count}件、関連度で選んだ資料は{len(result)}件。"
+            + ('全資料の一部です。' if len(result) < count else '対象全件から取得しました。')
+            + f"対象件数は話題の該当総数ではありません。{stamp(snapshot['success'])}"
+        )
+        return Result(result, summary)
 
 
-async def lookup(user, question):
+def search(root, question, encoder=None):
+    return retrieve(root, question, encoder).items
+
+
+async def lookup(user, question, *, details=False):
     if not enabled() or user.role not in ('user', 'admin'):
         raise PermissionError('esa検索を利用できません。')
     try:
-        return await asyncio.to_thread(search, directory(), question)
+        result = await asyncio.to_thread(retrieve, directory(), question)
+        return result if details else result.items
     except Exception:
         raise ValueError('esa検索を利用できません。同期状態を確認してください。') from None
 

@@ -212,5 +212,9 @@
   {"id": 211, "question": "このチャットで話したGPUの比較を要約して", "topic": null, "mode": "normal"},
   {"id": 212, "question": "このAI論文のモデル構成を説明して", "topic": null, "mode": "normal"},
   {"id": 213, "question": "このチャットのesa検索の使い方は？", "topic": "esa", "mode": "direct"},
-  {"id": 214, "question": "このサービスのesa検索ではどこまで読めますか？", "topic": "esa", "mode": "direct"}
+  {"id": 214, "question": "このサービスのesa検索ではどこまで読めますか？", "topic": "esa", "mode": "direct"},
+  {"id": 215, "question": "この画面でesa検索の期間指定はどうする？", "topic": "esa", "mode": "direct"},
+  {"id": 216, "question": "このシステムのesa検索で日付を指定する方法は？", "topic": "esa", "mode": "direct"},
+  {"id": 217, "question": "先週追加された記事を教えて", "topic": null, "mode": "normal"},
+  {"id": 218, "question": "きのうの投稿記事の内容を要約して", "topic": null, "mode": "normal"}
 ]

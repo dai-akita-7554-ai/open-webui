@@ -4,7 +4,7 @@ import json
 import re
 import unicodedata
 
-from open_webui.esa import store as esa_store
+from open_webui.esa import search as esa_search, store as esa_store
 from open_webui.models.config import Config
 from open_webui.models.vault_limits import vault_limits
 from open_webui.utils.access_control import get_permissions
@@ -326,7 +326,33 @@ async def lookup(user, question, *, has_attachments=False):
     return (text, '') if direct else ('', text)
 
 
+def listing_question(form, metadata):
+    """Only bypass generation for a standalone, explicitly enabled esa listing."""
+    features = metadata.get('features') or {}
+    turn = metadata.get('user_message') or {}
+    if (
+        features.get('esa') is not True
+        or not esa_store.enabled()
+        or any(features.get(k) for k in ('web_search', 'code_interpreter', 'image_generation', 'video_generation'))
+        or turn.get('files')
+        or form.get('files')
+        or metadata.get('files')
+        or form.get('tool_ids')
+        or form.get('skill_ids')
+        or form.get('tools')
+    ):
+        return ''
+    question = turn.get('content') or get_last_user_message(form.get('messages') or [])
+    if isinstance(question, str) and len(question) <= 500 and esa_search.parse(question).listing:
+        return question
+    return ''
+
+
 async def chat_guide(user, form, metadata):
+    if query := listing_question(form, metadata):
+        result = await esa_search.lookup(user, query, details=True)
+        if result.answer:
+            return result.answer, ''
     turn = metadata.get('user_message') or {}
     question = turn.get('content') or get_last_user_message(form.get('messages') or [])
     files = turn.get('files') or form.get('files') or metadata.get('files')

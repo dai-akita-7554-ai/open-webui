@@ -26,6 +26,8 @@ TEST_NAME = '検証用チャット'
 QUESTION = '在庫一覧の更新ボタンを自動化したいです。ソースを添付します。'
 EVIDENCE = '<button id="refresh-stock">更新</button><!-- 復旧キーを忘れたらどうする？ -->'
 MARKER = 'TEST_DOCUMENT_RECEIVED'
+calendar_calls = []
+CALENDAR = 'きのう新しく投稿された記事を見せて'
 
 
 class ModelHandler(BaseHTTPRequestHandler):
@@ -40,6 +42,8 @@ class ModelHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         payload = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        if CALENDAR in str(payload):
+            calendar_calls.append(self.path)
         if self.path.endswith('/embeddings'):
             self.send_response(200)
             self.send_header('Content-Type', 'application/json')
@@ -268,7 +272,7 @@ def test_esa(page, field, encrypted):
     expect(dialog.get_by_text('今すぐ同期')).to_have_count(0)
     dialog.get_by_text('閉じる').click()
     toggle.check()
-    field.fill('架空乙さんのコメントを調べて')
+    field.fill('架空乙さんのコメントの内容を要約して')
     field.press('Control+Enter')
     expect(page.locator('body')).to_contain_text('ESA_RECEIVED', timeout=20000)
     if encrypted:
@@ -368,7 +372,7 @@ def exercise(browser, url, admin, encrypted):
         first_toggle = page.get_by_test_id('esa-control').filter(visible=True).first.get_by_role('checkbox')
         expect(first_toggle).not_to_be_checked()
         first_toggle.check()
-        field.fill('架空乙さんのコメントを調べて')
+        field.fill('架空乙さんのコメントの内容を要約して')
         with page.expect_request(lambda req: req.url.endswith('/api/chat/completions') and req.method == 'POST') as sent:
             field.press('Control+Enter')
         assert sent.value.post_data_json['features']['esa'] is True
@@ -390,6 +394,14 @@ def exercise(browser, url, admin, encrypted):
     ask('このチャットの動作環境を教えて', 'SERVICE_ONLY')
     toggle.check()
     ask('このサービスのGPUは何ですか？', 'SERVICE_WITH_ARTICLE')
+    calendar_calls.clear()
+    ask(CALENDAR, '全2件です')
+    expect(page.locator('body')).to_contain_text('最終同期')
+    for number, title in [(3, '試験用の手引き'), (4, '架空の観測記録')]:
+        link = page.locator(f'a[href="https://example.esa.io/posts/{number}"]').last
+        expect(link).to_contain_text(title)
+    assert not calendar_calls, 'A direct listing reached the model'
+    print('PASS: complete calendar listing without inference', encrypted, flush=True)
     # Keep earlier citation numbering and thread consent out of the next scenario.
     if encrypted:
         page.locator('aside').get_by_text('新しいチャット', exact=True).click()

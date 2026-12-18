@@ -634,28 +634,47 @@
 			progress = $i18n.t('vault.knowledge');
 			documents.push(...(await knowledge.lookup(question, task.signal, (v) => (progress = v))));
 		}
-		const evidence = retry
-			? { queries: retry.research?.queries ?? [], sources: retry.research?.sources ?? [] }
+		const evidence: NonNullable<ChatMessage['research']> = retry
+			? (retry.research ?? { queries: [], sources: [] })
 			: await research();
 		if (!retry) {
 			// Plan and authorize external searches before obtaining shared evidence.
 			if (esaEnabled) {
 				progress = 'esa';
-				const items = await vaultRequest<Source[]>(
+				const result = await vaultRequest<{ items: Source[]; summary: string; answer: string }>(
 					'esa/search',
 					'POST',
 					{
 						proof: session.proof,
+						details: true,
 						question: question.slice(0, 65536)
 					},
 					task.signal
 				);
-				if (!items.length)
-					parts[0].text += '\n今回のesa検索は該当なしです。その旨を明記してください。';
-				documents.push(...items);
+				evidence.esaSummary = result.summary;
+				if (
+					result.answer &&
+					!web.enabled &&
+					!webUrls.trim() &&
+					!selection.length &&
+					!hasAttachments &&
+					!codeMode
+				) {
+					evidence.esaAnswer = result.answer;
+				} else {
+					documents.push(...result.items);
+				}
 			}
 			evidence.sources = [...documents, ...evidence.sources];
 		}
+		// Regeneration replays the encrypted snapshot, including an empty listing.
+		if (evidence.esaAnswer) {
+			progress = '';
+			await saveQuestion(evidence);
+			await append('assistant', evidence.esaAnswer, [], undefined, undefined, retry?.id);
+			return;
+		}
+		if (evidence.esaSummary) parts[0].text += '\n' + evidence.esaSummary;
 		if (evidence.sources.some((s) => s.esa))
 			parts[0].text +=
 				'\nesaのコメントは記事本文と区別し、WIP・アーカイブは明示してください。根拠不足の場合は推測で補わないでください。';
