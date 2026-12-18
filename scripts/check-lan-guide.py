@@ -543,6 +543,41 @@ def login_bbs(page, credentials):
     return {'X-BBS-Admin': session['token']}
 
 
+def test_bbs_login_link(browser, url):
+    page = browser.new_page(locale='ja-JP', service_workers='block')
+    page.context.route('**/*', lambda r: r.continue_() if r.request.url.startswith(url + '/') else r.abort())
+    page.goto(url + '/auth', wait_until='domcontentloaded')
+    username = page.locator('#username')
+    username.fill('guest')
+    link = page.get_by_test_id('bbs-login-link')
+    expect(link).to_have_text('Welcome to the Matrix')
+    expect(link).to_have_attribute('href', '/bbs')
+    expect(link).to_have_attribute('target', '_blank')
+    assert {'noopener', 'noreferrer'} <= set(link.get_attribute('rel').split())
+    for width, height in ((1280, 860), (390, 760)):
+        page.set_viewport_size({'width': width, 'height': height})
+        expect(link).to_be_visible()
+        expect(link).to_be_in_viewport(ratio=1)
+        form = page.locator('#auth-login-card form').bounding_box()
+        assert link.bounding_box()['y'] >= form['y'] + form['height']
+    with page.context.expect_page() as tab:
+        link.click()
+    board = tab.value
+    expect(board.get_by_test_id('bbs-new')).to_be_visible()
+    assert board.evaluate("window.opener === null && document.referrer === ''")
+    expect(page).to_have_url(url + '/auth')
+    expect(username).to_have_value('guest')
+    assert page.evaluate('localStorage.getItem("token")') is None
+    config = page.request.get(url + '/api/config').json()
+    config['features']['bbs'] = False
+    page.route('**/api/config', lambda route: route.fulfill(json=config))
+    page.reload(wait_until='domcontentloaded')
+    expect(username).to_be_visible()
+    expect(link).to_have_count(0)
+    page.context.close()
+    print('PASS: desktop and mobile guest BBS link on sign-in, hidden when disabled', flush=True)
+
+
 def test_bbs_guest(browser, url, credentials):
     page = open_bbs(browser, url)
     failures = watch_bbs(page)
@@ -1100,6 +1135,7 @@ if __name__ == '__main__':
                     for encrypted in (False, True):
                         exercise(browser, url, admin, bbs_admin, encrypted)
                     bbs_admin.post(root + '/logout', json={}).raise_for_status()
+                test_bbs_login_link(browser, url)
                 test_bbs_guest(browser, url, credentials)
                 test_bbs_admin(browser, url, admin, credentials)
         finally:

@@ -773,6 +773,16 @@
 							</div>
 						{/if}
 					</div>
+					{#if $config?.features?.bbs && mode !== 'signup'}
+						<a
+							href="/bbs"
+							target="_blank"
+							rel="noopener noreferrer"
+							data-testid="bbs-login-link"
+							class="mt-4 self-center py-2 font-mono text-[11px] leading-4 text-base-500 dark:text-base-400 hover:text-emerald-700 dark:hover:text-emerald-300"
+							>Welcome to the Matrix</a
+						>
+					{/if}
 				{/if}
 			</div>
 		</div>
