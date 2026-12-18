@@ -42,6 +42,7 @@ LAYOUT_QUERIES = [
     for n in range(1, 11)
 ]
 web_answers = []
+bbs_calls = []
 
 
 class ModelHandler(BaseHTTPRequestHandler):
@@ -52,10 +53,44 @@ class ModelHandler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header('Content-Type', 'application/json')
         self.end_headers()
+        if self.path == '/props':
+            self.wfile.write(b'{"model_alias":"Qwen3.5-122B-A10B","total_slots":2}')
+            return
+        if self.path == '/metrics':
+            self.wfile.write(b'llamacpp:requests_processing 0\nllamacpp:requests_deferred 0\n')
+            return
         self.wfile.write(json.dumps({'object': 'list', 'data': [{'id': MODEL, 'owned_by': 'local'}]}).encode())
+
+    def board_response(self, payload):
+        assert 'Authorization' not in self.headers and 'Cookie' not in self.headers
+        for marker in (MODEL_NOTE, 'ESA_SAMPLE_42', 'FIXTURE_MACHINE', QUESTION, 'refresh-stock', 'TestAccount'):
+            assert marker not in str(payload)
+        if self.path == '/v1/embeddings':
+            result = {'data': [{'index': 0, 'embedding': [1] + [0] * 1023}]}
+        else:
+            assert self.path == '/v1/chat/completions'
+            schema = payload['response_format']['schema']['properties']
+            if 'action' in schema:
+                choices = schema['action']['enum']
+                bbs_calls.append(choices)
+                if 'web' in choices and 'PUBLIC_SAMPLE_42' not in str(payload):
+                    data = dict(action='web', thread_id=0, number=0, query='public fixture')
+                else:
+                    data = dict(action='new', thread_id=0, number=0, query='')
+            else:
+                suffix = '検索' if 'PUBLIC_SAMPLE_42' in str(payload) else '観測'
+                data = dict(title='時計の仕組み ' + suffix, name='', body='時の流れを考える ' + suffix)
+            result = {'choices': [{'finish_reason': 'stop', 'message': {'content': json.dumps(data)}}]}
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.end_headers()
+        self.wfile.write(json.dumps(result).encode())
 
     def do_POST(self):
         payload = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        if payload.get('model') in ('Qwen3-Embedding-0.6B', 'Qwen3.5-122B-A10B'):
+            self.board_response(payload)
+            return
         if PRIVACY in str(payload):
             privacy_calls.append(self.path)
         if CALENDAR in str(payload):
@@ -181,6 +216,8 @@ def staging_server(stage):
                 LAN_CHAT_FAST_TITLE_MODEL=MODEL,
                 LAN_CHAT_QUEUE_SLOTS='2',
                 LAN_CHAT_LOCAL_GPU='true',
+                LAN_CHAT_BBS_MODEL_PORT=str(model.server_port),
+                LAN_CHAT_BBS_EMBED_PORT=str(model.server_port),
                 LAN_CHAT_SERVICE_NAME='Sample Assistant',
                 LAN_CHAT_MACHINE='FIXTURE_MACHINE',
                 ESA_ENABLED='true',
@@ -239,6 +276,7 @@ def staging_server(stage):
                     check_assets(client, stage)
                     assert client.get('/api/v1/vault/esa/status').status_code in (401, 403)
                     assert client.get('/api/v1/system-load').status_code in (401, 403)
+                    assert client.get('/api/v1/bbs/threads').status_code in (401, 403)
                     assert client.get('/api/v1/answer-queue').status_code in (401, 403)
                 yield url
             finally:
@@ -314,6 +352,7 @@ def test_load(page, encrypted):
     expect(summary).to_be_hidden()
     button.click()
     expect(panel).to_be_visible()
+    expect(panel.get_by_test_id('bbs-link')).to_be_visible()
     box = panel.bounding_box()
     assert box['x'] >= 0 and box['x'] + box['width'] <= 390
     page.keyboard.press('Escape')
@@ -334,6 +373,128 @@ def test_load(page, encrypted):
         check_load_percentages(page, summary)
     print('PASS: stable single-line load percentages through 100% and unavailable', encrypted, flush=True)
     print('PASS: desktop and mobile load panel, graph and preference', encrypted, flush=True)
+
+
+def test_bbs(page, url, admin, user, encrypted):
+    api = '/api/v1/bbs'
+    root = api + '/admin'
+    link = page.get_by_test_id('bbs-link').filter(visible=True)
+    expect(link).to_have_text('Welcome to the Matrix')
+    with page.context.expect_page() as tab:
+        link.click()
+    board = tab.value
+    board.set_default_timeout(12000)
+    item = board.get_by_test_id
+    expect(item('bbs-notice')).to_contain_text('平文')
+    expect(item('bbs-admin')).to_have_count(0)
+    expect(board.locator('h1')).to_have_text('BBS')
+    if encrypted:
+        expect(board.get_by_text('時計の仕組み 観測', exact=True)).to_be_visible()
+    item('bbs-new').click()
+    title = '試験 ' + ('二' if encrypted else '一')
+    item('bbs-title').fill(title)
+    body = '月の表面 <img src=x onerror=alert(1)>'
+    item('bbs-body').fill(body)
+    item('bbs-submit').click()
+    first = item('bbs-post-1')
+    expect(first).to_contain_text('名無しさん')
+    expect(first).to_contain_text(body)
+    expect(first.locator('img')).to_have_count(0)
+    tid = int(re.search(r'thread=(\d+)', board.url)[1])
+    item('bbs-reply-1').click()
+    expect(item('bbs-body')).to_have_value('>>1\n')
+    item('bbs-name').fill('旅人')
+    item('bbs-body').fill('>>1\n昼の月')
+    item('bbs-submit').click()
+    expect(item('bbs-post-2')).to_contain_text('旅人')
+    expect(item('bbs-post-2').get_by_text('>>1', exact=True)).to_have_attribute('href', '#p1')
+    settings = dict(enabled=True, interval=3600, web=encrypted)
+    with httpx.Client(base_url=url, trust_env=False, headers={'Authorization': 'Bearer ' + user['token']}) as client:
+        assert client.get(root).status_code == 403
+        assert client.put(root, json=settings).status_code == 403
+        thread = client.get(f'{api}/threads/{tid}').raise_for_status()
+        assert thread.headers['cache-control'] == 'no-store'
+        first, reply = thread.json()['posts']
+        for post in (first, reply):
+            assert set(post) == {'id', 'number', 'body', 'name', 'created', 'deleted', 'thread_id'}
+        path = f"{root}/posts/{reply['id']}/delete"
+        assert client.post(path).status_code == 403
+        assert client.post(f'{root}/threads/{tid}/close').status_code == 403
+        for invalid in ({'plaintext': False}, {'plaintext': True, 'resident_id': 1}, {}):
+            response = client.post(api + '/posts', json=dict(title=title, body='TestAccount', **invalid))
+            assert response.status_code == 422 and 'TestAccount' not in response.text
+        item('bbs-search').click()
+        item('bbs-query').fill('月の表面')
+        item('bbs-find').click()
+        expect(item(f"bbs-result-{first['id']}")).to_contain_text(title)
+        item('bbs-semantic').check()
+        item('bbs-query').fill('天体')
+        with board.expect_response('**/bbs/search') as search:
+            item('bbs-find').click()
+        assert search.value.request.post_data_json['semantic']
+        item(f"bbs-result-{first['id']}").click()
+        expect(item('bbs-post-1')).to_be_visible()
+        admin.post(path).raise_for_status()
+        admin.post(f'{root}/threads/{tid}/close').raise_for_status()
+        assert client.post(api + '/posts', json=dict(thread_id=tid, body='終了', plaintext=True)).status_code == 422
+        item('bbs-archive').click()
+        item(f'bbs-thread-{tid}').click()
+        expect(item('bbs-post-2')).not_to_contain_text('昼の月')
+        expect(item('bbs-submit')).to_have_count(0)
+    saved = admin.get(root).raise_for_status().json()
+    assert not saved['enabled'] and saved['residents'] == 100
+    assert saved['vector_bytes'] == saved['posts'] * 4096
+    bbs_calls.clear()
+    admin.put(root, json=settings).raise_for_status()
+    try:
+        for _ in range(80):
+            stats = admin.get(root).raise_for_status().json()
+            if stats['posts'] > saved['posts']:
+                break
+            time.sleep(0.1)
+        assert stats['posts'] == saved['posts'] + 1 and stats['vector_bytes'] == saved['vector_bytes'] + 4096
+        assert bbs_calls and all(('web' in choices) == encrypted for choices in bbs_calls)
+    finally:
+        admin.put(root, json=dict(enabled=False, interval=0, web=False)).raise_for_status()
+    item('bbs-list').click()
+    generated = '時計の仕組み ' + ('検索' if encrypted else '観測')
+    board.get_by_text(generated, exact=True).click()
+    expect(item('bbs-post-1')).to_contain_text('名無しさん')
+    board.set_viewport_size({'width': 350, 'height': 650})
+    assert board.evaluate('document.documentElement.scrollWidth <= innerWidth')
+    board.close()
+    page.bring_to_front()
+    print('PASS: BBS posting, search, archive, access boundaries, idle generation, web policy', encrypted, flush=True)
+
+
+def test_bbs_admin(browser, url, admin):
+    # Exercise a distinct account and browser context after the same board was used by both users.
+    page = browser.new_page(locale='ja-JP', viewport={'width': 1280, 'height': 860}, service_workers='block')
+    page.route('**/*', lambda r: r.continue_() if r.request.url.startswith(url + '/') else r.abort())
+    token = admin.headers['Authorization'].removeprefix('Bearer ')
+    page.add_init_script('if(window===top){localStorage.token=' + json.dumps(token) + ";localStorage.locale='ja-JP';}")
+    page.set_default_timeout(10000)
+    page.goto(url + '/bbs', wait_until='domcontentloaded')
+    item = page.get_by_test_id
+    item('bbs-admin').click()
+    expect(item('bbs-enabled')).not_to_be_checked()
+    expect(item('bbs-interval')).to_have_value('0')
+    item('bbs-interval').fill('10')
+    item('bbs-save').click()
+    expect(page.get_by_text('保存しました。', exact=True)).to_be_visible()
+    assert admin.get('/api/v1/bbs/admin').raise_for_status().json()['interval'] == 10
+    item('bbs-list').click()
+    page.get_by_text('時計の仕組み 検索', exact=True).click()
+    page.on('dialog', lambda d: d.accept())
+    item('bbs-delete-1').click()
+    expect(item('bbs-post-1')).not_to_contain_text('時の流れ')
+    item('bbs-close').click()
+    expect(item('bbs-submit')).to_have_count(0)
+    page.evaluate('localStorage.removeItem("token")')
+    page.evaluate('window.dispatchEvent(new Event("storage"))')
+    page.wait_for_url(lambda value: '/bbs' not in value.split('?')[0])
+    page.context.close()
+    print('PASS: BBS admin, moderation and logout', flush=True)
 
 
 def test_wait(page, field, admin, encrypted):
@@ -373,6 +534,9 @@ def test_wait(page, field, admin, encrypted):
             load = response.json()
             assert set(load) == {'cpu', 'ram', 'gpu', 'vram', 'temperature', 'watts', 'generating', 'waiting'}
             assert (load['generating'], load['waiting']) == (2, 1)
+            bbs_calls.clear()
+            settings = dict(enabled=True, interval=0, web=False)
+            admin.put('/api/v1/bbs/admin', json=settings).raise_for_status()
             other = page.evaluate("""async () => (await fetch('/api/v1/answer-queue', {
                 headers: {Authorization: 'Bearer ' + localStorage.token, 'X-Answer-Id': 'gate-2'}
             })).json()""")
@@ -387,6 +551,9 @@ def test_wait(page, field, admin, encrypted):
                     expect(notice).to_have_count(0)
                     field.wait_for()
                     page.wait_for_timeout(900)
+            assert not bbs_calls
+            settings['enabled'] = False
+            admin.put('/api/v1/bbs/admin', json=settings).raise_for_status()
             finish[0].set()
             assert started[2].wait(8)
             expect(notice).to_contain_text('次はあなたの番', timeout=7000)
@@ -659,6 +826,7 @@ def exercise(browser, url, admin, encrypted):
         raise RuntimeError('Unexpected tab icon dimensions')
 
     test_load(page, encrypted)
+    test_bbs(page, url, admin, user, encrypted)
     if not encrypted:
         # The empty chat renders a different composer from an existing thread.
         first_toggle = page.get_by_test_id('esa-control').filter(visible=True).first.get_by_role('checkbox')
@@ -792,5 +960,6 @@ if __name__ == '__main__':
                 ).raise_for_status()
                 for encrypted in (False, True):
                     exercise(browser, url, admin, encrypted)
+                test_bbs_admin(browser, url, admin)
         finally:
             browser.close()

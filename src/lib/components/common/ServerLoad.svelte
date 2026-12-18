@@ -200,4 +200,5 @@
 		/>
 		PCの画面上部に使用率を表示
 	</label>
+	<slot />
 </section>

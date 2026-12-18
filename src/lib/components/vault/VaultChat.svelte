@@ -1,5 +1,5 @@
 <script lang="ts">
-	import ServerLoad from '../common/ServerLoad.svelte';
+	import ServerStatus from '../common/ServerStatus.svelte';
 	import { createEventDispatcher, getContext, onMount, onDestroy, tick } from 'svelte';
 	import { getModels } from '$lib/apis';
 	import {
@@ -1055,9 +1055,9 @@
 		>
 			{current?.label || $i18n.t('New Chat')}
 		</div>
-		<div class="ml-auto shrink-0">
-			{#if $config?.features?.enable_system_load && $user}
-				<ServerLoad owner={$user.id} />
+		<div class="ml-auto flex items-center gap-1 shrink-0">
+			{#if $user}
+				<ServerStatus owner={$user.id} />
 			{/if}
 		</div>
 		<button

@@ -1,5 +1,5 @@
 <script lang="ts">
-	import ServerLoad from '../common/ServerLoad.svelte';
+	import ServerStatus from '../common/ServerStatus.svelte';
 	import { getContext, type Snippet } from 'svelte';
 
 	import {
@@ -234,8 +234,8 @@
 				<div class="lg:mr-1 flex flex-none items-center gap-2 self-center">
 					<!-- <div class="md:hidden flex self-center w-[0.0625rem] h-5 mx-2 bg-base-300 dark:bg-stone-700" /> -->
 
-					{#if !tabbed && $config?.features?.enable_system_load && $user}
-						<ServerLoad owner={$user.id} />
+					{#if !tabbed && $user}
+						<ServerStatus owner={$user.id} />
 					{/if}
 					{#if !tabbed}{@render renderChatActions()}{/if}
 

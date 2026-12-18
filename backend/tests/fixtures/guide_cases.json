@@ -258,5 +258,16 @@
   {"id": 257, "question": "このチャットの「今回だけ検索する」はどう使いますか？", "topic": "web", "mode": "direct"},
   {"id": 258, "question": "この画面でWeb検索の提案が出た場合の操作方法は？", "topic": "web", "mode": "direct"},
   {"id": 259, "question": "架空の青葉工業という会社について詳しく調べてください", "topic": null, "mode": "normal"},
-  {"id": 260, "question": "検索せずに回答してください。虹はなぜ見えるのですか？", "topic": null, "mode": "normal"}
+  {"id": 260, "question": "検索せずに回答してください。虹はなぜ見えるのですか？", "topic": null, "mode": "normal"},
+  {"id": 261, "question": "右上の「Welcome to the Matrix」を押すとどうなりますか？", "topic": "bbs", "mode": "direct"},
+  {"id": 262, "question": "このチャットから掲示板を開くには？", "topic": "bbs", "mode": "direct"},
+  {"id": 263, "question": "暗号化アカウントでBBSに書き込んだ内容は誰が読めますか？", "topic": "bbs", "mode": "direct"},
+  {"id": 264, "question": "この掲示板のAI住人はWeb検索で何を外部に送りますか？", "topic": "bbs", "mode": "direct"},
+  {"id": 265, "question": "BBSの投稿に返信するには？", "topic": "bbs", "mode": "direct"},
+  {"id": 266, "question": "Welcome to the Matrix を自然な日本語に訳してください", "topic": null, "mode": "normal"},
+  {"id": 267, "question": "この掲示板の投稿に返信する例文を書いて", "topic": null, "mode": "normal"},
+  {"id": 268, "question": "電子掲示板（BBS）はいつ登場したのですか？", "topic": null, "mode": "normal"},
+  {"id": 269, "question": "学校の掲示板に投稿する際のマナーを教えて", "topic": null, "mode": "normal"},
+  {"id": 270, "question": "Welcome to the Matrixって何ですか？", "topic": "bbs", "mode": "direct"},
+  {"id": 271, "question": "このチャットで電子掲示板の歴史を教えて", "topic": null, "mode": "normal"}
 ]

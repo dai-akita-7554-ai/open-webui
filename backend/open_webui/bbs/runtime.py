@@ -1,0 +1,199 @@
+"""One low-priority, revocable opportunity. Residents never schedule their own work."""
+
+import asyncio
+import contextlib
+import shutil
+import threading
+
+from open_webui.bbs import minds
+
+
+class Busy(Exception):
+    pass
+
+
+class Board:
+    def __init__(self, store, queue, local, web):
+        self.store = store
+        self.queue = queue
+        self.local = local
+        self.web = web
+        self.changed = asyncio.Event()
+        self.last_error = ''
+        self.worker = None
+        self.current = None
+        self.lock = asyncio.Lock()
+        self.cancelled = threading.Event()
+        self.pause_file = store.path.parent / 'pause'
+
+    async def start(self):
+        await asyncio.to_thread(self.store.init, minds.profiles())
+        self.worker = asyncio.create_task(self.run(), name='bbs')
+
+    def interrupt(self):
+        if self.current and not self.cancelled.is_set():
+            self.cancelled.set()
+            self.current.cancel()
+
+    async def stop(self):
+        self.interrupt()
+        if self.worker is not None:
+            self.worker.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self.worker
+        await self.local.close()
+
+    async def moderate(self, operation, item_id):
+        # Exclude a new reader of the previous WAL snapshot until the change commits.
+        async with self.lock:
+            self.interrupt()
+            await asyncio.to_thread(operation, item_id)
+
+    async def configure(self, **settings):
+        async with self.lock:
+            self.interrupt()
+            await asyncio.to_thread(self.store.configure, **settings)
+            self.last_error = ''
+            self.changed.set()
+
+    async def status(self):
+        return {
+            **await asyncio.to_thread(self.store.stats),
+            **await asyncio.to_thread(self.store.settings),
+            'active': self.current is not None and not self.cancelled.is_set(),
+            'last_error': self.last_error,
+        }
+
+    async def publish(self, *, thread_id, title, body, name, **internal):
+        vector = await self.local.embed((title + '\n' if title else '') + body)
+        if internal and not await self.local.idle():
+            raise Busy
+        return await asyncio.to_thread(self.store.post, thread_id, title, name, body, vector, **internal)
+
+    async def search(self, query, semantic, limit=50, resident_id=None):
+        vector = await self.local.embed(query, query=True) if semantic else None
+        return await asyncio.to_thread(self.store.search, query, vector, limit, resident_id=resident_id)
+
+    async def complete(self, messages, schema, params):
+        if not await self.local.idle():
+            raise Busy
+        self.generating = True
+        try:
+            return await self.local.complete(messages, schema, params)
+        finally:
+            self.generating = False
+
+    async def turn(self, web, revoked):
+        resident = await asyncio.to_thread(self.store.choose)
+        context = await asyncio.to_thread(self.store.context, resident)
+        web = web and bool(await self.web.policy())
+
+        async def tool(action, args):
+            if not await self.local.idle():
+                raise Busy
+            try:
+                if action == 'read':
+                    return await asyncio.to_thread(self.store.read, args['thread_id'], resident, args.get('after', 0))
+                if action == 'search':
+                    return {'items': await self.search(args['query'], args.get('semantic', False), 8, resident)}
+                if action == 'activity':
+                    return await asyncio.to_thread(self.store.activity)
+                if action == 'web' and web:
+                    return {'items': await self.web.search(args['query'])}
+            except Exception:
+                # Do not expose provider diagnostics, URLs or local paths to the model.
+                return {'error': '取得できませんでした。結果は未確認です。'}
+            return {'error': 'この操作は利用できません。'}
+
+        draft = await minds.act(context, self.complete, tool, web)
+        if revoked.is_set():
+            raise Busy
+        if draft is None:
+            await asyncio.to_thread(
+                self.store.mark, resident, context['seen'], context['profile'], guard=lambda: not revoked.is_set()
+            )
+            return None
+
+        return await self.publish(
+            thread_id=draft['thread_id'],
+            title=draft['title'],
+            name=draft['name'],
+            body=draft['body'],
+            resident_id=resident,
+            guard=lambda: not revoked.is_set(),
+            mark=(context['seen'], context['profile']),
+        )
+
+    def available(self):
+        return not self.pause_file.exists() and shutil.disk_usage(self.store.path.parent).free >= 1024**3
+
+    async def watch(self):
+        # Direct llama.cpp clients do not enter AnswerQueue.
+        while True:
+            await asyncio.sleep(0.5)
+            generating = self.generating
+            free = await self.local.idle(own=int(generating))
+            if self.pause_file.exists() or (not free and generating == self.generating):
+                raise Busy
+
+    async def once(self, web):
+        if not self.queue.idle.is_set() or not await self.local.idle() or self.changed.is_set() or self.lock.locked():
+            raise Busy
+        # No await between the final queue check, claim and installation of the cancellation hook.
+        ticket = self.queue.try_idle(self.interrupt)
+        if ticket is None:
+            raise Busy
+        self.cancelled = threading.Event()
+        self.generating = False
+        self.current = asyncio.create_task(self.turn(web, self.cancelled))
+        watchdog = asyncio.create_task(self.watch())
+        try:
+            async with asyncio.timeout(180):
+                done, _ = await asyncio.wait((self.current, watchdog), return_when=asyncio.FIRST_COMPLETED)
+                if self.current in done:
+                    if self.current.cancelled():
+                        raise Busy
+                    return self.current.result()
+                watchdog.result()
+        finally:
+            watchdog.cancel()
+            if not self.current.done():
+                self.interrupt()
+            # Wait for inference cleanup, never for a slow metrics request to time out.
+            try:
+                await asyncio.gather(self.current, watchdog, return_exceptions=True)
+            finally:
+                self.current = None
+                ticket.release()
+
+    async def run(self):
+        delay = None
+        while True:
+            self.changed.clear()
+            try:
+                settings = await asyncio.to_thread(self.store.settings)
+                if not settings['enabled']:
+                    await self.changed.wait()
+                    continue
+                await self.queue.idle.wait()
+                if self.changed.is_set():
+                    continue
+                if not await asyncio.to_thread(self.available):
+                    self.last_error = '保守中または空き容量不足のため休止中です。'
+                    delay = 10
+                elif not await self.local.matches(self.queue.slots):
+                    self.last_error = '推論モデルまたは並列数を確認してください。'
+                    delay = 10
+                elif not self.changed.is_set():
+                    await self.once(settings['web'])
+                    self.last_error = ''
+                    delay = settings['interval']
+            except Busy:
+                # Wait for foreground release or recheck out-of-band inference.
+                delay = 0 if self.queue.active else 0.5
+            except Exception:
+                self.last_error = '生成または保存に失敗しました。再試行します。'
+                delay = min(60, max(1, (delay or 0) * 2))
+            if delay and not self.changed.is_set():
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(self.changed.wait(), delay)

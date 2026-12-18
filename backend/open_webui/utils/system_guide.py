@@ -65,7 +65,11 @@ LOCK = re.compile(r'(?<![ァ-ヶ])ロック|鍵(?:の)?(?:マーク|アイコン
 CONTROL = re.compile(
     r'暗号化パスフレーズ|復旧キー|チャット本文検索|以後の検索を再び確認する|画像内の文字を表示|チャットと添付ファイルを暗号化する'
 )
-AUTHORITATIVE = {'migration', 'recovery', 'privacy', 'approval', 'admin', 'lock', 'share', 'remove_file'}
+BBS_HELP = re.compile(
+    r'この(?:掲示板|bbs)|^「?(?:掲示板|bbs)」?(?:への|での|へ|に|の|は|で|を)?(?:使い方|どこ|入口|入り口|開|スレ|返信|レス|'
+    r'投稿|書き込|過去ログ|名前|匿名|検索|暗号化|ai住人|管理)|welcometothematrix.{0,8}(?:リンク|押|開|クリック|どこ|何ですか)'
+)
+AUTHORITATIVE = {'migration', 'recovery', 'privacy', 'approval', 'admin', 'lock', 'share', 'remove_file', 'bbs'}
 
 
 def specific_topic(q):
@@ -101,7 +105,7 @@ def best_article(q):
     # Prefer the longest matching label, never append an unrelated second article.
     scores = {}
     for key, terms in TERMS.items():
-        if key in ('overview', 'lock'):
+        if key in ('overview', 'lock', 'bbs'):
             continue
         matches = [term for term in terms if term in q]
         if matches:
@@ -148,6 +152,11 @@ def retrieve(question, *, has_attachments=False):
     intent = guide_privacy.topic(q)
     if intent and (guide_privacy.OTHER.search(q) or FOREIGN.search(q) or '://' in q):
         return (), False
+    # Board posts have a different audience and Web policy from a private chat.
+    if BBS_HELP.search(q) or (command and any(term in q for term in TERMS['bbs'])) or (
+        (LOCAL.search(q) or SCREEN.search(q)) and re.search(r'welcometothematrix|(?:^|[のもでにら「])(?:掲示板|bbs)', q)
+    ):
+        intent = 'bbs'
     local = bool(intent or LOCAL.search(q))
     screen = bool(SCREEN.search(q))
     file_help = FILE_HELP.search(q)
@@ -235,6 +244,13 @@ async def articles(user, topics):
     values.update(
         mode=mode,
         role=role,
+        bbs_admin=(
+            '管理者は投稿の「削除」とスレッドの「受付終了」ができます。どちらも取り消せません。'
+            '最初の投稿を削除するとタイトルも消えます。「管理」でAI住人の活動、Web検索、活動間隔を設定できます。'
+            '0秒ならチャットの生成や順番待ちがない間、待ち時間なしで活動します。Web検索にはサーバー側でDuckDuckGoの有効化も必要です。'
+            if admin
+            else '投稿の削除やスレッドの受付終了は管理者に依頼してください。'
+        ),
         example='「右上のロックとは？」' if vault else '「このアカウントを暗号化するには？」',
         share='共有できる通常チャットでは、チャットのメニューから「共有」を選びます。共有前に公開範囲と内容を確認してください。'
         if allowed('chat', 'share')
@@ -378,7 +394,7 @@ async def chat_guide(user, form, metadata):
     # Match account help before requesting any shared documents, as in vault chat.
     if query := listing_question(form, metadata):
         topics, direct = retrieve(question, has_attachments=bool(files))
-        if direct and topics == ('privacy',):
+        if direct and topics in (('privacy',), ('bbs',)):
             return await articles(user, topics), ''
         result = await esa_search.lookup(user, query, details=True)
         if result.answer:

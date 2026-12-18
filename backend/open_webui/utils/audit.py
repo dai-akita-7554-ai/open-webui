@@ -307,7 +307,8 @@ class AuditLoggingMiddleware:
         if request.method not in self.audited_methods:
             return True
 
-        if request.url.path.startswith('/ws/socket.io'):
+        # Board requests must not pair the session with plaintext posts or search results.
+        if request.scope['path'].startswith(('/ws/socket.io', '/api/v1/bbs/')):
             return True
 
         path = request.url.path.lower()

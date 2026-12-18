@@ -403,6 +403,9 @@ def check_storage_route(request, user):
     if not user.encrypted_storage or request.method in ('GET', 'HEAD', 'OPTIONS'):
         return
     path = request.scope['path']
+    # These shared plaintext endpoints cannot persist a chat, file, or unapproved identity.
+    if request.method == 'POST' and path in ('/api/v1/bbs/posts', '/api/v1/bbs/search'):
+        return
     if path.startswith(('/api/v1/vault/', '/api/v1/auths/', '/api/v1/users/')):
         return
     if user.role == 'admin' and not path.startswith((
@@ -488,8 +491,9 @@ async def get_current_user(
                             detail='User mismatch. Please sign in again.',
                         )
 
-                # Add user info to current span
-                if ENABLE_OTEL:
+                # Do not correlate board posts with account spans or public activity timestamps.
+                board_request = request.scope['path'].startswith('/api/v1/bbs/')
+                if ENABLE_OTEL and not board_request:
                     from opentelemetry import trace
 
                     current_span = trace.get_current_span()
@@ -501,7 +505,8 @@ async def get_current_user(
 
                 # Refresh the user's last active timestamp
                 # Fire-and-forget via asyncio.create_task to avoid blocking
-                asyncio.create_task(Users.update_last_active_by_id(user.id))
+                if not board_request:
+                    asyncio.create_task(Users.update_last_active_by_id(user.id))
 
             # Scope-backed, so outer middleware (audit) can reuse the resolved user
             request.state.user = user

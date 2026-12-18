@@ -28,6 +28,8 @@ class Ticket:
     def release(self):
         self.queue.waiting.pop(self, None)
         self.queue.active.discard(self)
+        if self.queue.background is self:
+            self.queue.background = None
         self.queue.admit()
 
 
@@ -36,6 +38,20 @@ class AnswerQueue:
         self.slots = slots
         self.waiting = {}
         self.active = set()
+        self.background = None
+        self.idle = asyncio.Event()
+        self.idle.set()
+
+    def try_idle(self, interrupt):
+        """Claim a single interruptible turn, never join the foreground FIFO."""
+        if self.slots <= 0 or self.active or self.waiting:
+            return None
+        ticket = Ticket(self, None)
+        ticket.interrupt = interrupt
+        self.background = ticket
+        self.active.add(ticket)
+        self.idle.clear()
+        return ticket
 
     def admit(self):
         # Reserve before waking the waiter. A new arrival cannot jump the line.
@@ -44,6 +60,8 @@ class AnswerQueue:
             del self.waiting[ticket]
             self.active.add(ticket)
             ticket.ready.set()
+        if not self.active and not self.waiting:
+            self.idle.set()
 
     def counts(self):
         return {
@@ -61,6 +79,9 @@ class AnswerQueue:
         return None
 
     async def enter(self, user_id, disconnected=None):
+        self.idle.clear()
+        if self.background is not None:
+            self.background.interrupt()
         message_id = _answer_id.get()
         key = (user_id, message_id) if message_id else None
         ticket = Ticket(self, key)

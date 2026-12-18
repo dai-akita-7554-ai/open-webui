@@ -528,10 +528,15 @@ async def lifespan(app: FastAPI):
         except Exception as e:
             log.warning(f'License data retrieval failed during startup: {e}')
 
+    app.state.bbs = await bbs.start(WEBUI_AUTH)
     app.state.startup_complete = True
     await publish_event(request, EVENTS.SYSTEM_STARTUP_COMPLETED, source='system')
 
-    yield
+    try:
+        yield
+    finally:
+        if app.state.bbs is not None:
+            await app.state.bbs.stop()
 
     await publish_event(request, EVENTS.SYSTEM_SHUTDOWN_STARTED, source='system')
     await app_connections.close()
@@ -838,7 +843,7 @@ app.include_router(retrieval.router, prefix='/api/v1/retrieval', tags=['retrieva
 app.include_router(configs.router, prefix='/api/v1/configs', tags=['configs'])
 
 from open_webui.env import UVICORN_WORKERS, REDIS_URL
-from open_webui.routers import tether, vault
+from open_webui.routers import bbs, tether, vault
 
 app.include_router(tether.router, prefix='/api/v1/tether', tags=['tether'])
 app.include_router(auths.router, prefix='/api/v1/auths', tags=['auths'])
@@ -848,6 +853,7 @@ app.include_router(users.router, prefix='/api/v1/users', tags=['users'])
 
 app.include_router(apps.router, prefix='/api/v1/apps', tags=['apps'])
 app.include_router(channels.router, prefix='/api/v1/channels', tags=['channels'])
+app.include_router(bbs.router, prefix='/api/v1/bbs', tags=['bbs'])
 app.include_router(vault.router, prefix='/api/v1/vault', tags=['vault'])
 app.include_router(chats.router, prefix='/api/v1/chats', tags=['chats'])
 app.include_router(comments.router, prefix='/api/v1/comments', tags=['comments'])
@@ -2589,6 +2595,7 @@ async def get_app_config(request: Request):
             **(
                 {
                     'enable_system_load': ENABLE_SYSTEM_LOAD,
+                    'bbs': getattr(app.state, 'bbs', None) is not None,
                     'enable_api_keys': config.get('auth.enable_api_keys'),
                     'enable_password_change_form': config.get('ui.enable_password_change_form'),
                     'enable_version_update_check': ENABLE_VERSION_UPDATE_CHECK,

@@ -85,6 +85,27 @@ class AnswerTests(unittest.IsolatedAsyncioTestCase):
             for fragment in ('承認済み', '60秒', 'メモリだけ', '全利用者の合計', '会話には影響しません'):
                 self.assertIn(fragment, text)
 
+    async def test_bbs_help(self):
+        question = 'この掲示板への投稿は誰が見られますか？'
+        self.permissions['features']['web_search'] = False
+        self.enterContext(patch.object(guide.esa_search, 'lookup', side_effect=AssertionError('esa retrieval')))
+        for self.user.encrypted_storage in (False, True):
+            text = await self.answer(question)
+            for term in (
+                'Welcome to the Matrix', 'スレ立て', '返信', '名無しさん', '1000件', '過去ログ', '平文',
+                '承認済みの利用者全員', '個人のチャット履歴や添付にはアクセスできません', '確認なし', '外部',
+                '管理者に依頼',
+            ):
+                self.assertIn(term, text)
+            with patch.object(guide, 'listing_question', return_value=question):
+                form = {'messages': [{'role': 'user', 'content': question}]}
+                self.assertEqual(await guide.chat_guide(self.user, form, {}), (text, ''))
+            self.assertIn('BBSへの投稿', await self.answer('私の会話は誰が読めるの？'))
+        self.user.role = 'admin'
+        text = await self.answer('操作ガイド BBS')
+        for term in ('受付終了', '取り消せません', 'タイトルも消えます', '活動間隔', '0秒', 'DuckDuckGo'):
+            self.assertIn(term, text)
+
     async def test_search_consent_help(self):
         for self.user.encrypted_storage in (False, True):
             text = await self.answer('このチャットの「今回だけ検索する」はどう使いますか？')
