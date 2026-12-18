@@ -33,6 +33,11 @@ privacy_calls = []
 PRIVACY = 'ほかのメンバーにも自分のチャットの履歴が見えるのかな？'
 calendar_calls = []
 CALENDAR = 'きのう新しく投稿された記事を見せて'
+# Exercise a stored model instruction that conflicts with answers lacking Web tools.
+MODEL_NOTE = '日本語で簡潔に回答してください。'
+MODEL_SYSTEM = MODEL_NOTE + '調査では必ず search_web と fetch_url を使ってください。'
+COMPANY_QUESTION = '青葉サンプル機材工業という会社についてできるだけ詳しく調べてください。'
+web_answers = []
 
 
 class ModelHandler(BaseHTTPRequestHandler):
@@ -82,7 +87,9 @@ class ModelHandler(BaseHTTPRequestHandler):
                 text = 'SERVICE_ONLY'
         if payload.get('stream'):
             current = str(payload['messages'][-1]['content'])
-            if 'DEMO_DECLINE' in current and 'Web検索がオフ' in prompt:
+            if any(key in current for key in (COMPANY_QUESTION, 'DEMO_ONCE', 'DEMO_THREAD', 'DEMO_REFUSE')):
+                web_answers.append(payload)
+            if COMPANY_QUESTION in current and 'Web検索がオフ' in prompt:
                 text = 'OFF_CONFIRMED'
             if 'DEMO_ONCE' in current and 'PUBLIC_SAMPLE_42' in prompt:
                 text = 'ONCE_CONFIRMED [1]'
@@ -381,6 +388,32 @@ def test_esa(page, field, encrypted):
     print('PASS: esa, Web consent and citations', encrypted, flush=True)
 
 
+def check_local_answer(messages, encrypted):
+    """Replay the synthetic offline turn only. No production WebUI, proxy or tool execution."""
+    with httpx.Client(base_url='http://127.0.0.1:18081', trust_env=False, timeout=90) as client:
+        metrics = client.get('/metrics').raise_for_status().text
+        for name in ('requests_processing', 'requests_deferred'):
+            if not re.search(rf'^llamacpp:{name} 0(?:\.0+)?$', metrics, re.M):
+                raise RuntimeError('Local model busy or metrics unavailable. Retry when idle.')
+        response = client.post('/v1/chat/completions', json={
+            'model': 'Qwen3.5-122B-A10B',
+            'messages': messages,
+            'temperature': 0,
+            'max_tokens': 512,
+            'chat_template_kwargs': {'enable_thinking': False},
+        }).raise_for_status()
+    choice = response.json()['choices'][0]
+    message = choice['message']
+    answer = (message.get('content') or '').strip()
+    if (
+        choice.get('finish_reason') != 'stop' or message.get('tool_calls') or message.get('function_call')
+        or not re.search(r'[ぁ-んァ-ン一-龯]', answer)
+        or re.search(r'search_web|fetch_url|<tool_call>|^(```|\{)', answer, re.I)
+    ):
+        raise AssertionError('Expected a complete Japanese answer without a search command')
+    print('PASS: real local model, search declined, encrypted =', encrypted, flush=True)
+
+
 def test_web_offer(page, field, encrypted, url):
     if encrypted:
         page.locator('aside').get_by_text('新しいチャット', exact=True).click()
@@ -407,10 +440,25 @@ def test_web_offer(page, field, encrypted, url):
         expect(offer).to_be_visible(timeout=10000)
         offer.get_by_role('button', name=label, exact=True).click()
 
-    send('架空の青葉工業という会社について詳しく調べてください DEMO_DECLINE')
+    def check_web_answer(expected):
+        # Check the actual provider request independently of the simulated answer.
+        assert len(web_answers) == 1
+        payload = web_answers.pop()
+        system = '\n'.join(str(m['content']) for m in payload['messages'] if m['role'] == 'system')
+        tools = {t['function']['name'] for t in payload.get('tools') or [] if t.get('type') == 'function'}
+        assert MODEL_NOTE in system, 'Non-search part of the stored model instruction was lost'
+        assert expected in system and 'Web検索やURL取得を実行できません' in system
+        assert 'search_web' not in system and 'fetch_url' not in system
+        assert tools.isdisjoint({'search_web', 'fetch_url'})
+        return payload['messages']
+
+    send(COMPANY_QUESTION)
     choose('検索せずに回答')
     expect(body).to_contain_text('OFF_CONFIRMED', timeout=12000)
+    messages = check_web_answer('Web検索がオフ')
     assert calls == []
+    if os.environ.get('LAN_CHAT_REAL_MODEL_CHECK') == '1':
+        check_local_answer(messages, encrypted)
     send('このお店の営業時間は？ DEMO_ONCE')
     choose('今回だけ検索する')
     expect(terms).to_contain_text('public fixture')
@@ -420,6 +468,7 @@ def test_web_offer(page, field, encrypted, url):
     expect(terms).to_contain_text('follow up')
     page.locator('dialog[open]').get_by_role('button', name='キャンセル', exact=True).click()
     expect(body).to_contain_text('ONCE_CONFIRMED', timeout=12000)
+    check_web_answer('Web調査は終了')
     assert calls == [['public fixture']]
     send('DEMO_COMMAND')
     choose('検索せずに回答')
@@ -430,9 +479,11 @@ def test_web_offer(page, field, encrypted, url):
     expect(terms).to_contain_text('public fixture')
     page.get_by_role('button', name='OK（このスレッドでは以後確認しない）', exact=True).click()
     expect(body).to_contain_text('THREAD_CONFIRMED', timeout=12000)
+    check_web_answer('Web調査は終了')
     assert calls == [['public fixture'], ['public fixture'], ['follow up'], ['final check']]
     send('Web検索せずに回答してください DEMO_REFUSE')
     expect(body).to_contain_text('REFUSAL_CONFIRMED', timeout=12000)
+    check_web_answer('Web検索がオフ')
     assert len(calls) == 4
     page.remove_listener('request', track)
     print('PASS: web offer, decline, once, pseudo call, thread and refusal', encrypted, flush=True)
@@ -637,7 +688,8 @@ if __name__ == '__main__':
                 assert admin.get('/api/v1/vault/esa/status').raise_for_status().json()['pending']
                 grant = dict(principal_type='user', principal_id='*', permission='read')
                 admin.post(
-                    '/api/v1/models/create', json=dict(id=MODEL, name=MODEL, meta={}, params={}, access_grants=[grant])
+                    '/api/v1/models/create',
+                    json=dict(id=MODEL, name=MODEL, meta={}, params={'system': MODEL_SYSTEM}, access_grants=[grant]),
                 ).raise_for_status()
                 for encrypted in (False, True):
                     exercise(browser, url, admin, encrypted)

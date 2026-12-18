@@ -14,6 +14,7 @@ if ! command -v node >/dev/null; then
         if [[ -x "$bin/node" ]]; then export PATH="$bin:$PATH"; break; fi
     done
 fi
+node scripts/encryption/artifact.mjs
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 mkdir "$scratch"/{data,static,home}
