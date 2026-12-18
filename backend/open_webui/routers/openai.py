@@ -47,7 +47,8 @@ from open_webui.utils.auth import get_admin_user, get_verified_user
 from open_webui.utils.aws import sign_aws_request
 from open_webui.utils.headers import bearer_auth_header, get_headers_and_cookies, include_user_info_headers
 from open_webui.utils.json_codec import JSONCodec
-from open_webui.utils.misc import convert_logit_bias_input_to_json, get_provider_function, merge_tool_call_batches
+from open_webui.utils import web_advice
+from open_webui.utils.misc import convert_logit_bias_input_to_json, get_last_user_message, get_provider_function, merge_tool_call_batches
 from open_webui.utils.model_ids import strip_provider_model_prefix
 from open_webui.utils.payload import (
     apply_model_params_to_body_openai,
@@ -1478,6 +1479,15 @@ async def generate_chat_completion(
 
     payload = {**form_data}
     metadata = payload.pop('metadata', None)
+    mode = getattr(request.state, 'vault_web_mode', None) or (metadata or {}).get('web_answer_mode')
+    question = getattr(request.state, 'vault_question', None) or (
+        ((metadata or {}).get('user_message') or {}).get('content')
+    )
+    if not isinstance(question, str):
+        question = get_last_user_message(payload.get('messages') or []) or ''
+    replacement = None
+    if mode and mode != 'native' and not web_advice.EXAMPLE.search(question):
+        replacement = web_advice.OFF if mode == 'off' else web_advice.UNAVAILABLE
 
     model_id = form_data.get('model')
     set_audit_model(model_id)
@@ -1496,16 +1506,18 @@ async def generate_chat_completion(
 
         params = model_info.params.model_dump()
 
+        system = params.pop('system', None)
         if params:
-            system = params.pop('system', None)
-
             payload = apply_model_params_to_body_openai(params, payload)
-            if not bypass_system_prompt:
-                payload = await apply_system_prompt_to_body(system, payload, metadata, user)
+        if not bypass_system_prompt:
+            system = web_advice.answer_prompt(system, payload, mode)
+            payload = await apply_system_prompt_to_body(system, payload, metadata, user)
 
         await check_model_access(user, model_info, bypass_filter)
     elif tether_model is None:
         await check_model_access(user, None, bypass_filter)
+        if not bypass_system_prompt:
+            web_advice.answer_prompt(None, payload, mode)
 
     # `relay` is closed with the response; the shared pool session never is.
     session = relay = None
@@ -1539,6 +1551,8 @@ async def generate_chat_completion(
     from urllib.parse import urlsplit
 
     local = not tether_model and urlsplit(url).hostname in ('127.0.0.1', 'localhost', '::1')
+    if getattr(request.state, 'local_web_plan', False) and not local:
+        raise HTTPException(403, 'Web planning requires a local model')
     await prepare_vision(request, payload, user.id if local else None)
 
     # Add user info to the payload if the model is a pipeline
@@ -1712,8 +1726,9 @@ async def generate_chat_completion(
             # headers arrive immediately. Also release on early stream closure.
             if ticket:
                 r.content.on_eof(ticket.release)
+            stream = stream_wrapper(r, relay, on_close=ticket.release if ticket else None)
             result = StreamingResponse(
-                stream_wrapper(r, relay, on_close=ticket.release if ticket else None),
+                web_advice.clean_stream(stream, replacement) if replacement else stream,
                 status_code=r.status,
                 headers=_clean_proxy_headers(r.headers),
             )
@@ -1747,6 +1762,11 @@ async def generate_chat_completion(
             # Convert Responses API result to simple format
             if is_responses and isinstance(response, dict):
                 response = convert_responses_result(response)
+            if replacement and isinstance(response, dict):
+                for choice in response.get('choices') or []:
+                    message = choice.get('message') or {}
+                    if isinstance(message.get('content'), str) and web_advice.web_command(message['content']):
+                        message['content'] = replacement
 
             return response
     except Exception as e:

@@ -174,6 +174,9 @@
 	import ElicitationDialog from './ElicitationDialog.svelte';
 	import DeleteConfirmDialog from '../common/ConfirmDialog.svelte';
 	import WebSearchConfirmDialog from '../common/ConfirmDialog.svelte';
+	import WebOffer from '../common/WebOffer.svelte';
+	import { searchIntent, searchFallback, type Choice } from '$lib/encryption/webAdvice';
+	import { rankedWeb, excerpts, type Source } from '$lib/encryption/web';
 	import Placeholder from './Placeholder.svelte';
 	import Suggestions from './Suggestions.svelte';
 	import FilesOverlay from './MessageInput/FilesOverlay.svelte';
@@ -513,6 +516,71 @@
 	let videoGenerationEnabled = false;
 	let selectedVideoModelId = '';
 	let webSearchEnabled = false;
+	let webOffer: WebOffer;
+	let guidedWeb = false;
+	let skipQueryChecks = false;
+	let canSuggestWeb = false;
+	const handledWeb = new Set<string>();
+	type WebDecision = { offline?: boolean; sources?: Source[] };
+	const webKey = (id: string) => 'guided-web:' + $user?.id + ':' + id;
+	function saveWebChoice(id: string) {
+		if (!id || $temporaryChat || isTemporaryChatId(id)) return;
+		if (guidedWeb) localStorage.setItem(webKey(id), skipQueryChecks ? 'approved' : 'confirm');
+		else localStorage.removeItem(webKey(id));
+	}
+	function enableGuided(remember = false) {
+		skipQueryChecks = remember;
+		guidedWeb = webSearchConfirmed = webSearchEnabled = true;
+		saveWebChoice($chatId);
+	}
+	function resetGuided() {
+		if (guidedWeb) webSearchEnabled = false;
+		guidedWeb = skipQueryChecks = false;
+	}
+	async function webDecision(
+		parent: any,
+		model: string,
+		fallback: boolean,
+		signal: AbortSignal
+	): Promise<WebDecision | null> {
+		const question = parent?.content;
+		if (typeof question !== 'string') return {};
+		if (searchIntent(question) === 'never') return { offline: true };
+		if (
+			!canSuggestWeb ||
+			!webOffer?.available() ||
+			$voiceCall ||
+			bridge?.connected ||
+			imageGenerationEnabled ||
+			videoGenerationEnabled ||
+			codeInterpreterEnabled
+		)
+			return {};
+		if (webSearchActive && !guidedWeb) return {};
+		const local = !!(parent.files?.length || esaEnabled || chatFiles.length);
+		const choice: Choice = guidedWeb
+			? 'thread'
+			: await webOffer.decide(question, model, local, signal, fallback);
+		signal.throwIfAborted();
+		if (choice === 'skip') return {};
+		handledWeb.add(parent.id);
+		if (choice === 'offline') return fallback ? null : { offline: true };
+		if (choice === 'thread' && !guidedWeb) enableGuided();
+		const result = await webOffer.collect(
+			question,
+			model,
+			signal,
+			true,
+			choice === 'once',
+			skipQueryChecks,
+			() => enableGuided(true)
+		);
+		signal.throwIfAborted();
+		const sources = rankedWeb(result.sources, question)
+			.slice(0, 20)
+			.map((s) => ({ ...s, text: excerpts(s.text, question, 1200) }));
+		return { sources };
+	}
 	let esaEnabled = false;
 	let codeInterpreterEnabled = false;
 	let webSearchActive = false;
@@ -533,6 +601,7 @@
 					($models ?? []).find((m) => m.id === model)?.info?.meta?.capabilities?.web_search ?? true
 			).length === currentModels.length;
 
+		canSuggestWeb = allModelsSupportWebSearch && currentModels.length > 0;
 		webSearchActive = Boolean(
 			$config?.features?.enable_web_search &&
 			($user?.role === 'admin' || $user?.permissions?.features?.web_search) &&
@@ -548,6 +617,10 @@
 	};
 
 	const handleWebSearchToggle = (enabled: boolean) => {
+		if (!enabled && guidedWeb) {
+			resetGuided();
+			saveWebChoice($chatId);
+		}
 		if ($selectedFolder && !$chatId) return;
 		if (enabled && $config?.features?.enable_web_search_confirmation && !webSearchConfirmed) {
 			webSearchEnabled = false;
@@ -1153,6 +1226,7 @@
 		selectedSkillIds = [];
 		selectedFilterIds = [];
 		esaEnabled = false;
+		resetGuided();
 		webSearchEnabled = false;
 		imageGenerationEnabled = false;
 		codeInterpreterEnabled = false;
@@ -1198,6 +1272,7 @@
 		selectedSkillIds = [];
 		selectedFilterIds = [];
 		esaEnabled = false;
+		resetGuided();
 		webSearchEnabled = false;
 		imageGenerationEnabled = false;
 		codeInterpreterEnabled = false;
@@ -1882,6 +1957,7 @@
 		// The first event can identify a new chat before the HTTP response arrives.
 		if (!tabbed && !$chatId && event.chat_id && history.messages[event.message_id]) {
 			chatId.set(event.chat_id);
+			if (guidedWeb) saveWebChoice(event.chat_id);
 		}
 		const interactionType = event?.data?.type;
 		const interactionData = event?.data?.data;
@@ -3159,6 +3235,7 @@
 		cancelBrowserInteractions();
 		bridge?.end();
 		console.log('initNewChat');
+		resetGuided();
 		esaEnabled = false;
 		resetWebSearchConfirmation();
 
@@ -3662,6 +3739,8 @@
 					if (signal.aborted) return;
 					await setDefaults(restored);
 					if (signal.aborted) return;
+					const savedWeb = localStorage.getItem(webKey(id));
+					if (savedWeb && webOffer?.available()) enableGuided(savedWeb === 'approved');
 					if (agentModels && !modelDefaults) {
 						// An agent's defaults wait for the machine to list it, and add to what is picked.
 						if (!restored) {
@@ -4321,6 +4400,17 @@
 				createMessagesList(history, message.id)
 			);
 
+			if (
+				visibleContent.trim() === searchFallback &&
+				history.currentId === message.id &&
+				!webSearchActive &&
+				!handledWeb.has(message.parentId) &&
+				canSuggestWeb &&
+				webOffer?.available()
+			) {
+				handledWeb.add(message.parentId);
+				await sendMessage(history, message.parentId, { webFallback: true });
+			}
 			// Process next queued request if any
 			await processNextInQueue(chatId);
 		}
@@ -4866,7 +4956,9 @@
 			return { status: 'rejected' };
 		}
 		if (selectedModelIds.includes(visionModel)) {
-			const images = files.filter((f) => f.type === 'image' || isRasterImageContentType(f.content_type));
+			const images = files.filter(
+				(f) => f.type === 'image' || isRasterImageContentType(f.content_type)
+			);
 			if (images.length > maxImages) {
 				toast.error($i18n.t('vision.count', { count: maxImages }));
 				return { status: 'rejected' };
@@ -4908,6 +5000,7 @@
 		if (
 			!openingFolderTab &&
 			$config?.features?.enable_web_search_confirmation &&
+			searchIntent(userPrompt ?? '') !== 'never' &&
 			webSearchActive &&
 			!webSearchConfirmed
 		) {
@@ -5009,12 +5102,14 @@
 		parentId: string,
 		{
 			messages = null,
+			webFallback = false,
 			modelId = null,
 			modelIdx = null,
 			regenerationPrompt = null,
 			regenerationMessageId = null
 		}: {
 			messages?: any[] | null;
+			webFallback?: boolean;
 			modelId?: string | null;
 			modelIdx?: number | null;
 			regenerationPrompt?: string | null;
@@ -5049,6 +5144,19 @@
 			atSelectedModel = undefined;
 		}
 		const selectedModelIds = modelId ? [modelId] : selectedModels;
+		const signal = chatLoadController.signal;
+		let webTurn: WebDecision | null = {};
+		try {
+			processing = 'uploading';
+			webTurn = await webDecision(parent, selectedModelIds[0], webFallback, signal);
+		} catch (e) {
+			if (signal.aborted) return { status: 'rejected' as const };
+			toast.warning(e instanceof Error ? e.message : $i18n.t('vault.failed'));
+			webTurn = { offline: true };
+		} finally {
+			processing = '';
+		}
+		if (!webTurn || signal.aborted || $chatId !== _chatId) return { status: 'rejected' as const };
 		if (!modelId && history.messages[parentId]) {
 			history.messages[parentId].models = [...selectedModelIds];
 		}
@@ -5150,6 +5258,7 @@
 					primaryResponseMessageId,
 					_chatId,
 					{
+						webTurn,
 						// Send message_ids even for single-column regenerations to preserve modelIdx on reload.
 						messageIdsList: messageIdsList.length > 0 ? messageIdsList : undefined,
 						regenerationPrompt,
@@ -5235,8 +5344,10 @@
 			messageIdsList,
 			regenerationPrompt,
 			regenerationMessageId,
-			continueResponse = false
+			continueResponse = false,
+			webTurn = {}
 		}: {
+			webTurn?: WebDecision;
 			messageIdsList?: Array<{ model_id: string; message_id: string }>;
 			regenerationPrompt?: string | null;
 			regenerationMessageId?: string | null;
@@ -5409,7 +5520,13 @@
 				skill_ids: skillIds.length > 0 ? skillIds : undefined,
 				machine_id: machineEnabled && requestMachineId ? requestMachineId : null,
 				machine_cwd: !_chatId ? requestMachineCwd : undefined,
-				features: getFeatures(),
+				features: {
+					...getFeatures(),
+					...(webTurn.offline || webTurn.sources || guidedWeb
+						? { web_search: false, guided_search: !!webTurn.sources }
+						: {})
+				},
+				approved_web: webTurn.sources,
 				variables: {
 					...getPromptVariables(
 						$user?.name,
@@ -5553,6 +5670,7 @@
 						if (file.type === 'filesystem' && file.session_id == null)
 							file.session_id = res.chat_id;
 					await chatId.set(res.chat_id);
+					if (guidedWeb) saveWebChoice(res.chat_id);
 					if (!$temporaryChat && !embedded) {
 						// Carry the picks made on the new-chat page over to this chat
 						saveDraft(getChatInputDraft(), res.chat_id, false);
@@ -5730,7 +5848,8 @@
 			await tick();
 
 			const previousModel = responseMessage?.selectedModelId ?? responseMessage.model;
-			const model = ($models ?? []).find((m) => m.id === previousModel) ??
+			const model =
+				($models ?? []).find((m) => m.id === previousModel) ??
 				(previousModel === 'Qwen3-32B' ? $models?.find((m) => m.id === visionModel) : undefined);
 
 			if (model) {
@@ -6268,6 +6387,7 @@
 	</div>
 </EventConfirmDialog>
 
+<WebOffer bind:this={webOffer} />
 <WebSearchConfirmDialog
 	bind:show={showWebSearchConfirm}
 	title={$i18n.t('Use Web Search?')}

@@ -1356,6 +1356,7 @@ async def chat_completion(
             'tool_ids': form_data.get('tool_ids', None),
             'files': form_data.get('files', None),
             'features': form_data.get('features', {}),
+            'approved_web': form_data.pop('approved_web', None),
             'variables': form_data.get('variables', {}),
             'chat_variables': chat_variables,
             # Later requests rebuild generated instructions from this original chat context.
@@ -1820,6 +1821,14 @@ async def chat_completion(
 
                 if interactive:
                     form_data['messages'] = system_guide.add_context(form_data['messages'], user, reference)
+                    flags = metadata.get('features') or {}
+                    if 'search_web' in (metadata.get('tools') or {}):
+                        mode = 'native'
+                    elif flags.get('web_search') or flags.get('guided_search'):
+                        mode = 'sources' if metadata.get('sources') else 'empty'
+                    else:
+                        mode = 'off'
+                    form_data.setdefault('metadata', {})['web_answer_mode'] = mode
                 visible = not any(metadata.get(k) for k in ('internal', 'automation_id', 'subagent', 'task'))
                 with answering((metadata.get('message_id') or str(uuid4())) if visible else None):
                     response = await chat_completion_handler(request, form_data, user)
@@ -2493,6 +2502,7 @@ async def get_app_config(request: Request):
         'chat.tool_permissions.enable',
         'chat.tool_permissions.auto.enable',
         'web.search.enable',
+        'web.search.engine',
         'web.search.confirmation.enable',
         'web.search.confirmation.content',
         'code_execution.enable',
@@ -2608,6 +2618,7 @@ async def get_app_config(request: Request):
                         config.get('chat.tool_permissions.enable') and config.get('chat.tool_permissions.auto.enable')
                     ),
                     'enable_web_search': config.get('web.search.enable'),
+                    'guided_web_search': config.get('web.search.engine') == 'duckduckgo',
                     'enable_web_search_confirmation': config.get('web.search.confirmation.enable'),
                     'web_search_confirmation_content': config.get('web.search.confirmation.content'),
                     'enable_code_execution': config.get('code_execution.enable'),

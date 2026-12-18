@@ -2444,6 +2444,11 @@ async def process_chat_payload(request, form_data, user, metadata, model):
             raise Exception(f'{e}')
 
     features = form_data.pop('features', None) or {}
+    if features.get('guided_search'):
+        from open_webui.utils.web_advice import citations
+
+        sources.extend(citations(metadata.pop('approved_web', None)))
+        features['web_search'] = False
     use_esa = features.get('esa') is True
     service = local_service.for_question(get_last_user_message(form_data['messages']))
     plan_web_first = use_esa or bool(service)

@@ -254,5 +254,9 @@
   {"id": 253, "question": "このチャットのWeb検索は何回まで追加検索できますか？", "topic": "web", "mode": "direct"},
   {"id": 254, "question": "この画面で追加検索の確認を元に戻す方法は？", "topic": "web", "mode": "direct"},
   {"id": 255, "question": "論文を追加検索して要点をまとめて", "topic": null, "mode": "normal"},
-  {"id": 256, "question": "Web検索のラウンド数と精度の関係を調べて", "topic": null, "mode": "normal"}
+  {"id": 256, "question": "Web検索のラウンド数と精度の関係を調べて", "topic": null, "mode": "normal"},
+  {"id": 257, "question": "このチャットの「今回だけ検索する」はどう使いますか？", "topic": "web", "mode": "direct"},
+  {"id": 258, "question": "この画面でWeb検索の提案が出た場合の操作方法は？", "topic": "web", "mode": "direct"},
+  {"id": 259, "question": "架空の青葉工業という会社について詳しく調べてください", "topic": null, "mode": "normal"},
+  {"id": 260, "question": "検索せずに回答してください。虹はなぜ見えるのですか？", "topic": null, "mode": "normal"}
 ]

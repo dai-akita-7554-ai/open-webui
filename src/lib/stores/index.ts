@@ -478,6 +478,7 @@ type Config = {
 		enable_signup_password_confirmation: boolean;
 		enable_login_form: boolean;
 		enable_web_search?: boolean;
+		guided_web_search?: boolean;
 		enable_web_search_confirmation?: boolean;
 		web_search_confirmation_content?: string;
 		enable_google_drive_integration: boolean;

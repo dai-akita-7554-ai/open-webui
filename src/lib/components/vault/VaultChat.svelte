@@ -34,11 +34,11 @@
 	import { pythonBlock } from '$lib/encryption/python';
 	let python: Python;
 	let pythonMode = false;
-	import WebConsent from './WebConsent.svelte';
-	import { researchWeb, type RoundResult } from '$lib/encryption/research';
+	import WebOffer from '../common/WebOffer.svelte';
+	import { searchIntent, searchFallback, type Choice } from '$lib/encryption/webAdvice';
 	import { sourceContext, type Source, type WebState } from '$lib/encryption/web';
 	let webUrls = '';
-	let consent: WebConsent;
+	let offer: WebOffer;
 	let web: WebState = { enabled: false, remember: false };
 	import Search from './Search.svelte';
 	import { highlight } from '$lib/encryption/search';
@@ -71,7 +71,13 @@
 	let esaEnabled = false;
 	import ImagePicker from '../chat/ImagePicker.svelte';
 	import PrivateImage from './PrivateImage.svelte';
-	import { checkImage, imageName, imageTypes, inlineImage, priorImages } from '$lib/utils/lanVision';
+	import {
+		checkImage,
+		imageName,
+		imageTypes,
+		inlineImage,
+		priorImages
+	} from '$lib/utils/lanVision';
 	import { normalizeImageFile, copyToClipboard } from '$lib/utils';
 	import { answerSources, webAddress } from '$lib/encryption/citations';
 	import Answer from './Answer.svelte';
@@ -432,42 +438,25 @@
 		web = { enabled, remember: false };
 		if (current.revision) await persist(structuredClone(documentData));
 	}
-	async function research(question: string): Promise<NonNullable<ChatMessage['research']>> {
-		const urls = webUrls.trim().split(/\s+/).filter(Boolean);
+	async function research(question: string, choice: Choice) {
+		const urls = choice === 'offline' ? [] : webUrls.trim().split(/\s+/).filter(Boolean);
 		if (urls.length > limits.pages || urls.some((u) => !/^https?:\/\//i.test(u)))
 			throw new Error($i18n.t('vault.invalidUrls') + ' ' + limits.pages);
-		return researchWeb({
+		if (choice === 'thread') web = { enabled: true, remember: false };
+		return offer.collect(
 			question,
-			urls,
-			web,
-			limits,
-			signal: task.signal,
-			plan: async (prompt) => {
-				const plan = await vaultRequest<{ content: string }>(
-					'infer',
-					'POST',
-					{
-						proof: session.proof,
-						model,
-						purpose: 'web_queries',
-						messages: [{ role: 'user', content: prompt }]
-					},
-					task.signal
-				);
-				return plan.content;
-			},
-			ask: (terms, round) => consent.ask(terms, round),
-			remember: () => {
+			model,
+			task.signal,
+			choice === 'once' || (choice !== 'offline' && web.enabled),
+			choice === 'once',
+			web.remember,
+			() => {
 				web = { ...web, remember: true };
 			},
-			search: (request, signal) =>
-				vaultRequest<RoundResult>('web', 'POST', { proof: session.proof, ...request }, signal),
-			progress: (stage, round, count) => {
-				progress = $i18n.t('vault.' + stage, { round, count });
-			},
-			warn: (key) => toast.warning($i18n.t('vault.' + key)),
-			message: (key) => $i18n.t('vault.' + key)
-		});
+			urls,
+			limits,
+			(label) => (progress = label)
+		);
 	}
 
 	async function savePython(code: string, text: string, outputs: File[]) {
@@ -581,6 +570,16 @@
 				return;
 			}
 		}
+		let choice: Choice = 'skip';
+		const privateInput =
+			esaEnabled || !!(hasAttachments || selection.length || webUrls.trim() || codeMode);
+		if (!retry) {
+			if (searchIntent(question) === 'never') choice = 'offline';
+			else if (!web.enabled && !webUrls.trim() && !codeMode) {
+				choice = await offer.decide(question, model, privateInput, task.signal);
+				task.signal.throwIfAborted();
+			}
+		}
 		const parts: [
 			{ type: 'text'; text: string },
 			...{ type: 'image_url'; image_url: { url: string } }[]
@@ -629,7 +628,7 @@
 		}
 		const evidence: NonNullable<ChatMessage['research']> = retry
 			? (retry.research ?? { queries: [], sources: [] })
-			: await research(question);
+			: await research(question, choice);
 		if (!retry) {
 			// Plan and authorize external searches before obtaining shared evidence.
 			if (esaEnabled) {
@@ -648,6 +647,7 @@
 				if (
 					result.answer &&
 					!web.enabled &&
+					choice !== 'once' &&
 					!webUrls.trim() &&
 					!selection.length &&
 					!hasAttachments &&
@@ -671,6 +671,7 @@
 		if (evidence.sources.some((s) => s.esa))
 			parts[0].text +=
 				'\nesaのコメントは記事本文と区別し、WIP・アーカイブは明示してください。根拠不足の場合は推測で補わないでください。';
+		const baseQuestion = parts[0].text;
 		parts[0].text += sourceContext(evidence.sources, question, fullAttachments);
 		const context: { role: string; content: string | typeof parts }[] = [];
 		const prior = codeMode
@@ -698,30 +699,65 @@
 		context.push({ role: 'user', content: parts.length === 1 ? parts[0].text : parts });
 		await saveQuestion(evidence);
 		const target = retry?.id ?? documentData.chat.history.currentId;
+		if (!target) throw Error($i18n.t('vault.invalid'));
 		task.signal.throwIfAborted();
 		answerId = crypto.randomUUID();
 		generating = canStop = true;
 		await scroll();
 		let answer = '';
 		try {
-			answer = await streamAnswer(
-				{
-					answer_id: answerId,
-					proof: session.proof,
-					model,
-					messages: context,
-					guide_question: question,
-					has_attachments: hasAttachments
-				},
-				task.signal,
-				(text) => {
-					const follow =
-						messagesPane &&
-						messagesPane.scrollHeight - messagesPane.clientHeight - messagesPane.scrollTop < 96;
-					partial = text;
-					if (follow) void scroll();
+			const generate = () =>
+				streamAnswer(
+					{
+						answer_id: answerId,
+						proof: session.proof,
+						model,
+						messages: context,
+						guide_question: question,
+						web_mode: evidence.sources.some((s) => s.url && !s.esa)
+							? 'sources'
+							: choice === 'once' || choice === 'thread' || (choice !== 'offline' && web.enabled)
+								? 'empty'
+								: 'off',
+						has_attachments: hasAttachments
+					},
+					task.signal,
+					(text) => {
+						const follow =
+							messagesPane &&
+							messagesPane.scrollHeight - messagesPane.clientHeight - messagesPane.scrollTop < 96;
+						partial = text;
+						if (follow) void scroll();
+					}
+				);
+			answer = await generate();
+			if (
+				answer.trim() === searchFallback &&
+				!retry &&
+				choice === 'skip' &&
+				!web.enabled &&
+				!evidence.sources.some((s) => s.url && !s.esa) &&
+				!codeMode &&
+				offer.available()
+			) {
+				partial = '';
+				generating = false;
+				choice = await offer.decide(question, model, privateInput, task.signal, true);
+				task.signal.throwIfAborted();
+				if (choice === 'once' || choice === 'thread') {
+					const added = await research(question, choice);
+					evidence.sources.push(...added.sources);
+					evidence.queries.push(...added.queries);
+					const data = structuredClone(documentData);
+					data.chat.history.messages[target].research = evidence;
+					await persist(data);
+					parts[0].text = baseQuestion + sourceContext(evidence.sources, question, fullAttachments);
+					context[context.length - 1].content = parts.length === 1 ? parts[0].text : parts;
+					answerId = crypto.randomUUID();
+					generating = true;
+					answer = await generate();
 				}
-			);
+			}
 		} catch (e) {
 			if (!task.signal.aborted) throw e;
 			stopped = true;
@@ -765,7 +801,7 @@
 		}
 	}}
 />
-<WebConsent bind:this={consent} />
+<WebOffer bind:this={offer} proof={session.proof} />
 {#if limits}<Python
 		bind:this={python}
 		proof={session.proof}

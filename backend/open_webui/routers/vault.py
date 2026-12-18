@@ -4,6 +4,7 @@ import asyncio
 import base64
 import binascii
 import hashlib
+import json
 import secrets
 import time
 from typing import Literal
@@ -31,7 +32,7 @@ from open_webui.utils.access_control import has_permission
 from open_webui.utils.auth import get_admin_user, get_human_user
 from open_webui.utils.chat import dispatch_chat_completion
 from open_webui.utils.answer_queue import answering
-from open_webui.utils import local_service, system_guide
+from open_webui.utils import local_service, system_guide, web_advice
 from open_webui.utils.models import check_model_access, get_all_models
 from open_webui.utils.vault_embedding import embed
 from open_webui.utils.vault_fetch import read_pages
@@ -559,7 +560,7 @@ async def esa_lookup(form: EsaQuery, user=Depends(owner), db: AsyncSession = Dep
         raise HTTPException(503, str(exc)) from None
 
 
-class WebForm(Proof):
+class PublicSearch(BaseModel):
     urls: list[str] = Field(default_factory=list, max_length=30)
     # Accept older clients that still send this flag. Fetching result pages is automatic.
     expand: bool = Field(default=True, deprecated=True)
@@ -575,10 +576,25 @@ class WebForm(Proof):
         return value
 
 
+class WebForm(PublicSearch, Proof):
+    pass
+
+
+@router.post('/standard-web')
+async def standard_web(form: PublicSearch, user=Depends(owner)):
+    if user.encrypted_storage:
+        raise HTTPException(403)
+    return await approved_search(form, user)
+
+
 @router.post('/web')
 async def web(form: WebForm, user=Depends(owner), db: AsyncSession = Depends(get_async_session)):
     await authorize(db, user.id, form, migrating=False)
     await db.rollback()
+    return await approved_search(form, user)
+
+
+async def approved_search(form, user):
     config = await Config.get_many(
         'web.search.enable',
         'web.search.engine',
@@ -643,7 +659,8 @@ class Inference(Proof):
     answer_id: UUID | None = None
     stream: bool = False
     model: str
-    purpose: Literal['answer', 'web_queries', 'guide'] = 'answer'
+    purpose: Literal['answer', 'web_queries', 'guide', 'web_advice'] = 'answer'
+    web_mode: Literal['off', 'sources', 'empty'] = 'off'
     # Only the user-authored question. Never classify the assembled inference
     # payload, which may include private files, search results and tool prompts.
     guide_question: str | None = None
@@ -651,10 +668,35 @@ class Inference(Proof):
     messages: list[Message] = Field(min_length=1)
 
 
+class StandardPlan(BaseModel):
+    model: str
+    purpose: Literal['web_queries', 'web_advice']
+    prompt: str = Field(min_length=1, max_length=500000)
+
+
+@router.post('/standard-plan')
+async def standard_plan(request: Request, form: StandardPlan, user=Depends(owner)):
+    if user.encrypted_storage:
+        raise HTTPException(403)
+    if form.purpose == 'web_queries':
+        # Ordinary chats normally resolve built-in help before using any external service.
+        try:
+            question = json.loads(form.prompt.rsplit('\n', 1)[-1]).get('question')
+        except (ValueError, AttributeError):
+            raise HTTPException(422, 'Invalid public search plan') from None
+        if isinstance(question, str) and system_guide.retrieve(question)[1]:
+            return {'content': '{"queries":[]}'}
+    return await run_inference(request, form, user, [{'role': 'user', 'content': form.prompt}])
+
+
 @router.post('/infer')
 async def infer(request: Request, form: Inference, user=Depends(owner), db: AsyncSession = Depends(get_async_session)):
     await authorize(db, user.id, form, migrating=False)
     await db.rollback()
+    return await run_inference(request, form, user, [m.model_dump() for m in form.messages])
+
+
+async def run_inference(request, form, user, messages):
     # No persisted turn, task, search, tool, telemetry body or shared history.
     request.state.vault_inference = True
     if form.model not in request.app.state.MODELS:
@@ -662,8 +704,10 @@ async def infer(request: Request, form: Inference, user=Depends(owner), db: Asyn
     model = request.app.state.MODELS.get(form.model)
     if not model or model.get('pipe') or model.get('pipeline') or model.get('owned_by') == 'router':
         raise HTTPException(400, 'Select a direct model.')
-    messages = [m.model_dump() for m in form.messages]
-    if form.purpose != 'web_queries':
+    planning = form.purpose in ('web_queries', 'web_advice')
+    if not planning:
+        request.state.vault_web_mode = form.web_mode
+        request.state.vault_question = form.guide_question
         question = form.messages[-1]
         text = form.guide_question
         if form.purpose == 'guide':
@@ -681,11 +725,18 @@ async def infer(request: Request, form: Inference, user=Depends(owner), db: Asyn
 
     # Restrict short, structured query planning to a single turn on compatible servers.
     options = {}
-    if form.purpose == 'web_queries':
-        if len(form.messages) != 1 or form.messages[0].role != 'user' or not isinstance(form.messages[0].content, str):
+    if planning:
+        if len(messages) != 1 or messages[0]['role'] != 'user' or not isinstance(messages[0]['content'], str):
             raise HTTPException(422, 'Expected one search planning request')
+        if model.get('owned_by') == 'ollama' or model.get('tether'):
+            raise HTTPException(403, 'Web planning requires a direct local connection')
+        request.state.local_web_plan = True
+        if form.purpose == 'web_advice':
+            messages.insert(0, {'role': 'system', 'content': web_advice.ADVICE})
         if (model.get('openai') or {}).get('owned_by') == 'llamacpp' or model.get('provider') == 'llama.cpp':
             options = {'chat_template_kwargs': {'enable_thinking': False}, 'temperature': 0}
+    if form.purpose == 'web_advice':
+        options.update(chat_template_kwargs={'enable_thinking': False}, temperature=0, max_tokens=12)
     try:
         answer_id = str(form.answer_id or uuid4()) if form.purpose == 'answer' else None
         with answering(answer_id):
@@ -694,18 +745,21 @@ async def infer(request: Request, form: Inference, user=Depends(owner), db: Asyn
                 {
                     **options,
                     'model': form.model,
-                    'stream': form.stream and form.purpose == 'answer',
+                    'stream': form.purpose == 'answer' and form.stream,
                     'messages': messages,
                 },
                 user,
+                bypass_system_prompt=planning,
             )
         if isinstance(result, StreamingResponse):
-            if not form.stream or result.status_code >= 400:
+            if planning or not form.stream or result.status_code >= 400:
                 raise ValueError()
             return answer_stream(result)
         content = result['choices'][0]['message']['content']
         if not isinstance(content, str):
             raise ValueError()
+        if form.purpose == 'web_advice':
+            return {'recommend': content.strip().upper() == 'YES'}
         return {'content': content}
     except Exception:
         raise HTTPException(502, 'Inference failed. Check model access and availability.') from None

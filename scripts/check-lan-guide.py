@@ -80,6 +80,20 @@ class ModelHandler(BaseHTTPRequestHandler):
                 text = 'SERVICE_WITH_ARTICLE [1]'
             elif 'FIXTURE_' not in prompt.replace('FIXTURE_MACHINE', ''):
                 text = 'SERVICE_ONLY'
+        if payload.get('stream'):
+            current = str(payload['messages'][-1]['content'])
+            if 'DEMO_DECLINE' in current and 'Web検索がオフ' in prompt:
+                text = 'OFF_CONFIRMED'
+            if 'DEMO_ONCE' in current and 'PUBLIC_SAMPLE_42' in prompt:
+                text = 'ONCE_CONFIRMED [1]'
+            if 'DEMO_THREAD' in current and 'VERIFIED_SAMPLE' in prompt:
+                text = 'THREAD_CONFIRMED [1]'
+            if 'DEMO_REFUSE' in current and 'Web検索がオフ' in prompt:
+                text = 'REFUSAL_CONFIRMED'
+            if 'DEMO_COMMAND' in current:
+                text = '{"action":"search_web","query":"should_never_send"}'
+        elif 'Decide whether this request needs fresh public web evidence' in prompt:
+            text = 'YES'
         result = {'model': MODEL, 'id': 'test', 'created': int(time.time())}
         self.send_response(200)
         if payload.get('stream'):
@@ -367,6 +381,63 @@ def test_esa(page, field, encrypted):
     print('PASS: esa, Web consent and citations', encrypted, flush=True)
 
 
+def test_web_offer(page, field, encrypted, url):
+    if encrypted:
+        page.locator('aside').get_by_text('新しいチャット', exact=True).click()
+    else:
+        page.goto(url, wait_until='domcontentloaded')
+    field.wait_for()
+    page.wait_for_timeout(650)
+    calls = []
+
+    def track(req):
+        if req.method == 'POST' and req.url.endswith(('/vault/web', '/vault/standard-web')):
+            calls.append(req.post_data_json['queries'])
+
+    page.on('request', track)
+    body = page.locator('body')
+    offer = page.locator('dialog[data-testid="web-offer"][open]')
+    terms = page.locator('dialog[open] #search-consent')
+    def send(text):
+        field.fill(text)
+        page.wait_for_timeout(350)
+        field.press('Control+Enter')
+
+    def choose(label):
+        expect(offer).to_be_visible(timeout=10000)
+        offer.get_by_role('button', name=label, exact=True).click()
+
+    send('架空の青葉工業という会社について詳しく調べてください DEMO_DECLINE')
+    choose('検索せずに回答')
+    expect(body).to_contain_text('OFF_CONFIRMED', timeout=12000)
+    assert calls == []
+    send('このお店の営業時間は？ DEMO_ONCE')
+    choose('今回だけ検索する')
+    expect(terms).to_contain_text('public fixture')
+    assert calls == []
+    expect(page.locator('dialog[open]').get_by_text('OK（このスレッドでは以後確認しない）')).to_have_count(0)
+    page.get_by_role('button', name='OK', exact=True).click()
+    expect(terms).to_contain_text('follow up')
+    page.locator('dialog[open]').get_by_role('button', name='キャンセル', exact=True).click()
+    expect(body).to_contain_text('ONCE_CONFIRMED', timeout=12000)
+    assert calls == [['public fixture']]
+    send('DEMO_COMMAND')
+    choose('検索せずに回答')
+    expect(body).not_to_contain_text('should_never_send')
+    assert calls == [['public fixture']]
+    send('最新のニュースを調べてください DEMO_THREAD')
+    choose('このスレッドでWeb検索を有効にする')
+    expect(terms).to_contain_text('public fixture')
+    page.get_by_role('button', name='OK（このスレッドでは以後確認しない）', exact=True).click()
+    expect(body).to_contain_text('THREAD_CONFIRMED', timeout=12000)
+    assert calls == [['public fixture'], ['public fixture'], ['follow up'], ['final check']]
+    send('Web検索せずに回答してください DEMO_REFUSE')
+    expect(body).to_contain_text('REFUSAL_CONFIRMED', timeout=12000)
+    assert len(calls) == 4
+    page.remove_listener('request', track)
+    print('PASS: web offer, decline, once, pseudo call, thread and refusal', encrypted, flush=True)
+
+
 def exercise(browser, url, admin, encrypted):
     name = 'encrypted' if encrypted else 'ordinary'
     password = secrets.token_urlsafe(32)
@@ -519,6 +590,7 @@ def exercise(browser, url, admin, encrypted):
     if encrypted:
         expect(page.locator('[data-role=assistant]').last).to_contain_text(MARKER)
     test_esa(page, field, encrypted)
+    test_web_offer(page, field, encrypted, url)
     if encrypted:
         page.get_by_role('button', name='ロック', exact=True).click()
         page.locator('form input[type=password]').fill(secret)

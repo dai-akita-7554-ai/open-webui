@@ -3,6 +3,7 @@
 	const i18n: any = getContext('i18n');
 	let terms: string[] = [];
 	let round = 1;
+	let allowThread = true;
 	let dialog: HTMLDialogElement;
 	let answer: ((decision: 'cancel' | 'once' | 'thread') => void) | undefined;
 	function choose(decision: 'cancel' | 'once' | 'thread') {
@@ -11,7 +12,8 @@
 		answer = undefined;
 		terms = [];
 	}
-	export function ask(queries: string[], index: number) {
+	export function ask(queries: string[], index: number, allow = true) {
+		allowThread = allow;
 		round = index;
 		terms = queries;
 		return new Promise<'cancel' | 'once' | 'thread'>((resolve) => {
@@ -31,7 +33,6 @@
 	<p class="text-sm mb-2">{$i18n.t('vault.confirmRound', { round })}</p>
 	<h2
 		id="search-consent"
-		tabindex="0"
 		class="max-h-[40dvh] overflow-auto text-lg font-semibold break-words whitespace-pre-wrap"
 	>
 		{$i18n.t('vault.ask', { terms: terms.map((t) => '"' + t + '"').join('、') })}
@@ -44,8 +45,9 @@
 		<button class="py-2 px-4 rounded-lg bg-blue-600 text-white" on:click={() => choose('once')}
 			>OK</button
 		>
-		<button class="p-2 rounded-lg border" on:click={() => choose('thread')}
-			>{$i18n.t('vault.acceptThread')}</button
-		>
+		{#if allowThread}<button class="p-2 rounded-lg border" on:click={() => choose('thread')}
+				>{$i18n.t('vault.acceptThread')}</button
+			>
+		{/if}
 	</div>
 </dialog>
