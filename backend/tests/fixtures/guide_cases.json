@@ -250,5 +250,9 @@
   {"id": 249, "question": "このチャットでサーバーの負荷はどこで見られますか？", "topic": "system_load", "mode": "direct"},
   {"id": 250, "question": "この画面の右上の使用率を非表示にしたい", "topic": "system_load", "mode": "direct"},
   {"id": 251, "question": "GPU使用率を表示するPythonコードを書いてください", "topic": null, "mode": "normal"},
-  {"id": 252, "question": "サーバーの負荷を下げる方法を教えてください", "topic": null, "mode": "normal"}
+  {"id": 252, "question": "サーバーの負荷を下げる方法を教えてください", "topic": null, "mode": "normal"},
+  {"id": 253, "question": "このチャットのWeb検索は何回まで追加検索できますか？", "topic": "web", "mode": "direct"},
+  {"id": 254, "question": "この画面で追加検索の確認を元に戻す方法は？", "topic": "web", "mode": "direct"},
+  {"id": 255, "question": "論文を追加検索して要点をまとめて", "topic": null, "mode": "normal"},
+  {"id": 256, "question": "Web検索のラウンド数と精度の関係を調べて", "topic": null, "mode": "normal"}
 ]

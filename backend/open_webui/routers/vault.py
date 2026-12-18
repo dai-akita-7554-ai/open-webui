@@ -36,7 +36,7 @@ from open_webui.utils.models import check_model_access, get_all_models
 from open_webui.utils.vault_embedding import embed
 from open_webui.utils.vault_fetch import read_pages
 from open_webui.utils.vault_stream import answer_stream
-from open_webui.utils.vault_web import search_queries
+from open_webui.utils.vault_web import WebRound, page_key, search_queries
 from starlette.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import delete, or_, select, text, update
@@ -563,7 +563,9 @@ class WebForm(Proof):
     urls: list[str] = Field(default_factory=list, max_length=30)
     # Accept older clients that still send this flag. Fetching result pages is automatic.
     expand: bool = Field(default=True, deprecated=True)
-    queries: list[str] = Field(max_length=20)
+    queries: list[str]
+    remaining_ms: int | None = Field(default=None, gt=0)
+    visited: list[str] = Field(default_factory=list)
 
     @field_validator('queries')
     @classmethod
@@ -589,18 +591,33 @@ async def web(form: WebForm, user=Depends(owner), db: AsyncSession = Depends(get
     ):
         raise HTTPException(403, 'Web access disabled')
     limits = await vault_limits()
-    if (not form.queries and not form.urls) or len(form.queries) > limits.queries or len(form.urls) > limits.pages:
+    exceeds = any(cap and len(form.queries) > cap for cap in (limits.queries, limits.totalQueries))
+    if (not form.queries and not form.urls) or exceeds or len(form.urls) > limits.pages:
         raise HTTPException(422, 'Check search limits')
     if form.queries and config.get('web.search.engine') != 'duckduckgo':
         raise HTTPException(409, 'Configure DuckDuckGo for encrypted search.')
+    prior = {page_key(url) for url in form.visited}
+    state = WebRound(visited=prior.copy())
+    seconds = min(limits.webTotal, form.remaining_ms / 1000) if form.remaining_ms else limits.webTotal
+    expired = False
     try:
-        async with asyncio.timeout(limits.webTotal):
-            results = await search_queries(form.queries, config, limits)
-            return await read_pages(form.urls, results, limits)
+        async with asyncio.timeout(seconds):
+            results = await search_queries(list(dict.fromkeys(form.queries)), config, limits, state)
+            await read_pages(form.urls, results, limits, state)
     except TimeoutError:
-        raise HTTPException(504, 'Web timeout') from None
+        expired = True
     except Exception:
         raise HTTPException(502, 'Web search failed') from None
+    if form.remaining_ms is None:
+        # Older clients expect an array for a single request.
+        return state.sources()
+    return {
+        'sources': state.sources(),
+        'attempted': state.attempted,
+        'visited': sorted(state.visited - prior),
+        'expired': expired,
+        'failed': state.failed,
+    }
 
 
 class TextPart(BaseModel):

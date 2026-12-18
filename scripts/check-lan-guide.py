@@ -66,11 +66,15 @@ class ModelHandler(BaseHTTPRequestHandler):
         text = MARKER if task and 'refresh-stock' in prompt else 'ordinary inference'
         if not payload.get('stream'):
             term = 'unsafe' if 'ESA_SAMPLE_42' in prompt else 'public fixture'
-            text = json.dumps({'queries': [term]})
+            if 'ESA_SAMPLE_42' not in prompt and 'PUBLIC_SAMPLE_42' in prompt:
+                term = 'final check' if 'FOLLOW_UP_SAMPLE' in prompt else 'follow up'
+            text = json.dumps({'queries': [] if 'VERIFIED_SAMPLE' in prompt else [term]})
             if title_task:
                 text = json.dumps({'title': TITLE if TITLE_PROMPT in prompt else '...'})
         elif 'ESA_SAMPLE_42' in prompt:
             text = 'BOTH_RECEIVED [1]' if 'PUBLIC_SAMPLE_42' in prompt else 'ESA_RECEIVED [1]'
+            if 'VERIFIED_SAMPLE' in prompt:
+                text = 'BOTH_RECEIVED VERIFIED_ROUNDS [1]'
         if payload.get('stream') and 'FIXTURE_MACHINE' in prompt:
             if 'FIXTURE_START' in prompt and 'FIXTURE_END' in prompt:
                 text = 'SERVICE_WITH_ARTICLE [1]'
@@ -353,6 +357,11 @@ def test_esa(page, field, encrypted):
         expect(page.locator('#search-consent')).to_contain_text('public fixture')
         expect(page.locator('#search-consent')).not_to_contain_text('ESA_SAMPLE_42')
         page.get_by_role('button', name='OK', exact=True).click()
+        expect(page.locator('#search-consent')).to_contain_text('follow up')
+        expect(page.locator('#search-consent')).not_to_contain_text('ESA_SAMPLE_42')
+        page.get_by_role('button', name='OK（このスレッドでは以後確認しない）', exact=True).click()
+        expect(page.locator('body')).to_contain_text('VERIFIED_ROUNDS', timeout=20000)
+        expect(page.get_by_test_id('vault-sources').last.locator('a[href*="example.invalid"]')).to_have_count(3)
     expect(page.locator('body')).to_contain_text('BOTH_RECEIVED', timeout=20000)
     toggle.uncheck()
     print('PASS: esa, Web consent and citations', encrypted, flush=True)
@@ -372,6 +381,7 @@ def exercise(browser, url, admin, encrypted):
     if user['role'] != 'user' or user['encrypted_storage'] != encrypted:
         raise RuntimeError('Invalid fixture user')
     with httpx.Client(base_url=url, trust_env=False, headers={'Authorization': 'Bearer ' + user['token']}) as client:
+        assert client.get('/api/v1/vault/limits/schema').status_code in (401, 403)
         assert client.post('/api/v1/vault/esa/sync').status_code == 403
         assert client.post('/api/v1/vault/esa/search', json=dict(proof='0' * 64, question='test')).status_code == 403
         assert 'error' not in client.get('/api/v1/vault/esa/status').raise_for_status().json()
@@ -547,6 +557,10 @@ if __name__ == '__main__':
                     .json()
                 )
                 admin.headers['Authorization'] = 'Bearer ' + account['token']
+                schema = admin.get('/api/v1/vault/limits/schema').raise_for_status().json()
+                assert schema['queries']['minimum'] == schema['totalQueries']['minimum'] == 0
+                assert schema['webRounds']['maximum'] == 10
+                assert schema['searchParallel']['default'] == 3
                 assert admin.post('/api/v1/vault/esa/sync').raise_for_status().json()['queued']
                 assert admin.get('/api/v1/vault/esa/status').raise_for_status().json()['pending']
                 grant = dict(principal_type='user', principal_id='*', permission='read')

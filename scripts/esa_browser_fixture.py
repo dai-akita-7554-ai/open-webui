@@ -13,8 +13,7 @@ def start():
     sys.path[:0] = [str(backend), str(backend / 'tests')]
     from open_webui.esa import store, sync
     from open_webui.main import app
-    from open_webui.routers import vault
-    from open_webui.utils import middleware
+    from open_webui.utils import middleware, vault_fetch, vault_web
     from test_esa import sample
 
     post = sample()
@@ -38,17 +37,19 @@ def start():
             docs=[dict(content='PUBLIC_SAMPLE_42', metadata=dict(source='https://example.invalid/'))],
         )
 
-    async def queries(terms, config, limits):
-        if terms != ['public fixture']:
-            raise AssertionError('Unexpected approved query')
-        return [dict(title='Public', text='PUBLIC_SAMPLE_42', url='https://example.invalid/')]
+    terms = ['public fixture', 'follow up', 'final check']
 
-    async def pages(urls, results, limits):
-        return results
+    async def queries(term, config, limits):
+        index = terms.index(term)
+        return [dict(title='Public', body='Snippet', href=f'https://example.invalid/{index}')]
+
+    async def page(url, limits, visited=None):
+        text = ['PUBLIC_SAMPLE_42', 'FOLLOW_UP_SAMPLE', 'VERIFIED_SAMPLE'][int(url[-1])]
+        return dict(title='Public', text=text, url=url)
 
     middleware.process_web_search = web
-    vault.search_queries = queries
-    vault.read_pages = pages
+    vault_web.provider = queries
+    vault_fetch.fetch_one = page
     uvicorn.run(app, fd=int(sys.argv[1]), access_log=False)
 
 

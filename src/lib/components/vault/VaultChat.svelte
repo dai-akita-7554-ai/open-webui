@@ -35,13 +35,8 @@
 	let python: Python;
 	let pythonMode = false;
 	import WebConsent from './WebConsent.svelte';
-	import {
-		proposal,
-		queriesFromReply,
-		sourceContext,
-		type Source,
-		type WebState
-	} from '$lib/encryption/web';
+	import { researchWeb, type RoundResult } from '$lib/encryption/research';
+	import { sourceContext, type Source, type WebState } from '$lib/encryption/web';
 	let webUrls = '';
 	let consent: WebConsent;
 	let web: WebState = { enabled: false, remember: false };
@@ -437,45 +432,42 @@
 		web = { enabled, remember: false };
 		if (current.revision) await persist(structuredClone(documentData));
 	}
-	async function research(): Promise<NonNullable<ChatMessage['research']>> {
+	async function research(question: string): Promise<NonNullable<ChatMessage['research']>> {
 		const urls = webUrls.trim().split(/\s+/).filter(Boolean);
 		if (urls.length > limits.pages || urls.some((u) => !/^https?:\/\//i.test(u)))
 			throw new Error($i18n.t('vault.invalidUrls') + ' ' + limits.pages);
-		let queries: string[] = [];
-		if (web.enabled) {
-			progress = $i18n.t('vault.web');
-			const plan = await vaultRequest<{ content: string }>(
-				'infer',
-				'POST',
-				{
-					proof: session.proof,
-					model,
-					purpose: 'web_queries',
-					messages: [{ role: 'user', content: proposal(draft, limits) }]
-				},
-				task.signal
-			);
-			try {
-				queries = queriesFromReply(plan.content, limits.queries);
-			} catch {
-				throw new Error($i18n.t('vault.badPlan'));
-			}
-			if (queries.length && !web.remember) {
-				const decision = await consent.ask(queries);
-				if (decision === 'cancel') return { queries: [], sources: [] };
-				if (decision === 'thread') web = { ...web, remember: true };
-			}
-		}
-		task.signal.throwIfAborted();
-		if (!queries.length && !urls.length) return { queries, sources: [] };
-		progress = $i18n.t('vault.web');
-		const sources = await within(limits.webTotal, task.signal, (signal) =>
-			vaultRequest<Source[]>('web', 'POST', { proof: session.proof, queries, urls }, signal)
-		);
-		if (sources.some((s) => s.failed)) toast.warning($i18n.t('vault.pageFailed'));
-		if (!sources.some((s) => s.text.trim()))
-			throw new Error($i18n.t(urls.length ? 'vault.pageFailed' : 'vault.noWebResults'));
-		return { queries, sources };
+		return researchWeb({
+			question,
+			urls,
+			web,
+			limits,
+			signal: task.signal,
+			plan: async (prompt) => {
+				const plan = await vaultRequest<{ content: string }>(
+					'infer',
+					'POST',
+					{
+						proof: session.proof,
+						model,
+						purpose: 'web_queries',
+						messages: [{ role: 'user', content: prompt }]
+					},
+					task.signal
+				);
+				return plan.content;
+			},
+			ask: (terms, round) => consent.ask(terms, round),
+			remember: () => {
+				web = { ...web, remember: true };
+			},
+			search: (request, signal) =>
+				vaultRequest<RoundResult>('web', 'POST', { proof: session.proof, ...request }, signal),
+			progress: (stage, round, count) => {
+				progress = $i18n.t('vault.' + stage, { round, count });
+			},
+			warn: (key) => toast.warning($i18n.t('vault.' + key)),
+			message: (key) => $i18n.t('vault.' + key)
+		});
 	}
 
 	async function savePython(code: string, text: string, outputs: File[]) {
@@ -637,7 +629,7 @@
 		}
 		const evidence: NonNullable<ChatMessage['research']> = retry
 			? (retry.research ?? { queries: [], sources: [] })
-			: await research();
+			: await research(question);
 		if (!retry) {
 			// Plan and authorize external searches before obtaining shared evidence.
 			if (esaEnabled) {
@@ -1236,11 +1228,16 @@
 						{#key answerId}
 							<AnswerWait {answerId}>
 								{#if analyzing}<span role="status" class="text-sm text-base-500"
-									>{$i18n.t('vision.analyzing')}</span>{/if}
+										>{$i18n.t('vision.analyzing')}</span
+									>
+								{:else}<span role="status" class="text-sm text-base-500"
+										>{$i18n.t('vault.writing')}</span
+									>{/if}
 								<span class="inline-block size-2 rounded-full bg-current animate-pulse"></span>
 							</AnswerWait>
 						{/key}
-					{:else}{partial}<span class="inline-block size-2 rounded-full bg-current animate-pulse"></span>{/if}
+					{:else}{partial}<span class="inline-block size-2 rounded-full bg-current animate-pulse"
+						></span>{/if}
 				</div>
 			{/if}
 		</div>

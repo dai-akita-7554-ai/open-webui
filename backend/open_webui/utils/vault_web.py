@@ -3,7 +3,10 @@
 import asyncio
 import json
 import sys
+from dataclasses import dataclass, field
 from urllib.parse import urlsplit
+
+from yarl import URL
 
 from open_webui.retrieval.web.main import get_filtered_results
 
@@ -74,12 +77,51 @@ def clean_results(rows, maximum):
     return sources
 
 
-async def search_queries(queries, config, limits):
-    sources = {}
-    for query in queries:
-        async with asyncio.timeout(limits.webSeconds):
-            rows = await provider(query, config, limits)
-            filtered = await asyncio.to_thread(get_filtered_results, rows, config.get('web.search.domain.filter_list'))
-            for source in clean_results(filtered, limits.results):
-                sources.setdefault(source['url'], source)
-    return list(sources.values())
+def page_key(value):
+    try:
+        return str(URL(value).with_fragment(None))
+    except ValueError:
+        return value
+
+
+@dataclass
+class WebRound:
+    """Transient progress for returning completed work even at the deadline."""
+
+    visited: set[str] = field(default_factory=set)
+    attempted: list[str] = field(default_factory=list)
+    snippets: dict[str, dict] = field(default_factory=dict)
+    pages: dict[str, dict] = field(default_factory=dict)
+    failed: bool = False
+
+    def sources(self):
+        return [*self.pages.values(), *(v for k, v in self.snippets.items() if k not in self.pages)]
+
+
+async def search_queries(queries, config, limits, state):
+    # A fixed worker pool avoids allocating a task or a subprocess per proposed term.
+    pending = iter(enumerate(queries))
+    ranks = {}
+
+    async def worker():
+        for index, query in pending:
+            state.attempted.append(query)
+            try:
+                async with asyncio.timeout(limits.webSeconds):
+                    rows = await provider(query, config, limits)
+                    filtered = await asyncio.to_thread(
+                        get_filtered_results, rows, config.get('web.search.domain.filter_list')
+                    )
+                    for rank, source in enumerate(clean_results(filtered, limits.results)):
+                        key = page_key(source['url'])
+                        if key not in state.visited:
+                            if key not in ranks or (rank, index) < ranks[key]:
+                                ranks[key] = (rank, index)
+                                state.snippets[key] = source
+            except Exception:
+                # Do not log search terms. Keep results from the other workers.
+                state.failed = True
+
+    await asyncio.gather(*(worker() for _ in range(min(limits.searchParallel, len(queries)))))
+    # Give each query a chance at a full page before the page budget is spent.
+    return [state.snippets[key] for key in sorted(ranks, key=ranks.get)]

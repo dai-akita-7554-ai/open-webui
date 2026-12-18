@@ -4,7 +4,7 @@
 	import { toast } from 'svelte-sonner';
 	const i18n: any = getContext('i18n');
 	let limits: Record<string, number> = {};
-	let schema: Record<string, { maximum: number; default: number }> = {};
+	let schema: Record<string, { minimum: number; maximum?: number; default: number }> = {};
 	let busy = true;
 	let error = false;
 	onMount(() => {
@@ -51,7 +51,7 @@
 						<input
 							class="w-24 p-2 bg-base-100 dark:bg-base-800 rounded-lg"
 							type="number"
-							min="1"
+							min={schema[key].minimum}
 							max={schema[key].maximum}
 							step="1"
 							bind:value={limits[key]}

@@ -8,7 +8,10 @@ export type Limits = {
 	imageMB: number;
 	extractSeconds: number;
 	webSeconds: number;
+	webRounds: number;
 	queries: number;
+	totalQueries: number;
+	searchParallel: number;
 	results: number;
 	webTotal: number;
 	connectSeconds: number;

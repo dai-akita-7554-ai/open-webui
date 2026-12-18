@@ -10,6 +10,7 @@ import aiohttp
 import psutil
 from open_webui.retrieval.web.utils import WEB_FETCH_FILTER_LIST, _embedded_ipv4, is_identity_encoding
 from open_webui.utils.misc import is_host_allowed
+from open_webui.utils.vault_web import WebRound, page_key
 from yarl import URL
 
 
@@ -60,7 +61,7 @@ def target(value, previous=None):
     return url.with_fragment(None)
 
 
-async def download(url, limits):
+async def download(url, limits, visited=None):
     loop = asyncio.get_running_loop()
     start = loop.time()
     async with (
@@ -75,6 +76,10 @@ async def download(url, limits):
         asyncio.timeout(limits.pageSeconds) as timeout,
     ):
         for _ in range(6):
+            if visited is not None:
+                if str(url) in visited:
+                    raise ValueError('Already visited')
+                visited.add(str(url))
             async with session.get(url, allow_redirects=False) as response:
                 if response.status in {301, 302, 303, 307, 308}:
                     url = target(response.headers['Location'], url)
@@ -98,10 +103,10 @@ async def download(url, limits):
     raise ValueError('Too many redirects')
 
 
-async def fetch_one(value, limits):
+async def fetch_one(value, limits, visited=None):
     import json
 
-    url, kind, data = await download(target(value), limits)
+    url, kind, data = await download(target(value), limits, visited)
     proc = await asyncio.create_subprocess_exec(
         sys.executable,
         str(Path(__file__).with_name('vault_extract.py')),
@@ -126,19 +131,25 @@ async def fetch_one(value, limits):
             await proc.wait()
 
 
-async def read_pages(urls, results, limits):
+async def read_pages(urls, results, limits, state=None):
+    state = state or WebRound()
     budget = asyncio.Semaphore(limits.parallel)
-    sources = {row['url']: row for row in results}
-    selected = list(dict.fromkeys([*urls, *sources]))[: limits.pages]
+    selected = {page_key(url): url for url in urls}
+    for row in results:
+        key = page_key(row['url'])
+        state.snippets.setdefault(key, row)
+        selected.setdefault(key, row['url'])
 
-    async def read(url):
+    async def read(key, url):
         async with budget:
             try:
-                return await fetch_one(url, limits)
+                state.pages[key] = await fetch_one(url, limits, state.visited)
             except Exception:
-                if url in sources:
-                    return {**sources[url], 'failed': True}
-                return {'url': '', 'title': '', 'text': '', 'failed': True}
+                fallback = state.snippets.get(key, {'url': '', 'title': '', 'text': ''})
+                state.pages[key] = {**fallback, 'failed': True}
 
-    pages = await asyncio.gather(*(read(u) for u in selected))
-    return [*pages, *(s for u, s in sources.items() if u not in selected)]
+    targets = [(key, url) for key, url in selected.items() if key not in state.visited][:limits.pages]
+    await asyncio.gather(*(read(key, url) for key, url in targets))
+    # Restore manual URL priority and stable citation order after concurrent reads.
+    state.pages = {key: state.pages[key] for key, _ in targets}
+    return state.sources()
