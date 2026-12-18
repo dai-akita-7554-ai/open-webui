@@ -79,6 +79,12 @@ class AnswerTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(answer.startswith('【操作ガイド】'))
         return answer
 
+    async def test_system_load(self):
+        for self.user.encrypted_storage in (False, True):
+            text = await self.answer('このチャットのサーバー負荷の見方を教えて')
+            for fragment in ('承認済み', '60秒', 'メモリだけ', '全利用者の合計', '会話には影響しません'):
+                self.assertIn(fragment, text)
+
     async def test_chat_title_help(self):
         q = 'このチャットのタイトルはどう決まりますか？'
         self.assertIn('冒頭30文字', await self.answer(q))

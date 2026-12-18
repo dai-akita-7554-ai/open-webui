@@ -146,6 +146,7 @@ def staging_server(stage):
                 LAN_CHAT_BROWSER_FIXTURE='synthetic',
                 LAN_CHAT_FAST_TITLE_MODEL=MODEL,
                 LAN_CHAT_QUEUE_SLOTS='2',
+                LAN_CHAT_LOCAL_GPU='true',
                 LAN_CHAT_SERVICE_NAME='Sample Assistant',
                 LAN_CHAT_MACHINE='FIXTURE_MACHINE',
                 ESA_ENABLED='true',
@@ -203,6 +204,7 @@ def staging_server(stage):
                         raise RuntimeError('Staging version mismatch')
                     check_assets(client, stage)
                     assert client.get('/api/v1/vault/esa/status').status_code in (401, 403)
+                    assert client.get('/api/v1/system-load').status_code in (401, 403)
                     assert client.get('/api/v1/answer-queue').status_code in (401, 403)
                 yield url
             finally:
@@ -213,6 +215,38 @@ def staging_server(stage):
                 except subprocess.TimeoutExpired:
                     proc.kill()
                     proc.wait()
+
+
+def test_load(page, encrypted):
+    button = page.get_by_test_id('server-load')
+    summary = page.get_by_test_id('load-summary')
+    panel = page.locator('#server-load-panel')
+    expect(button).to_have_count(1)
+    expect(summary).to_be_visible()
+    expect(summary).to_contain_text('%')
+    button.click()
+    expect(panel).to_be_visible()
+    for label in ('回答生成中', '回答待ち', 'メインメモリ', 'GiB', 'GPU温度', '消費電力'):
+        expect(panel).to_contain_text(label)
+    expect(panel.locator('svg[viewBox="0 0 300 34"] path').first).to_have_attribute('d', re.compile('M.*L'), timeout=7000)
+    panel.get_by_role('checkbox').uncheck()
+    expect(summary).to_have_count(0)
+    page.keyboard.press('Escape')
+    expect(panel).to_be_hidden()
+    button.click()
+    panel.get_by_role('checkbox').check()
+    panel.get_by_role('button', name='負荷パネルを閉じる').click()
+    expect(summary).to_be_visible()
+    page.set_viewport_size({'width': 390, 'height': 760})
+    expect(summary).to_be_hidden()
+    button.click()
+    expect(panel).to_be_visible()
+    box = panel.bounding_box()
+    assert box['x'] >= 0 and box['x'] + box['width'] <= 390
+    page.keyboard.press('Escape')
+    page.set_viewport_size({'width': 1360, 'height': 900})
+    expect(summary).to_be_visible()
+    print('PASS: desktop and mobile load panel, graph and preference', encrypted, flush=True)
 
 
 def test_wait(page, field, admin, encrypted):
@@ -247,6 +281,11 @@ def test_wait(page, field, admin, encrypted):
                     break
                 time.sleep(0.1)
             assert position() == {'ahead': 0} and not started[2].is_set()
+            response = admin.get('/api/v1/system-load').raise_for_status()
+            assert response.headers['cache-control'] == 'no-store'
+            load = response.json()
+            assert set(load) == {'cpu', 'ram', 'gpu', 'vram', 'temperature', 'watts', 'generating', 'waiting'}
+            assert (load['generating'], load['waiting']) == (2, 1)
             other = page.evaluate("""async () => (await fetch('/api/v1/answer-queue', {
                 headers: {Authorization: 'Bearer ' + localStorage.token, 'X-Answer-Id': 'gate-2'}
             })).json()""")
@@ -388,6 +427,7 @@ def exercise(browser, url, admin, encrypted):
     }"""):
         raise RuntimeError('Unexpected tab icon dimensions')
 
+    test_load(page, encrypted)
     if not encrypted:
         # The empty chat renders a different composer from an existing thread.
         first_toggle = page.get_by_test_id('esa-control').filter(visible=True).first.get_by_role('checkbox')

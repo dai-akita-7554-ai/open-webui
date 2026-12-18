@@ -266,6 +266,7 @@ from open_webui.utils.middleware import (
 from open_webui.utils.misc import get_response_error_detail, merge_model_params
 from open_webui.utils import system_guide
 from open_webui.utils.answer_queue import answering, answers
+from open_webui.utils.system_load import sampler
 from open_webui.utils.model_ids import strip_provider_model_prefix
 from open_webui.utils.models import (
     check_model_access,
@@ -1105,6 +1106,17 @@ async def embeddings(request: Request, form_data: dict, user=Depends(get_verifie
     set_audit_model(form_data.get('model'))
     # Use generic dispatcher in utils.embeddings
     return await generate_embeddings(request, form_data, user)
+
+
+ENABLE_SYSTEM_LOAD = answers.slots > 0 and os.getenv('LAN_CHAT_LOCAL_GPU') == 'true'
+
+
+@app.get('/api/v1/system-load')
+async def system_load(user=Depends(get_verified_user)):
+    if not ENABLE_SYSTEM_LOAD:
+        raise HTTPException(status_code=404)
+    sample = await sampler.snapshot()
+    return JSONResponse({**sample, **answers.counts()}, headers={'Cache-Control': 'no-store'})
 
 
 @app.get('/api/v1/answer-queue')
@@ -2566,6 +2578,7 @@ async def get_app_config(request: Request):
             # Authenticated: only consumed by logged-in frontend
             **(
                 {
+                    'enable_system_load': ENABLE_SYSTEM_LOAD,
                     'enable_api_keys': config.get('auth.enable_api_keys'),
                     'enable_password_change_form': config.get('ui.enable_password_change_form'),
                     'enable_version_update_check': ENABLE_VERSION_UPDATE_CHECK,

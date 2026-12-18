@@ -36,6 +36,17 @@ class AnswerQueueTests(IsolatedAsyncioTestCase):
         (await c).release()
         self.assertFalse(self.queue.active)
 
+    async def test_load_counts_exclude_internal_tasks(self):
+        title = await self.submit()
+        answer = await self.submit('a')
+        self.assertEqual(self.queue.counts(), {'generating': 0, 'waiting': 1})
+        self.first.release()
+        self.second.release()
+        self.assertEqual(self.queue.counts(), {'generating': 1, 'waiting': 0})
+        (await title).release()
+        (await answer).release()
+        self.assertEqual(self.queue.counts(), {'generating': 0, 'waiting': 0})
+
     async def test_cancel_and_cancel_during_handoff(self):
         a = await self.submit('a')
         b = await self.submit('b')

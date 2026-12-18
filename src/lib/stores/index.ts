@@ -473,6 +473,7 @@ type Config = {
 		auth: boolean;
 		auth_trusted_header: boolean;
 		enable_api_keys: boolean;
+		enable_system_load?: boolean;
 		enable_signup: boolean;
 		enable_signup_password_confirmation: boolean;
 		enable_login_form: boolean;

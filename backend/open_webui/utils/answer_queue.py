@@ -45,6 +45,12 @@ class AnswerQueue:
             self.active.add(ticket)
             ticket.ready.set()
 
+    def counts(self):
+        return {
+            'generating': sum(ticket.key is not None for ticket in self.active),
+            'waiting': sum(ticket.key is not None for ticket in self.waiting),
+        }
+
     def ahead(self, user_id, message_id):
         count = 0
         for ticket in self.waiting:

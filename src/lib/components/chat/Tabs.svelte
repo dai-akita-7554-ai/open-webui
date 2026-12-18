@@ -1,4 +1,5 @@
 <script lang="ts">
+	import ServerLoad from '../common/ServerLoad.svelte';
 	import type { AppLayoutContext, MachineContext } from '$lib/types';
 	import type { GitStatus } from '$lib/apis/machines/git';
 	let fileGitStatuses: Record<string, GitStatus | null> = {};
@@ -2779,6 +2780,9 @@
 				</Dropdown>
 			{/if}
 		</div>
+		{#if fullWidth && layoutRects.groups[group.id]?.top === 0 && layoutRects.groups[group.id].left + layoutRects.groups[group.id].width > 0.999 && $config?.features?.enable_system_load && $user}
+			<ServerLoad owner={$user.id} />
+		{/if}
 		{#if group.activeId === mainChatTabId}
 			<div class="flex shrink-0 items-center gap-2">
 				{@render tabBarActions?.()}

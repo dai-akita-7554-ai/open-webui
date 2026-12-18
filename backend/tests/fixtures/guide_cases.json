@@ -246,5 +246,9 @@
   {"id": 245, "question": "このチャットのesaの同期は何分ごとですか？", "topic": "esa", "mode": "direct"},
   {"id": 246, "question": "この画面でesaの同期を手動で実行できますか？", "topic": "esa", "mode": "direct"},
   {"id": 247, "question": "esaの同期を5分ごとに実装するコードを書いて", "topic": null, "mode": "normal"},
-  {"id": 248, "question": "esaの同期についての記事から課題をまとめて", "topic": null, "mode": "normal"}
+  {"id": 248, "question": "esaの同期についての記事から課題をまとめて", "topic": null, "mode": "normal"},
+  {"id": 249, "question": "このチャットでサーバーの負荷はどこで見られますか？", "topic": "system_load", "mode": "direct"},
+  {"id": 250, "question": "この画面の右上の使用率を非表示にしたい", "topic": "system_load", "mode": "direct"},
+  {"id": 251, "question": "GPU使用率を表示するPythonコードを書いてください", "topic": null, "mode": "normal"},
+  {"id": 252, "question": "サーバーの負荷を下げる方法を教えてください", "topic": null, "mode": "normal"}
 ]

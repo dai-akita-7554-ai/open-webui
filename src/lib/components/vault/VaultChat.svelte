@@ -1,4 +1,5 @@
 <script lang="ts">
+	import ServerLoad from '../common/ServerLoad.svelte';
 	import { createEventDispatcher, getContext, onMount, onDestroy, tick } from 'svelte';
 	import { getModels } from '$lib/apis';
 	import {
@@ -1026,8 +1027,13 @@
 		>
 			{current?.label || $i18n.t('New Chat')}
 		</div>
+		<div class="ml-auto shrink-0">
+			{#if $config?.features?.enable_system_load && $user}
+				<ServerLoad owner={$user.id} />
+			{/if}
+		</div>
 		<button
-			class="{button} ml-auto inline-flex items-center gap-1.5 text-base-500 whitespace-nowrap"
+			class="{button} shrink-0 inline-flex items-center gap-1.5 text-base-500 whitespace-nowrap"
 			title={$i18n.t('vault.title')}
 			aria-label={$i18n.t('vault.lock')}
 			on:click={() => dispatch('lock')}
