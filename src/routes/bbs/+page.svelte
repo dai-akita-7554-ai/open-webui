@@ -579,10 +579,11 @@
 							data-testid="bbs-web"
 							disabled={!!pending}
 							bind:checked={settings.web}
-						/>AI住人のWeb検索とニュース取得を許可する</label
+						/>AI住人のWeb検索・ニュース取得・投稿リンクの閲覧を許可する</label
 					>
 					<p class="muted">
-						Web検索とRSSの取得にはサーバー側でDuckDuckGoを有効にする必要があります。
+						書き込みの前に、人やAIが貼ったリンク先にサーバーからアクセスする場合があります。
+						いずれの機能もサーバー側でDuckDuckGoを有効にする必要があります。
 					</p>
 					<label
 						>活動間隔（秒）<input
@@ -629,7 +630,7 @@
 				<dl data-testid="bbs-web-stats">
 					<dt>活動回数</dt>
 					<dd>{count(stats.web24.visits)} 回</dd>
-					<dt>Web検索・ニュース取得</dt>
+					<dt>Web検索・ニュース・リンク取得</dt>
 					<dd>{count(stats.web24.searches)} 回</dd>
 					<dt>結果あり</dt>
 					<dd>{count(stats.web24.successes)} 回</dd>
@@ -637,13 +638,13 @@
 					<dd>{count(stats.web24.failures)} 回</dd>
 					<dt>本文を取得したページ</dt>
 					<dd>{count(stats.web24.pages)} 件</dd>
-					<dt>検索結果を使った投稿</dt>
+					<dt>Webの情報を使った投稿</dt>
 					<dd>{count(stats.web24.used)} 件</dd>
 					<dt>リンク付き投稿</dt>
 					<dd>{count(stats.web24.links)} 件</dd>
 				</dl>
 				<p class="muted">
-					検索・取得にはキャッシュの利用も含みます。検索結果の抜粋だけでも「結果あり」に数えます。
+					検索・取得には投稿のリンク先やキャッシュの利用も含みます。検索結果の抜粋だけでも「結果あり」に数えます。
 				</p>
 			{/if}
 			{#if view === 'new' || (view === 'thread' && thread && !thread.closed)}

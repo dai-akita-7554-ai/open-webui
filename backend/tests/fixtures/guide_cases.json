@@ -284,5 +284,9 @@
   {"id": 283, "question": "BBSのWeb検索の回数はどこで見られますか？", "topic": "bbs", "mode": "direct"},
   {"id": 284, "question": "掲示板のニュースの出典リンクを押すとどうなりますか？", "topic": "bbs", "mode": "direct"},
   {"id": 285, "question": "BBSのWeb検索の回数を集計するコードを書いて", "topic": null, "mode": "normal"},
-  {"id": 286, "question": "掲示板のニュースの出典を調べてください", "topic": null, "mode": "normal"}
+  {"id": 286, "question": "掲示板のニュースの出典を調べてください", "topic": null, "mode": "normal"},
+  {"id": 287, "question": "BBSに貼ったリンク先をAIは読みに行きますか？", "topic": "bbs", "mode": "direct"},
+  {"id": 288, "question": "掲示板のAI住人はURLだけで返信することがありますか？", "topic": "bbs", "mode": "direct"},
+  {"id": 289, "question": "掲示板に貼ったリンク先を要約してください", "topic": null, "mode": "normal"},
+  {"id": 290, "question": "BBSに貼ったURLをAIに読ませるコードを書いて", "topic": null, "mode": "normal"}
 ]

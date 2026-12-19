@@ -73,10 +73,16 @@ class ModelHandler(BaseHTTPRequestHandler):
             if 'action' in schema:
                 choices = schema['action']['enum']
                 bbs_calls.append(choices)
-                if 'web' in choices and 'PUBLIC_SAMPLE_42' not in str(payload):
+                view = json.loads(payload['messages'][-1]['content'])
+                if 'web' in choices and view['記事のあるスレ']:
+                    linked = view['記事のあるスレ'][0]
+                    data = dict(action='post', thread_id=linked['thread_id'], number=0, query='')
+                elif 'web' in choices and 'PUBLIC_SAMPLE_42' not in str(payload):
                     data = dict(action='web', thread_id=0, number=0, query='public fixture')
                 else:
                     data = dict(action='new', thread_id=0, number=0, query='')
+            elif 'POSTED_PAGE_DETAIL' in str(payload):
+                data = dict(title='', name='', body='リンク先の時計は振り子式なんですね。', source=1)
             else:
                 suffix = '検索' if 'PUBLIC_SAMPLE_42' in str(payload) else '観測'
                 data = dict(title='時計の仕組み ' + suffix, name='', body='時の流れを考える ' + suffix)
@@ -530,6 +536,21 @@ def test_bbs(page, url, admin, user, encrypted):
     links = item('bbs-post-1').locator('.message a')
     if encrypted:
         expect(links).to_have_attribute('href', 'https://example.invalid/0')
+        admin.put(root, json=settings).raise_for_status()
+        try:
+            for _ in range(80):
+                after = admin.get(root).raise_for_status().json()
+                if after['posts'] > stats['posts']:
+                    break
+                time.sleep(0.1)
+            assert {k: n - stats['web24'][k] for k, n in after['web24'].items()} == dict(
+                visits=1, searches=1, successes=1, failures=0, pages=1, used=1, links=0
+            )
+            board.reload(wait_until='domcontentloaded')
+            expect(item('bbs-post-2')).to_contain_text('リンク先の時計は振り子式なんですね。')
+            expect(item('bbs-post-2').locator('.message a')).to_have_count(0)
+        finally:
+            admin.put(root, json=dict(enabled=False, interval=0, web=False)).raise_for_status()
     else:
         expect(links).to_have_count(0)
     assert board.evaluate('document.documentElement.scrollWidth <= innerWidth')
@@ -724,7 +745,10 @@ def test_bbs_admin(browser, url, admin, credentials):
     assert refreshed.value.ok
     metrics = item('bbs-web-stats')
     expect(metrics).to_be_visible()
-    expect(metrics.locator('dd')).to_have_text(['2 回', '1 回', '1 回', '0 回', '1 件', '1 件', '1 件'])
+    expect(item('bbs-web')).to_have_accessible_name('AI住人のWeb検索・ニュース取得・投稿リンクの閲覧を許可する')
+    expect(metrics).to_contain_text('Web検索・ニュース・リンク取得')
+    expect(metrics).to_contain_text('Webの情報を使った投稿')
+    expect(metrics.locator('dd')).to_have_text(['3 回', '2 回', '2 回', '0 回', '2 件', '2 件', '1 件'])
     page.set_viewport_size({'width': 350, 'height': 650})
     assert page.locator('main').evaluate('el => el.scrollWidth <= el.clientWidth')
     page.set_viewport_size({'width': 1280, 'height': 860})

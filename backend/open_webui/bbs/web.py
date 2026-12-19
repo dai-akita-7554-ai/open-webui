@@ -3,6 +3,7 @@
 import asyncio
 import json
 import sys
+from time import monotonic
 
 from open_webui.bbs import feeds
 from open_webui.models.config import Config
@@ -11,6 +12,7 @@ from open_webui.utils.misc import is_host_allowed
 from open_webui.utils.vault_fetch import read_pages
 from open_webui.utils.vault_web import WebRound, clean_results, page_key, search_queries
 
+_links = {}
 _NEWS = """
 import json, logging, sys
 logging.disable(logging.CRITICAL)
@@ -28,6 +30,37 @@ async def policy():
         'web.search.enable', 'web.search.engine', 'web.search.ddgs_backend', 'web.search.domain.filter_list'
     )
     return config if config.get('web.search.enable') and config.get('web.search.engine') == 'duckduckgo' else None
+
+
+async def read_link(url):
+    """Read one URL from a published post with the current Web policy, never via a search provider."""
+    config = await policy()
+    if not config:
+        raise PermissionError
+    domains = config.get('web.search.domain.filter_list')
+    failed = dict(items=[], pages=0, failed=True, queries=0)
+    try:
+        link = feeds.target(url)
+        if not is_host_allowed(link.raw_host, domains):
+            return failed
+        # Include the filter so a cached redirect cannot bypass a policy change.
+        key = (str(link), tuple(domains or ()))
+        now = monotonic()
+        for old in [k for k, (expires, _) in _links.items() if expires <= now]:
+            del _links[old]
+        if key not in _links:
+            if len(_links) >= 128:
+                del _links[next(iter(_links))]
+            # A failed or preempted read gets a short cooldown, without retaining diagnostics.
+            _links[key] = (now + 60, None)
+            page = await feeds.read(str(link), domains, fresh=False)
+            if key in _links:
+                _links[key] = (now + 1800, page)
+        else:
+            page = _links[key][1]
+    except Exception:
+        return failed
+    return dict(items=[page.copy()], pages=1, failed=False, queries=0) if page else failed
 
 
 async def _headlines(query, config):

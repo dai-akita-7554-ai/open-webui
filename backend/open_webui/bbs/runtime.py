@@ -90,11 +90,14 @@ class Board:
         # Record even empty, failed or interrupted attempts. Never persist the request or results here.
         success = pages = 0
         try:
-            result = await self.web.lookup(query, mode)
+            if mode == 'link':
+                result = await self.web.read_link(query)
+            else:
+                result = await self.web.lookup(query, mode)
             pages = result['pages']
             items = result['items']
             success = int(bool(items))
-            if mode != 'web' and items:
+            if mode not in ('web', 'link') and items:
                 seen = await asyncio.to_thread(self.store.known_sources, [row['url'] for row in items])
                 items = [row for row in items if row['url'] not in seen]
             if not items and result['failed']:
@@ -115,7 +118,12 @@ class Board:
                 return {'items': await self.search(args['query'], args.get('semantic', False), 8, resident)}
             if action == 'activity':
                 return await asyncio.to_thread(self.store.activity)
-            if action == 'web' and web:
+            if action == 'link' and web:
+                url = await asyncio.to_thread(self.store.post_link, args['thread_id'], args['number'])
+                if not url:
+                    return {'error': '投稿のリンクを確認できませんでした。'}
+                return {'posted_url': url, **await self.lookup(url, 'link')}
+            if action == 'web' and web and args.get('mode') != 'link':
                 return await self.lookup(**args)
         except Exception:
             # Do not expose provider diagnostics, URLs or local paths to the model.
@@ -126,6 +134,7 @@ class Board:
         web = web and bool(await self.web.policy())
         resident = await asyncio.to_thread(self.store.choose, web)
         context = await asyncio.to_thread(self.store.context, resident)
+        web = web and context['profile'].get('web_rate') != 0
         await asyncio.to_thread(self.store.count_web, visits=1)
 
         async def tool(action, args):

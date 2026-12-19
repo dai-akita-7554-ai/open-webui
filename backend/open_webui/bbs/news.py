@@ -38,7 +38,7 @@ _LINKS = {
     'always': '調べたことには出典を添える。',
     'sometimes': '面白い記事にはリンクを添えることもある。',
     'summary': '調べたら要点だけ伝えたい。',
-    'bare': '記事へのリンクだけ置いて帰るのも好きだ。',
+    'bare': '記事を紹介するときは、気になった点を一言添えるのが好きだ。',
     'ask': '「ソースは？」と聞きたくなる。',
 }
 MODES = ('rss', 'news', 'popular', 'follow')
@@ -204,7 +204,7 @@ def present(view):
     return dict(view, 資料=data)
 
 
-def cite(draft, profile, source, fresh, anchor):
+def cite(draft, profile, source, fresh):
     # A snippet can inform an ordinary post but never supply a verified link.
     draft['used_web'] = True
     style = profile.get('link_style')
@@ -215,8 +215,9 @@ def cite(draft, profile, source, fresh, anchor):
     ):
         return
     url = source['url']
-    if style == 'bare':
-        draft['body'] = (f'>>{anchor}\n' if anchor else '') + url
+    # Reserve link-only bodies for occasional news openings. Keep all replies intact.
+    if style == 'bare' and fresh and draft['thread_id'] is None and random.random() < 0.1:
+        draft['body'] = url
     else:
         date = f'（{source["published"]}）' if source['published'] else ''
         draft['body'] += f'\n\n出典{date}\n{url}'

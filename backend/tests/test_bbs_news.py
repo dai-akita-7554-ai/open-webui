@@ -6,9 +6,9 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
-from open_webui.bbs import DraftError, minds
+from open_webui.bbs import DraftError, minds, news
 from open_webui.bbs.runtime import Board, Busy
 from open_webui.bbs.store import Store
 from open_webui.utils.answer_queue import AnswerQueue
@@ -101,18 +101,47 @@ class ArticleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.stats()['used'], 0)
 
     async def test_personality_and_snippet_only(self):
-        for style, full, expected in [('always', False, False), ('summary', True, False), ('bare', True, True)]:
+        for style, full, expected in [
+            ('always', False, False),
+            ('summary', True, False),
+            ('bare', False, False),
+            ('bare', True, True),
+        ]:
             profile = person(role='ordinary', link_style=style)
             context = self.db.context(1) | {'profile': profile}
             complete = AsyncMock(side_effect=[{'query': '月面観測'}, plan('new'), DRAFT])
-            tool = AsyncMock(return_value={'items': [dict(ITEM, full=full)]})
+            tool = AsyncMock(return_value={'items': [dict(ITEM, full=full, published='')]})
             draft = await minds.act(context, complete, tool, True)
             tool.assert_awaited_once_with('web', {'query': '月面観測'})
-            self.assertEqual(draft['body'], URL if expected else DRAFT['body'])
+            self.assertEqual(draft['body'], DRAFT['body'] + (f'\n\n出典\n{URL}' if expected else ''))
             self.assertTrue(draft['used_web'])
             self.assertEqual('source_url' in draft, expected)
 
+    async def test_bare_style_keeps_context_except_for_rare_news_openings(self):
+        profile = person(link_style='bare')
+        for mode, thread, number, roll, bare in [
+            ('rss', None, 0, 0.099, True),
+            ('rss', None, 0, 0.1, False),
+            ('web', None, 0, 0, False),
+            ('news', 1, 0, 0, False),
+            ('follow', 1, 2, 0, False),
+            ('web', 1, 0, 0, False),
+            ('web', 1, 2, 0, False),
+        ]:
+            with self.subTest(mode=mode, thread=thread, number=number, roll=roll):
+                view = {'資料': [{'action': mode, 'sources': [ITEM]}], '最近': []}
+                target = dict(thread_id=thread, number=number)
+                complete = AsyncMock(return_value=DRAFT)
+                with patch.object(news, 'random') as rng:
+                    rng.random.return_value = roll
+                    draft = await minds._write(view, profile, target, {}, complete)
+                prefix = f'>>{number}\n' if number else ''
+                self.assertEqual(draft['body'], URL if bare else f'{prefix}月が見える。\n\n出典（2026-01-02）\n{URL}')
+                self.assertTrue(draft['used_web'])
+                self.assertEqual(draft['source_url'], URL)
+
     async def test_reaction_and_followup_keep_first_post_beyond_latest_page(self):
+        self.web.read_link = AsyncMock(return_value={'items': [], 'pages': 0, 'failed': True})
         self.db.post(None, '月面の調査', '', '記事 https://example.invalid/older', [1, 0])
         for n in range(16):
             self.db.post(1, '', '', f'感想 {n}', [1, 0])
@@ -121,7 +150,8 @@ class ArticleTests(unittest.IsolatedAsyncioTestCase):
         await self.board.once(True)
         self.web.lookup.assert_awaited_once_with('月面調査 続報', 'follow')
         final = json.loads(self.local.complete.await_args.args[0][1]['content'])
-        self.assertEqual(final['資料'][-1]['opening'][0]['title'], '月面の調査')
+        read = next(item for item in final['資料'] if item['action'] == 'read')
+        self.assertEqual(read['opening'][0]['title'], '月面の調査')
         self.assertIn('感想 15', str(final))
         text = self.db.thread(1)['posts'][-1]['body']
         self.assertTrue(text.startswith('>>1\n'))

@@ -184,3 +184,96 @@ class FeedTests(unittest.IsolatedAsyncioTestCase):
     async def test_provider_failure_returns_no_diagnostics(self):
         with patch.object(web, '_headlines', side_effect=RuntimeError('sensitive')):
             self.assertEqual(await web.lookup('試験', 'news'), dict(items=[], pages=0, failed=True, queries=1))
+
+
+class PostedLinkTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.cfg = {'web.search.enable': True, 'web.search.engine': 'duckduckgo'}
+        self.enterContext(patch.object(web.Config, 'get_many', AsyncMock(return_value=self.cfg)))
+        self.enterContext(patch.object(web, '_links', {}))
+        self.clock = self.enterContext(patch.object(web, 'monotonic', return_value=100))
+
+    async def test_posted_page_uses_public_html_without_search_or_news_age_limit(self):
+        with (
+            patch.object(feeds, '_download', return_value=(LINK, article())) as download,
+            patch.object(web, 'search_queries') as search,
+            patch.object(web, '_headlines') as headlines,
+        ):
+            result = await web.read_link(LINK + '#section')
+            page = {'title': '記事', 'url': LINK, 'text': BODY, 'full': True}
+            self.assertEqual(result, dict(items=[page], pages=1, failed=False, queries=0))
+            result['items'][0]['text'] = 'changed'
+            self.assertEqual((await web.read_link(LINK))['items'], [page])
+            download.assert_awaited_once_with(LINK, None)
+            self.clock.return_value += 1800
+            self.assertTrue((await web.read_link(LINK))['items'])
+            self.assertEqual(download.await_count, 2)
+            search.assert_not_called()
+            headlines.assert_not_called()
+
+    async def test_permission_and_filter_checked_even_for_cached_links_and_redirects(self):
+        final = 'https://other.invalid/page'
+        with patch.object(feeds, '_download', return_value=(final, article())):
+            self.assertEqual((await web.read_link(LINK))['items'][0]['url'], final)
+        with patch.object(feeds.aiohttp.ClientSession, 'get') as get:
+            self.cfg['web.search.enable'] = False
+            with self.assertRaises(PermissionError):
+                await web.read_link(LINK)
+            self.cfg.update({'web.search.enable': True, 'web.search.engine': 'other'})
+            with self.assertRaises(PermissionError):
+                await web.read_link(LINK)
+            self.cfg.update({'web.search.engine': 'duckduckgo', 'web.search.domain.filter_list': ['other.invalid']})
+            self.assertFalse((await web.read_link(LINK))['items'])
+            get.assert_not_called()
+            self.cfg['web.search.domain.filter_list'] = ['example.invalid']
+            get.return_value.__aenter__.return_value = SimpleNamespace(status=302, headers={'Location': final})
+            self.assertFalse((await web.read_link(LINK))['items'])
+            get.assert_called_once()
+
+    async def test_local_and_credentialed_links_rejected_including_redirects(self):
+        blocked_links = (
+            'file:///example',
+            'https://127.0.0.1/',
+            'https://localhost/',
+            'https://bad@example.invalid/',
+            LINK + '?Access%5FToken=private',
+            LINK + '?accessToken=private',
+            LINK + '?X-Amz-Signature=private',
+            LINK + '?client_secret=private',
+            LINK + '?sessionid=private',
+        )
+        with patch.object(feeds.aiohttp.ClientSession, 'get') as get:
+            for index, blocked in enumerate(blocked_links):
+                get.reset_mock()
+                self.assertFalse((await web.read_link(blocked))['items'])
+                get.assert_not_called()
+                get.return_value.__aenter__.return_value = SimpleNamespace(status=302, headers={'Location': blocked})
+                result = await web.read_link(LINK + str(index))
+                self.assertEqual(result, dict(items=[], pages=0, failed=True, queries=0))
+                get.assert_called_once()
+
+    async def test_no_ambient_credentials_and_no_non_html_response(self):
+        with patch.object(feeds.aiohttp.ClientSession, 'get', autospec=True) as get:
+            get.return_value.__aenter__.return_value = SimpleNamespace(status=200, content_type='image/png')
+            self.assertFalse((await web.read_link(LINK))['items'])
+            session, url = get.call_args.args
+            self.assertEqual(str(url), LINK)
+            self.assertEqual(get.call_args.kwargs, {'allow_redirects': False})
+            self.assertFalse(session.trust_env)
+            self.assertIsInstance(session.cookie_jar, feeds.aiohttp.DummyCookieJar)
+            self.assertFalse({'authorization', 'referer', 'cookie'} & {h.lower() for h in session.headers})
+
+    async def test_cancel_timeout_and_bounded_failure_cache(self):
+        with patch.object(feeds, '_download', side_effect=asyncio.CancelledError) as download:
+            with self.assertRaises(asyncio.CancelledError):
+                await web.read_link(LINK)
+            self.assertTrue((await web.read_link(LINK))['failed'])
+            self.clock.return_value += 60
+            download.side_effect = TimeoutError('sensitive')
+            result = await web.read_link(LINK)
+            self.assertEqual(result, dict(items=[], pages=0, failed=True, queries=0))
+            self.assertEqual(await web.read_link(LINK), result)
+            self.assertEqual(download.await_count, 2)
+            for index in range(130):
+                await web.read_link(LINK + str(index))
+            self.assertLessEqual(len(web._links), 128)

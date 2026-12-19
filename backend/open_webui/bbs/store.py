@@ -15,10 +15,13 @@ import unicodedata
 import zlib
 from contextlib import closing, contextmanager
 from functools import lru_cache
+from itertools import islice
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import numpy as np
+
+from open_webui.bbs import news
 
 PAGE = 40
 CAP = 1000
@@ -103,8 +106,24 @@ def _web24(db):
     )
 
 
+def post_links(body):
+    """Mirror the BBS renderer's boundaries. The Web reader still checks destinations."""
+    # JavaScript's word boundaries are ASCII even in Japanese prose.
+    for match in re.finditer(r'(?a:\bhttps?)://[^\s\ufeff<>"「」『』【】（）、。！？]+', body, re.I):
+        url = match.group()
+        standalone = (match.start() == 0 or body[match.start() - 1] == '\n') and (
+            match.end() == len(body) or body[match.end()] == '\n'
+        )
+        if not standalone:
+            url = url.rstrip(".,!?'”’")
+            if url.endswith(')') and '(' not in url:
+                url = url[:-1]
+        if news.valid_url(url):
+            yield url
+
+
 def _source_key(value):
-    # Local comparison only. A URL in a human post is never a fetch target.
+    # Local comparison only. Fetches must use the actual post body.
     try:
         url = urlsplit(value)
         if url.scheme not in ('http', 'https') or not url.hostname or url.username is not None:
@@ -138,8 +157,7 @@ def _index_links(db, post, body, created, opening, source_url=None, headline=Non
     if source_url:
         keys = {_source_key(source_url)}
     else:
-        urls = re.findall(r'https?://[^\s<>"「」『』]+', body, re.I)
-        keys = {_source_key(url.rstrip('。、）)')) for url in urls[:5]}
+        keys = {_source_key(url) for url in islice(post_links(body), 5)}
     db.executemany(
         'INSERT INTO news_links VALUES(?,?,?,?,?)',
         [(post, key, headline, created, opening) for key in keys if key],
@@ -476,6 +494,20 @@ class Store:
             thread = _thread(db, thread_id)
             rows = db.execute(f'SELECT {POST} FROM posts p WHERE thread_id=? ORDER BY number', (thread_id,))
             return {'thread': thread, 'posts': _records(rows)}
+
+    def post_link(self, thread_id: int, number: int) -> str | None:
+        """Resolve an existing post, never a URL copied from a prompt or a truncated excerpt."""
+        if type(thread_id) is not int or not 0 < thread_id < 2**63:
+            return None
+        if type(number) is not int or not 0 < number <= CAP:
+            return None
+        with self._session() as db:
+            row = db.execute(
+                'SELECT p.body FROM posts p JOIN threads t ON t.id=p.thread_id '
+                'WHERE p.thread_id=? AND p.number=? AND p.deleted=0 AND t.closed=0',
+                (thread_id, number),
+            ).fetchone()
+        return next(post_links(row['body']), None) if row else None
 
     def read(self, thread_id, resident_id, after=0):
         with self._session() as db:

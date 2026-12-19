@@ -13,7 +13,7 @@ from lxml import etree
 
 from open_webui.retrieval.web.utils import is_identity_encoding
 from open_webui.utils.misc import is_host_allowed
-from open_webui.utils.vault_fetch import PublicOnly
+from open_webui.utils.vault_fetch import PublicOnly, validate_addresses
 from open_webui.utils.vault_fetch import target as public_target
 
 _JST = dt.timezone(dt.timedelta(hours=9))
@@ -27,17 +27,26 @@ _FEEDS = {
 }
 _XML = {'application/xml', 'application/rdf+xml', 'application/rss+xml', 'text/xml'}
 _HTML = {'text/html', 'application/xhtml+xml'}
+_CREDENTIALS = {'auth', 'authorization', 'jwt', 'key', 'passwd', 'pwd', 'session', 'sessionid', 'sig'}
 _cache = {}
 _recent = {}
 
 
 def target(value, previous=None):
     url = public_target(value, previous)
-    if any(
-        key.casefold() in {'password', 'token', 'access_token', 'api_key', 'apikey', 'x-amz-signature'}
-        for key in url.query
-    ):
-        raise ValueError('Credentialed article')
+    host = url.raw_host.rstrip('.').lower()
+    # Check literals and local names before DNS. The connector checks the actual
+    # resolved addresses and locally attached networks again on every hop.
+    if ':' in host or host.rsplit('.', 1)[-1].isdigit():
+        validate_addresses(host, [host], [])
+    elif '.' not in host or host.endswith(('.local', '.localhost', '.localdomain', '.lan', '.internal', '.arpa')):
+        raise ValueError('Local article')
+    for key in url.query:
+        name = key.casefold().replace('-', '').replace('_', '')
+        if name in _CREDENTIALS or name.endswith(
+            ('token', 'signature', 'password', 'secret', 'credential', 'apikey', 'accesskey', 'authkey')
+        ):
+            raise ValueError('Credentialed article')
     return url
 
 

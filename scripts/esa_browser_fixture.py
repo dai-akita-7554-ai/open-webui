@@ -54,7 +54,7 @@ def start():
             text = ['PUBLIC_SAMPLE_42', 'FOLLOW_UP_SAMPLE', 'VERIFIED_SAMPLE'][int(name)]
         return dict(title='Public', text=text, url=url)
 
-    # The simulated resident always chooses a manual search when permitted.
+    # Simulate a manual search and a later visit to the published article.
     profiles = minds.profiles
 
     def residents():
@@ -65,9 +65,16 @@ def start():
         source = dict(title='Public', text='PUBLIC_SAMPLE_42', url='https://example.invalid/0', full=True)
         return dict(items=[source], pages=1, queries=1, failed=False)
 
+    async def read_link(url):
+        if url != 'https://example.invalid/0':
+            return dict(items=[], pages=0, queries=0, failed=True)
+        article = dict(title='時計の仕組み', text='POSTED_PAGE_DETAIL 振り子式の時計', url=url, full=True)
+        return dict(items=[article], pages=1, queries=0, failed=False)
+
     minds.profiles = residents
     news.consider = lambda profile: False
     bbs_web.lookup = lookup
+    bbs_web.read_link = read_link
     middleware.process_web_search = web
     vault_web.provider = queries
     vault_fetch.fetch_one = page

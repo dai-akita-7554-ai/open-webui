@@ -75,6 +75,7 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(b.context(1)['memory'][0]['id'], 1)
         self.assertEqual(b.context(1)['replies'][0]['id'], 2)
         self.assertEqual(b.known_sources([url]), {url})
+        self.assertEqual(b.post_link(1, 1), url)
         self.assertEqual(b.search('新発見')[0]['number'], 2)
         self.assertEqual(b.search('軌道', ONE)[0]['body'], url)
         with closing(sqlite3.connect(b.path)) as db:
@@ -147,6 +148,44 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(b.known_sources([url, variant, other]), {other})
         self.assertIsNone(b.read(1, 2)['opening'])
         b.post(None, '新情報', '', variant, ONE, 2, source_url=variant, source_title=title)
+
+    def test_post_links_follow_visible_punctuation_and_never_use_partial_urls(self):
+        first = 'https://example.invalid/記事?a=1&b=2#原文'
+        second = 'http://other.invalid/news'
+        standalone = 'https://example.invalid/news?q=a)!'
+        body = f'>>1\nソース「{first}」。\n({second}).\n出典\n{standalone}'
+        self.assertEqual(list(store.post_links(body)), [first, second, standalone])
+        self.assertEqual(list(store.post_links(f'参照{second}、結論はこちら。')), [second])
+        self.assertEqual(list(store.post_links(f'{first}(a) 参照')), [first + '(a)'])
+        limit = second.ljust(2048, 'x')
+        self.assertEqual(list(store.post_links(f'{limit}x {limit}')), [limit])
+        bad = (
+            'ftp://example.invalid //example.invalid xhttps://example.invalid https:///bad '
+            'https://[broken https://bad\\path https://example.invalid/\u202etxt '
+            'https://name@example.invalid https://:pass@example.invalid https://example.invalid:99999'
+        )
+        self.assertEqual(list(store.post_links(bad)), [])
+
+    def test_post_link_resolves_only_that_live_post_body(self):
+        b = self.board
+        human = 'https://example.invalid/article'
+        ai = 'https://other.invalid/report'
+        b.post(None, ai, ai, '本文にリンクなし', ONE)
+        b.post(None, '別のスレ', '', human, TWO)
+        b.post(1, '', '', '>>1\n' + ai, ONE, 1, source_url=ai)
+        b.post(2, '', '', '長' * 605 + f'\n{human} {ai}', TWO)
+        self.assertIsNone(b.post_link(1, 1))
+        self.assertEqual(b.post_link(2, 1), human)
+        self.assertEqual(b.post_link(1, 2), ai)
+        self.assertEqual(b.post_link(2, 2), human)
+        for invalid in (None, True, 1.0, '1', ai, 0, -1, 3, 2**63):
+            self.assertIsNone(b.post_link(invalid, 2))
+            self.assertIsNone(b.post_link(2, invalid))
+        b.delete(3)
+        b.close(2)
+        self.assertIsNone(b.post_link(1, 2))
+        self.assertIsNone(b.post_link(2, 1))
+        self.assertIsNone(b.post_link(2, 2))
 
     def test_human_news_and_earlier_threads_do_not_reveal_authorship(self):
         b = self.board

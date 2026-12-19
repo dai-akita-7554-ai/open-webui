@@ -11,6 +11,7 @@ import re
 import unicodedata
 
 from open_webui.bbs import DraftError, news
+from open_webui.bbs.store import post_links
 
 # Cohort sizes, temperature bounds and top-p bounds. These are population
 # proportions, not quotas for posts or choices made on individual visits.
@@ -163,6 +164,7 @@ def _posts(rows):
             'number': post['number'],
             'name': post['name'],
             'body': post['body'][:600] + ('…' if len(post['body']) > 600 else ''),
+            'has_link': next(post_links(post['body']), None) is not None,
             'created': _date(post['created']),
             'mine': post.get('mine', False),
         }
@@ -251,6 +253,8 @@ async def _plan(view, profile, complete, web, finish):
     known, writable, targets = _targets(view)
     choices = _choices(view, known, writable, targets, web, finish)
     instruction = _instruction(view, profile, choices, known, writable)
+    if web and targets:
+        instruction += '\nリンク付きの投稿（has_link）に返信すると、書く前にそのリンク先の本文取得を試みる。'
     fields = {
         'action': {'type': 'string', 'enum': choices},
         'thread_id': _INTEGER,
@@ -370,9 +374,7 @@ def _draft_schema(view, target):
     return sources, fresh, article, schema
 
 
-async def _write(view, profile, target, sampling, complete):
-    sources, fresh, article, schema = _draft_schema(view, target)
-    length = profile['length'] if random.random() < 0.8 else random.choices(_LENGTHS, _SHARES)[0]
+def _writing_instruction(length, target, sources, article):
     low = 1 if length == 15 else _LENGTHS[_LENGTHS.index(length) - 1] + 1
     header = (
         '既存のスレと異なる話題を立てる。自分の関心から新しい題名を考え、title に120字以内で書く。'
@@ -384,6 +386,7 @@ async def _write(view, profile, target, sampling, complete):
         f'body に自然な日本語で、{low}～{length}字を目安に一件だけ書く。'
         '宛先や名前、レス番号、操作は本文に含めない。返信では指定された相手の発言に応じる。'
         '個人情報、URLや出典の番号は自分で書かない。Webで確認したと言えるのは資料の sources にある内容だけ。'
+        '投稿にURLがあっても本文を取得できなければ、読んだふりをしない。'
     )
     if sources:
         instruction += (
@@ -394,6 +397,18 @@ async def _write(view, profile, target, sampling, complete):
             instruction += '新着記事を一つ選び、何が起きたか正確に短く紹介する。事実と感想を区別する。'
         else:
             instruction += '使わない場合は source を0にする。'
+        if target['thread_id']:
+            instruction += (
+                '記事を使うなら、相手の発言や話題とどう関係するかを具体的に一言添える。'
+                '関係が薄ければ source は0。link は投稿済みのリンク先なので貼り直さない。'
+            )
+    return instruction
+
+
+async def _write(view, profile, target, sampling, complete):
+    sources, fresh, article, schema = _draft_schema(view, target)
+    length = profile['length'] if random.random() < 0.8 else random.choices(_LENGTHS, _SHARES)[0]
+    instruction = _writing_instruction(length, target, sources, article)
     for attempt in range(2):
         messages = _messages(profile, instruction, {**view, '投稿先': target})
         params = {**_params(), **sampling, 'max_tokens': 180 + length * 2, 'presence_penalty': 1.5}
@@ -408,7 +423,10 @@ async def _write(view, profile, target, sampling, complete):
             draft = _validate_post(data, target, bool(selected))
             if selected:
                 source = sources[selected - 1]
-                news.cite(draft, profile, source, source in fresh, target['number'])
+                if source.get('shared'):
+                    draft['used_web'] = True
+                else:
+                    news.cite(draft, profile, source, source in fresh)
             if draft['title'] and any(t['title'] == draft['title'] for t in view['最近']):
                 raise DraftError('Repeated thread')
             return draft
@@ -464,6 +482,8 @@ async def act(context: dict, complete, tool, web: bool) -> dict | None:
             if not await _ready(view, action, thread, tool):
                 return None
             target = {'thread_id': None if action == 'new' else thread, 'number': number if action == 'reply' else 0}
+            if web and target['thread_id']:
+                await _read_link(view, target, tool)
             return await _write(view, profile, target, sampling, complete)
         args = _arguments(action, thread, number, query)
         op = 'search' if action == 'semantic' else action
@@ -476,6 +496,36 @@ async def act(context: dict, complete, tool, web: bool) -> dict | None:
         view['資料'].append({'action': action, **args, **_evidence(action, result)})
         # Keep the prompt bounded independently of the visit's wall-clock deadline.
         view['資料'] = view['資料'][-4:]
+
+
+async def _read_link(view, target, tool):
+    """Consult one published link only after choosing a destination, before drafting."""
+    thread, reply = target['thread_id'], target['number']
+    posts = view['自分への新着返信'] + view['記事のあるスレ'] + view['自分の投稿']
+    for item in view['資料']:
+        posts.extend(item.get('opening', []))
+        posts.extend(item.get('posts', []))
+    linked = {p['number'] for p in posts if p['thread_id'] == thread and p['has_link']}
+    # A direct reply takes priority, then the opening article. Only an unaddressed
+    # post can use another link from the current discussion.
+    if reply in linked:
+        number = reply
+    elif 1 in linked:
+        number = 1
+    else:
+        number = 0 if reply else max(linked, default=0)
+    if not number:
+        return
+    args = dict(thread_id=thread, number=number)
+    result = await tool('link', args)
+    item = {'action': 'link', **args, **_evidence('web', result)}
+    view['資料'].append(item)
+    # Never echo the link back, even if a separate search also found the page.
+    shared = {row['url'] for row in item.get('sources', [])}
+    shared.add(result.get('posted_url'))
+    for source in news.cited_sources(view):
+        if source['url'] in shared:
+            source['shared'] = True
 
 
 async def _ready(view, action, thread, tool):
