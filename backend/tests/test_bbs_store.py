@@ -1,5 +1,6 @@
 """All tests use temporary private databases and synthetic post/vector data."""
 
+import json
 import sqlite3
 import struct
 import tempfile
@@ -44,6 +45,160 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(restored.search('科学', ONE)[0]['number'], 1)
         self.assertEqual(restored.stats()['residents'], 2)
         self.assertTrue(b.thread(1)['posts'][0]['deleted'])
+
+    def test_original_population_upgrades_atomically_once_and_preserves_history(self):
+        b = store.Store(self.board.path.parent / 'v1.sqlite3')
+        old = [dict(voice=f'original-{i}', interest='宇宙', frequency=0.8, mood=[0.2, 0.9]) for i in range(100)]
+        b.init(old)
+        b.configure(True, False, 42)
+        url = 'https://example.invalid/science'
+        b.post(None, '軌道', '', url, ONE, 1, mark=(0, old[0]))
+        b.post(1, '', '', '>>1 新発見', TWO)
+        # The original v1 schema has neither the link index nor the web counts.
+        with closing(sqlite3.connect(b.path)) as db:
+            db.executescript('DROP TRIGGER forget_links; DROP TABLE news_links; DROP TABLE web_minutes;')
+            originals = db.execute('SELECT * FROM vectors ORDER BY post').fetchall()
+        new = [dict(voice='replacement', frequency=1.2, mood=[1, 1], role='ordinary', web_rate=0.2)] * 150
+        with self.assertRaises(ValueError):
+            b.init([*new[:-1], dict(new[-1], frequency=-1)])
+        with closing(sqlite3.connect(b.path)) as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM residents').fetchone(), (100,))
+            self.assertEqual(json.loads(db.execute('SELECT profile FROM residents WHERE id=1').fetchone()[0]), old[0])
+            self.assertIsNone(db.execute("SELECT 1 FROM sqlite_schema WHERE name='news_links'").fetchone())
+        b.init(new)
+        b.init([dict(p, web_rate=0.8) for p in new])
+        b.init(old)
+        self.assertEqual(b.settings(), dict(enabled=True, web=False, interval=42))
+        self.assertEqual(b.stats()['residents'], 150)
+        self.assertEqual(b.context(1)['profile'], dict(old[0], role='ordinary', web_rate=0.2))
+        self.assertEqual(b.context(150)['profile'], new[-1])
+        self.assertEqual(b.context(1)['memory'][0]['id'], 1)
+        self.assertEqual(b.context(1)['replies'][0]['id'], 2)
+        self.assertEqual(b.known_sources([url]), {url})
+        self.assertEqual(b.search('新発見')[0]['number'], 2)
+        self.assertEqual(b.search('軌道', ONE)[0]['body'], url)
+        with closing(sqlite3.connect(b.path)) as db:
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 1)
+            self.assertEqual(db.execute('PRAGMA foreign_key_check').fetchall(), [])
+            self.assertEqual(db.execute('SELECT frequency, turn FROM residents WHERE id=1').fetchone(), (0.8, 1))
+            self.assertEqual(db.execute('SELECT * FROM vectors ORDER BY post').fetchall(), originals)
+        self.board.init(new)
+        self.assertEqual(self.board.stats()['residents'], 2)
+
+    def test_web_counts_are_rolling_private_and_commit_with_posts(self):
+        b = self.board
+        now = 1_750_000_000
+        empty = dict(visits=0, searches=0, successes=0, failures=0, pages=0, used=0, links=0)
+        url = 'https://example.invalid/post'
+        with patch.object(store.time, 'time', return_value=now):
+            self.assertEqual(b.stats()['web24'], empty)
+            b.count_web(visits=3, searches=2, successes=1, failures=1)
+            b.count_web(pages=3, searches=1, successes=1)
+            for bad in [dict(query='非公開'), dict(pages=-1), dict(searches=1.1)]:
+                with self.assertRaises(ValueError):
+                    b.count_web(**bad)
+            with self.assertRaises(ValueError):
+                b.post(None, '中断', '', url, ONE, 1, source_url=url, guard=lambda: False)
+            self.assertFalse(b.known_sources([url]))
+            b.post(None, '記事', '', url, ONE, 1, used_web=True, source_url=url)
+            b.post(1, '', '', '要約だけ', ONE, 2, used_web=True)
+            b.post(1, '', '', '感想', TWO, 2)
+            b.post(1, '', '', url, TWO)
+            b.delete(1)
+            self.assertNotIn('web24', b.activity())
+            self.assertNotIn('web24', b.context(2))
+            totals = dict(visits=3, searches=3, successes=2, failures=1, pages=3, used=2, links=1)
+            self.assertEqual(b.stats()['web24'], totals)
+        with patch.object(store.time, 'time', return_value=now + 86_340):
+            b.init(PEOPLE)
+            self.assertEqual(b.stats()['web24'], totals)
+        with patch.object(store.time, 'time', return_value=now + 86_400):
+            self.assertEqual(b.stats()['web24'], empty)
+            b.count_web(visits=1)
+            self.assertEqual(b.stats()['web24'], dict(empty, visits=1))
+            with closing(sqlite3.connect(b.path)) as db:
+                self.assertEqual(db.execute('SELECT count(*) FROM web_minutes').fetchone(), (1,))
+
+    def test_news_link_deduplication_and_moderation(self):
+        b = self.board
+        url = 'https://example.invalid/page?id=42&utm_source=test#top'
+        variant = 'https://EXAMPLE.invalid:443/page/?id=42'
+        other = 'https://example.invalid/page?id=43'
+        title = '共同研究チームが新たな小惑星の観測に世界で初めて成功'
+        with self.assertRaises(ValueError):
+            b.post(None, '捏造', '', '出典なし', ONE, 1, source_url=url)
+        b.post(None, 'ニュース', '', url, ONE, 1, source_url=url, source_title=title)
+        self.assertEqual(b.known_sources([url, variant, other]), {url, variant})
+        with self.assertRaises(store.DuplicateNews):
+            b.post(None, '続き', '', variant, ONE, 2, source_url=variant)
+        with self.assertRaises(store.DuplicateNews):
+            b.post(None, '別媒体', '', other, ONE, 2, source_url=other, source_title=title + '！速報')
+        self.assertFalse(b.known_sources([other]))
+        b.post(1, '', '', '続報\n' + other, TWO, 2, source_url=other, source_title=title)
+        self.assertEqual(b.stats()['web24']['links'], 2)
+        self.assertNotIn(title, str(b.context(1)))
+        with closing(sqlite3.connect(b.path)) as db:
+            key, fingerprint = db.execute('SELECT source,headline FROM news_links WHERE post=1').fetchone()
+            self.assertEqual((len(key), len(fingerprint)), (32, 128))
+            self.assertNotIn(url.encode(), key)
+        b.close(1)
+        self.assertEqual(b.context(1)['news'], [])
+        b.delete(1)
+        self.assertEqual(b.known_sources([url, variant, other]), {other})
+        self.assertIsNone(b.read(1, 2)['opening'])
+        b.post(None, '新情報', '', variant, ONE, 2, source_url=variant, source_title=title)
+
+    def test_human_news_and_earlier_threads_do_not_reveal_authorship(self):
+        b = self.board
+        url = 'https://example.invalid/human'
+        now = 1_750_000_000
+        with patch.object(store.time, 'time', return_value=now):
+            b.mark(1, 0, dict(PEOPLE[0], role='verify'))
+            b.post(None, '話題', '', '最初の記事\n' + url, ONE)
+            b.post(None, '壊れたリンク', '', 'https://[broken', ONE)
+            for n in range(17):
+                b.post(1, '', '', str(n), TWO, 2)
+            self.assertEqual(b.known_sources([url]), {url})
+            self.assertEqual(len(b.context(1)['news']), 1)
+            item = b.context(1)['news'][0]
+            self.assertFalse(item['mine'])
+            self.assertNotIn('resident', item)
+            view = b.read(1, 1)
+            self.assertEqual(view['posts'][0]['number'], 4)
+            self.assertEqual(view['opening'], item)
+        with patch.object(store.time, 'time', return_value=now + 2 * 86_400):
+            self.assertEqual(b.context(1)['news'], [item])
+            self.assertEqual(b.context(2)['news'], [])
+        with patch.object(store.time, 'time', return_value=now + 8 * 86_400):
+            self.assertEqual(b.context(1)['news'], [])
+
+    def test_news_selection_uses_affinity_and_excludes_own_story(self):
+        b = store.Store(self.board.path.parent / 'pool.sqlite3')
+        b.init([PEOPLE[0], dict(role='reaction'), dict(role='verify'), PEOPLE[1]])
+        b.post(None, '科学の話', '', 'https://example.invalid/news', ONE, 2)
+        b.post(1, '', '', '>>1 おもしろい', TWO)
+        self.assertTrue(b.context(2)['news'][0]['mine'])
+        with patch.object(store.random, 'choices', side_effect=[[[1, 3]], [1]]) as choose:
+            self.assertEqual(b.choose(), 1)
+        first = choose.call_args_list[0]
+        self.assertEqual(first.kwargs['weights'], (40, 20, 15, 15, 10))
+        self.assertEqual(first.args[0][2], [1, 3])
+
+    def test_general_draw_adjusts_news_preference_without_changing_web_off(self):
+        b = store.Store(self.board.path.parent / 'weighted.sqlite3')
+        b.init([dict(role='news'), dict(role='ordinary')])
+
+        def weights(web):
+            with patch.object(store.random, 'choices', side_effect=[[[1, 2]], [1]]) as choose:
+                b.choose(web)
+                return choose.call_args.kwargs['weights']
+
+        self.assertEqual(weights(False), [1, 1])
+        self.assertGreater(weights(True)[0], 1)
+        url = 'https://example.invalid/synthetic'
+        b.post(None, '記事', '', url, ONE, 1, source_url=url)
+        self.assertLess(weights(True)[0], 1)
+        self.assertEqual(weights(False), [1, 1])
 
     def test_unrelated_database_and_future_schema_refused_without_modification(self):
         b = self.board

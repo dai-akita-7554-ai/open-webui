@@ -51,6 +51,7 @@ def target(value, previous=None):
         url.scheme not in ('http', 'https')
         or not url.raw_host
         or url.user is not None
+        or url.password is not None
         or url.port not in (80, 443)
         or '%' in url.raw_host
         or len(str(url)) > 4096

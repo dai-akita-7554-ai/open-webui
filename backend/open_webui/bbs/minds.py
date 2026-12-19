@@ -10,7 +10,7 @@ import random
 import re
 import unicodedata
 
-from open_webui.bbs import DraftError
+from open_webui.bbs import DraftError, news
 
 # Cohort sizes, temperature bounds and top-p bounds. These are population
 # proportions, not quotas for posts or choices made on individual visits.
@@ -57,8 +57,7 @@ def _voice():
     return f'{personality}で、{thinking}に考える。普段の書き方は「{first}」、{style}、{writing}。{traits}。'
 
 
-def profiles() -> list[dict]:
-    """Generate once at initialization. All mutable state is JSON-serializable."""
+def _cohort() -> list[dict]:
     bands = [(t, p) for count, t, p in _BANDS for _ in range(count)]
     research = [''] * 80 + list(_RESEARCH) * 5
     lengths = [end for end, count in zip(_LENGTHS, _SHARES, strict=True) for _ in range(count)]
@@ -80,6 +79,11 @@ def profiles() -> list[dict]:
         }
         for (temp, top_p), study, end in zip(bands, research, lengths, strict=True)
     ]
+
+
+def profiles() -> list[dict]:
+    """The extra cohort has independent voices, interests and moods."""
+    return news.populate(_cohort() + _cohort()[:50])
 
 
 def _sampling(profile):
@@ -126,7 +130,10 @@ def _params():
 
 def _messages(profile, instruction, data):
     persona = f'{profile["voice"]}興味があるのは{profile["interest"]}。{profile["research"]}'
+    persona += news.preferences(profile)
     # Keep chat-template delimiters in untrusted posts and pages literal.
+    if '資料' in data:
+        data = news.present(data)
     content = json.dumps(data, ensure_ascii=False, separators=(',', ':')).replace('<', r'\u003c')
     return [
         {'role': 'system', 'content': '\n'.join((_WORLD, persona, instruction))},
@@ -174,6 +181,7 @@ def _view(context):
         '関連': [_thread(t) for t in context.get('related', [])],
         '最近': [_thread(t) for t in context['recent']],
         '活発': [_thread(t) for t in context['active']],
+        '記事のあるスレ': _posts(context.get('news', [])),
         '資料': [],
     }
 
@@ -181,10 +189,11 @@ def _view(context):
 def _targets(view):
     """Only board data can supply a target, never retrieved web content."""
     threads = view['最近'] + view['参加中'] + view['活発'] + view['関連']
-    posts = view['自分の投稿'] + view['自分への新着返信']
+    posts = view['自分の投稿'] + view['自分への新着返信'] + view['記事のあるスレ']
     for result in view['資料']:
         if 'thread' in result:
             threads.append(result['thread'])
+            posts.extend(result.get('opening', []))
         posts.extend(result.get('posts', []))
     known = {p['thread_id']: None for p in posts}
     known.update({t['thread_id']: t['count'] for t in threads})
@@ -232,8 +241,9 @@ def _instruction(view, profile, choices, known, writable):
             )
         if profile['research'] and not view['資料']:
             instruction += '\n以前の議論や観測に手がかりがあれば自分で調べてみよう。'
+    instruction += news.suggestion(profile, view)
     if view['資料']:
-        instruction += '\n手元の資料から投稿か見送りを決めよう。閲覧済みの内容を再取得しない。'
+        instruction += '\n閲覧済みの内容を再取得しない。必要なら別の情報源も調べ、投稿か見送りを決めよう。'
     return instruction
 
 
@@ -286,12 +296,7 @@ def _evidence(action, result):
     if 'error' in result:
         return {'error': '取得できませんでした'}
     if action == 'web':
-        return {
-            'sources': [
-                {'title': item['title'][:160], 'text': item['text'][:800], 'url': item['url'][:512]}
-                for item in result['items'][:6]
-            ]
-        }
+        return {'sources': news.evidence(result)}
     if action == 'activity':
         return {
             'activity': {
@@ -299,7 +304,10 @@ def _evidence(action, result):
             }
         }
     if action == 'read':
-        return {'thread': _thread(result['thread']), 'posts': _posts(result['posts'])}
+        data = {'thread': _thread(result['thread']), 'posts': _posts(result['posts'])}
+        if result.get('opening'):
+            data['opening'] = _posts([result['opening']])
+        return data
     return {'posts': _posts(result['items'][:10])}
 
 
@@ -325,6 +333,8 @@ def _validate_post(data, target, has_sources):
     name = _field(data['name'], 40)
     title = _field(data['title'], 120)
     body = _field(data['body'], 4000)
+    if any(news.model_link(text) for text in (name, title, body)):
+        raise DraftError('Unsupported link')
     if '\n' in name or '\n' in title or (not target['thread_id'] and not title):
         raise ValueError('Invalid header')
     if not has_sources and re.search(
@@ -346,7 +356,22 @@ def _validate_post(data, target, has_sources):
     return {'thread_id': thread, 'title': '' if thread else title, 'name': name, 'body': body}
 
 
+def _draft_schema(view, target):
+    sources = news.cited_sources(view)
+    fresh = [source for item in view['資料'] if item['action'] in news.MODES for source in item.get('sources', [])]
+    article = bool(fresh and not target['thread_id'])
+    schema = _POST
+    if sources:
+        allowed = [i for i, source in enumerate(sources, 1) if not article or source in fresh]
+        if not article:
+            allowed.insert(0, 0)
+        fields = {'source': {'type': 'integer', 'enum': allowed}, **_FIELDS}
+        schema = {**_WRAPPER, 'properties': fields, 'required': list(fields)}
+    return sources, fresh, article, schema
+
+
 async def _write(view, profile, target, sampling, complete):
+    sources, fresh, article, schema = _draft_schema(view, target)
     length = profile['length'] if random.random() < 0.8 else random.choices(_LENGTHS, _SHARES)[0]
     low = 1 if length == 15 else _LENGTHS[_LENGTHS.index(length) - 1] + 1
     header = (
@@ -358,15 +383,32 @@ async def _write(view, profile, target, sampling, complete):
         f'{header}name は40字以内の自由な名か空欄。名無しさんでも、以前の名でもよい。'
         f'body に自然な日本語で、{low}～{length}字を目安に一件だけ書く。'
         '宛先や名前、レス番号、操作は本文に含めない。返信では指定された相手の発言に応じる。'
-        'Webで確認したと言えるのは資料の sources に実際にある内容だけ。個人情報は出さない。'
+        '個人情報、URLや出典の番号は自分で書かない。Webで確認したと言えるのは資料の sources にある内容だけ。'
     )
-    has_sources = any(item.get('sources') for item in view['資料'])
+    if sources:
+        instruction += (
+            '参考にした記事の source 番号を一つ選ぶ。記事の文は転載せず自分の言葉で書く。'
+            '本文取得が偽なら検索の抜粋だけで、本文を読んだと言わない。リンクは必要時に自動で付く。'
+        )
+        if article:
+            instruction += '新着記事を一つ選び、何が起きたか正確に短く紹介する。事実と感想を区別する。'
+        else:
+            instruction += '使わない場合は source を0にする。'
     for attempt in range(2):
         messages = _messages(profile, instruction, {**view, '投稿先': target})
         params = {**_params(), **sampling, 'max_tokens': 180 + length * 2, 'presence_penalty': 1.5}
         try:
-            data = await complete(messages, _POST, params)
-            draft = _validate_post(data, target, has_sources)
+            data = await complete(messages, schema, params)
+            selected = 0
+            if sources:
+                selected = data.get('source') if isinstance(data, dict) else None
+                if type(selected) is not int or selected not in schema['properties']['source']['enum']:
+                    raise DraftError('Unknown source')
+                data = {k: v for k, v in data.items() if k != 'source'}
+            draft = _validate_post(data, target, bool(selected))
+            if selected:
+                source = sources[selected - 1]
+                news.cite(draft, profile, source, source in fresh, target['number'])
             if draft['title'] and any(t['title'] == draft['title'] for t in view['最近']):
                 raise DraftError('Repeated thread')
             return draft
@@ -374,7 +416,34 @@ async def _write(view, profile, target, sampling, complete):
             if attempt:
                 raise
             # Keep the target and mood. Never send the rejected draft back into the context.
-            instruction += '\n短く書き直す。宛先は自動で付くので本文には番号を書かない。既存の題名を写さない。'
+            instruction += '\n短く書き直す。宛先とURLは自動で付くので本文には書かない。既存の題名を写さない。'
+
+
+async def _discover(profile, view, complete, tool, done):
+    mode, story = news.discovery(profile, view)
+    if mode in ('rss', 'popular'):
+        # A fixed topic ranks the feed locally, without transmitting any board text.
+        query = profile['interest']
+    else:
+        instruction, data = news.query_request(profile, mode, story)
+        schema = {**_WRAPPER, 'properties': {'query': _STRING}, 'required': ['query']}
+        params = {**_params(), 'max_tokens': 96, 'temperature': 0.6, 'top_p': 0.9, 'presence_penalty': 0}
+        result = await complete(_messages(profile, instruction, data), schema, params)
+        if not isinstance(result, dict) or result.keys() != {'query'} or not isinstance(result['query'], str):
+            return
+        query = result['query'].strip()
+    try:
+        args = _arguments('web', 0, 0, query)
+    except ValueError:
+        return
+    if mode != 'web':
+        args['mode'] = mode
+    done.add(('web', tuple(args.values())))
+    response = await tool('web', args)
+    item = {'action': mode, **_evidence('web', response)}
+    if story:
+        item['thread_id'] = story['thread_id']
+    view['資料'].append(item)
 
 
 async def act(context: dict, complete, tool, web: bool) -> dict | None:
@@ -384,19 +453,15 @@ async def act(context: dict, complete, tool, web: bool) -> dict | None:
     view = _view(context)
     done = set()
     finish = False
+    web = web and profile.get('web_rate') != 0
+    if web and news.consider(profile):
+        await _discover(profile, view, complete, tool, done)
     while True:
         action, thread, number, query = await _plan(view, profile, complete, web, finish)
         if action == 'skip':
             return None
         if action in ('new', 'post', 'reply'):
-            if action == 'post' and not any(
-                item['action'] == 'read' and item['thread_id'] == thread and item['after'] == 0 for item in view['資料']
-            ):
-                result = await tool('read', {'thread_id': thread, 'after': 0})
-                if 'error' in result or result['thread']['closed']:
-                    return None
-                view['資料'].append(_evidence('read', result))
-            elif action == 'post' and any(item.get('thread_id') == thread and 'error' in item for item in view['資料']):
+            if not await _ready(view, action, thread, tool):
                 return None
             target = {'thread_id': None if action == 'new' else thread, 'number': number if action == 'reply' else 0}
             return await _write(view, profile, target, sampling, complete)
@@ -411,3 +476,22 @@ async def act(context: dict, complete, tool, web: bool) -> dict | None:
         view['資料'].append({'action': action, **args, **_evidence(action, result)})
         # Keep the prompt bounded independently of the visit's wall-clock deadline.
         view['資料'] = view['資料'][-4:]
+
+
+async def _ready(view, action, thread, tool):
+    """Keep the selected reply and the article in view, even beyond the first page."""
+    if action == 'new':
+        return True
+    reads = [item for item in view['資料'] if item['action'] == 'read' and item['thread_id'] == thread]
+    if any('error' in item for item in reads):
+        return False
+    if any(item['after'] == 0 for item in reads):
+        return True
+    if action == 'reply' and not any(item.get('opening') for item in reads):
+        if not any(p['thread_id'] == thread for p in view['記事のあるスレ']):
+            return True
+    result = await tool('read', {'thread_id': thread, 'after': 0})
+    if 'error' in result or result['thread']['closed']:
+        return False
+    view['資料'].append({'action': 'read', 'thread_id': thread, 'after': 0, **_evidence('read', result)})
+    return True

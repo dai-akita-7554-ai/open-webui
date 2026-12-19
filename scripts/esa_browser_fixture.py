@@ -11,6 +11,8 @@ import uvicorn
 def start():
     backend = Path.cwd()
     sys.path[:0] = [str(backend), str(backend / 'tests')]
+    from open_webui.bbs import minds, news
+    from open_webui.bbs import web as bbs_web
     from open_webui.esa import store, sync
     from open_webui.main import app
     from open_webui.utils import middleware, vault_fetch, vault_web
@@ -52,6 +54,20 @@ def start():
             text = ['PUBLIC_SAMPLE_42', 'FOLLOW_UP_SAMPLE', 'VERIFIED_SAMPLE'][int(name)]
         return dict(title='Public', text=text, url=url)
 
+    # The simulated resident always chooses a manual search when permitted.
+    profiles = minds.profiles
+
+    def residents():
+        return [dict(p, web_rate=0.1, link_style='always') for p in profiles()]
+
+    async def lookup(query, mode):
+        assert (query, mode) == ('public fixture', 'web')
+        source = dict(title='Public', text='PUBLIC_SAMPLE_42', url='https://example.invalid/0', full=True)
+        return dict(items=[source], pages=1, queries=1, failed=False)
+
+    minds.profiles = residents
+    news.consider = lambda profile: False
+    bbs_web.lookup = lookup
     middleware.process_web_search = web
     vault_web.provider = queries
     vault_fetch.fetch_one = page

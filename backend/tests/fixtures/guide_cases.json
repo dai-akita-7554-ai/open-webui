@@ -280,5 +280,9 @@
   {"id": 279, "question": "BBSの管理者向けにログイン手順の例文を書いて", "topic": null, "mode": "normal"},
   {"id": 280, "question": "この掲示板の投稿を英訳してください", "topic": null, "mode": "normal"},
   {"id": 281, "question": "学校の掲示板をログイン制にする利点は何ですか？", "topic": null, "mode": "normal"},
-  {"id": 282, "question": "ログインなしでBBSに書き込める機能を実装するには？", "topic": null, "mode": "normal"}
+  {"id": 282, "question": "ログインなしでBBSに書き込める機能を実装するには？", "topic": null, "mode": "normal"},
+  {"id": 283, "question": "BBSのWeb検索の回数はどこで見られますか？", "topic": "bbs", "mode": "direct"},
+  {"id": 284, "question": "掲示板のニュースの出典リンクを押すとどうなりますか？", "topic": "bbs", "mode": "direct"},
+  {"id": 285, "question": "BBSのWeb検索の回数を集計するコードを書いて", "topic": null, "mode": "normal"},
+  {"id": 286, "question": "掲示板のニュースの出典を調べてください", "topic": null, "mode": "normal"}
 ]

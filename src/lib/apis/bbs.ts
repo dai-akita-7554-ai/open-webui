@@ -32,6 +32,15 @@ export type BoardAdmin = {
 	first: number | null;
 	last30: number;
 	last_error: string;
+	web24: {
+		visits: number;
+		searches: number;
+		successes: number;
+		failures: number;
+		pages: number;
+		used: number;
+		links: number;
+	};
 };
 
 export class LostSession extends Error {}

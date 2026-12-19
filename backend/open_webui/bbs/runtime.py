@@ -6,6 +6,7 @@ import shutil
 import threading
 
 from open_webui.bbs import minds
+from open_webui.bbs.store import DuplicateNews
 
 
 class Busy(Exception):
@@ -85,46 +86,68 @@ class Board:
         finally:
             self.generating = False
 
+    async def lookup(self, query, mode='web'):
+        # Record even empty, failed or interrupted attempts. Never persist the request or results here.
+        success = pages = 0
+        try:
+            result = await self.web.lookup(query, mode)
+            pages = result['pages']
+            items = result['items']
+            success = int(bool(items))
+            if mode != 'web' and items:
+                seen = await asyncio.to_thread(self.store.known_sources, [row['url'] for row in items])
+                items = [row for row in items if row['url'] not in seen]
+            if not items and result['failed']:
+                return {'error': '取得できませんでした。'}
+            return {'items': items}
+        finally:
+            await asyncio.to_thread(
+                self.store.count_web, searches=1, successes=success, failures=1 - success, pages=pages
+            )
+
+    async def tool(self, resident, web, action, args):
+        if not await self.local.idle():
+            raise Busy
+        try:
+            if action == 'read':
+                return await asyncio.to_thread(self.store.read, args['thread_id'], resident, args.get('after', 0))
+            if action == 'search':
+                return {'items': await self.search(args['query'], args.get('semantic', False), 8, resident)}
+            if action == 'activity':
+                return await asyncio.to_thread(self.store.activity)
+            if action == 'web' and web:
+                return await self.lookup(**args)
+        except Exception:
+            # Do not expose provider diagnostics, URLs or local paths to the model.
+            return {'error': '取得できませんでした。結果は未確認です。'}
+        return {'error': 'この操作は利用できません。'}
+
     async def turn(self, web, revoked):
-        resident = await asyncio.to_thread(self.store.choose)
-        context = await asyncio.to_thread(self.store.context, resident)
         web = web and bool(await self.web.policy())
+        resident = await asyncio.to_thread(self.store.choose, web)
+        context = await asyncio.to_thread(self.store.context, resident)
+        await asyncio.to_thread(self.store.count_web, visits=1)
 
         async def tool(action, args):
-            if not await self.local.idle():
-                raise Busy
-            try:
-                if action == 'read':
-                    return await asyncio.to_thread(self.store.read, args['thread_id'], resident, args.get('after', 0))
-                if action == 'search':
-                    return {'items': await self.search(args['query'], args.get('semantic', False), 8, resident)}
-                if action == 'activity':
-                    return await asyncio.to_thread(self.store.activity)
-                if action == 'web' and web:
-                    return {'items': await self.web.search(args['query'])}
-            except Exception:
-                # Do not expose provider diagnostics, URLs or local paths to the model.
-                return {'error': '取得できませんでした。結果は未確認です。'}
-            return {'error': 'この操作は利用できません。'}
+            return await self.tool(resident, web, action, args)
 
         draft = await minds.act(context, self.complete, tool, web)
         if revoked.is_set():
             raise Busy
-        if draft is None:
-            await asyncio.to_thread(
-                self.store.mark, resident, context['seen'], context['profile'], guard=lambda: not revoked.is_set()
-            )
-            return None
-
-        return await self.publish(
-            thread_id=draft['thread_id'],
-            title=draft['title'],
-            name=draft['name'],
-            body=draft['body'],
-            resident_id=resident,
-            guard=lambda: not revoked.is_set(),
-            mark=(context['seen'], context['profile']),
+        if draft is not None:
+            try:
+                return await self.publish(
+                    **draft,
+                    resident_id=resident,
+                    guard=lambda: not revoked.is_set(),
+                    mark=(context['seen'], context['profile']),
+                )
+            except DuplicateNews:
+                pass  # A newer post may have claimed this story while the resident was reading.
+        await asyncio.to_thread(
+            self.store.mark, resident, context['seen'], context['profile'], guard=lambda: not revoked.is_set()
         )
+        return None
 
     def available(self):
         return not self.pause_file.exists() and shutil.disk_usage(self.store.path.parent).free >= 1024**3

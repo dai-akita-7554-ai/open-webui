@@ -4,6 +4,7 @@ No dependency on the chat ORM. All identities in this file belong to synthetic
 residents. Public posts are selected explicitly, never serialized with author rows.
 """
 
+import hashlib
 import json
 import math
 import random
@@ -11,9 +12,11 @@ import re
 import sqlite3
 import time
 import unicodedata
+import zlib
 from contextlib import closing, contextmanager
 from functools import lru_cache
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import numpy as np
 
@@ -51,9 +54,163 @@ CREATE TABLE IF NOT EXISTS bands (
 PRAGMA application_id=0x42425331;
 PRAGMA user_version=1;
 """
+# Additive indexes and counters only. Older v1 readers can still read/write the
+# board. The deletion trigger also clears derived data during a rollback.
+NEWS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS news_links (
+    post INTEGER REFERENCES posts, source BLOB, headline BLOB, created INTEGER, opening INTEGER,
+    PRIMARY KEY(post,source)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS news_source ON news_links(source);
+CREATE INDEX IF NOT EXISTS news_time ON news_links(created,post) WHERE opening=1;
+CREATE TRIGGER IF NOT EXISTS forget_links AFTER UPDATE OF deleted ON posts WHEN new.deleted=1
+BEGIN
+    DELETE FROM news_links WHERE post=new.id;
+END;
+CREATE TABLE IF NOT EXISTS web_minutes (
+    minute INTEGER PRIMARY KEY,
+    visits INTEGER, searches INTEGER, successes INTEGER, failures INTEGER, pages INTEGER, used INTEGER, links INTEGER
+);
+"""
+WEB_COUNTS = ('visits', 'searches', 'successes', 'failures', 'pages', 'used', 'links')
+DAY = 86400
 POST = 'p.id, p.thread_id, p.number, p.name, p.body, p.created, p.deleted'
 THREAD = 't.id, t.title, t.updated, t.count, t.closed'
 MINE = 'EXISTS (SELECT 1 FROM authors a WHERE a.post=p.id AND a.resident=?) AS mine'
+
+
+class DuplicateNews(ValueError):
+    """An article is already on the board. The resident can pass this turn."""
+
+
+def _count_web(db, now, increments):
+    if increments.keys() - set(WEB_COUNTS) or any(type(n) is not int or n < 0 for n in increments.values()):
+        raise ValueError('Invalid web counters')
+    minute = now // 60
+    db.execute('DELETE FROM web_minutes WHERE minute<=?', (minute - 1440,))
+    db.execute(
+        'INSERT INTO web_minutes VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(minute) DO UPDATE SET '
+        + ','.join(f'{key}={key}+excluded.{key}' for key in WEB_COUNTS),
+        (minute, *(increments.get(key, 0) for key in WEB_COUNTS)),
+    )
+
+
+def _web24(db):
+    minute = int(time.time()) // 60
+    totals = ','.join(f'COALESCE(SUM({key}),0) AS {key}' for key in WEB_COUNTS)
+    return dict(
+        db.execute(f'SELECT {totals} FROM web_minutes WHERE minute>? AND minute<=?', (minute - 1440, minute)).fetchone()
+    )
+
+
+def _source_key(value):
+    # Local comparison only. A URL in a human post is never a fetch target.
+    try:
+        url = urlsplit(value)
+        if url.scheme not in ('http', 'https') or not url.hostname or url.username is not None:
+            return None
+        port = url.port
+    except ValueError:
+        return None
+    query = sorted(
+        param for param in url.query.split('&') if param and not param.lower().startswith(('utm_', 'fbclid=', 'gclid='))
+    )
+    key = [url.hostname, port if port not in (80, 443) else None, url.path.rstrip('/'), query]
+    return hashlib.sha256(json.dumps(key).encode()).digest()
+
+
+def _headline(title):
+    # Compare character bigrams without retaining an unpublished headline.
+    text = re.sub(r'[\W_]', '', unicodedata.normalize('NFKC', title).casefold())
+    bits = 0
+    for i in range(len(text) - 1):
+        bits |= 1 << (zlib.crc32(text[i : i + 2].encode()) % 1024)
+    return bits.to_bytes(128, 'little')
+
+
+def _similar(one, two):
+    left, right = int.from_bytes(one, 'little'), int.from_bytes(two, 'little')
+    size = left.bit_count() + right.bit_count()
+    return size >= 20 and 2 * (left & right).bit_count() >= 0.82 * size
+
+
+def _index_links(db, post, body, created, opening, source_url=None, headline=None):
+    if source_url:
+        keys = {_source_key(source_url)}
+    else:
+        urls = re.findall(r'https?://[^\s<>"「」『』]+', body, re.I)
+        keys = {_source_key(url.rstrip('。、）)')) for url in urls[:5]}
+    db.executemany(
+        'INSERT INTO news_links VALUES(?,?,?,?,?)',
+        [(post, key, headline, created, opening) for key in keys if key],
+    )
+
+
+def _check_source(db, source_url, source_title, title, body, resident_id, now):
+    if not source_url:
+        return None
+    key = _source_key(source_url)
+    if not key or resident_id is None or source_url not in body:
+        raise ValueError('Invalid source')
+    if not title:
+        return None
+    if db.execute('SELECT 1 FROM news_links WHERE source=? LIMIT 1', (key,)).fetchone():
+        raise DuplicateNews('Repeated source')
+    headline = _headline(source_title or title)
+    recent = db.execute(
+        'SELECT n.headline,t.title FROM news_links n JOIN posts p ON p.id=n.post JOIN threads t ON t.id=p.thread_id '
+        'WHERE n.opening=1 AND n.created>=? ORDER BY n.created DESC LIMIT 200',
+        (now - DAY,),
+    )
+    if any(_similar(headline, row[0] or _headline(row[1])) for row in recent):
+        raise DuplicateNews('Repeated news')
+    return headline
+
+
+def _news(db, resident_id=None, *, earlier=False):
+    now = int(time.time())
+    start, end, limit = (now - 7 * DAY, now - DAY, 1) if earlier else (now - DAY, now + 1, 5)
+    # Bound the candidate set even if many stories have been closed.
+    rows = db.execute(
+        f'SELECT {POST},t.title,a.resident FROM posts p JOIN threads t ON t.id=p.thread_id '
+        'LEFT JOIN authors a ON a.post=p.id WHERE p.id IN (SELECT post FROM news_links '
+        'WHERE opening=1 AND created>=? AND created<? ORDER BY created DESC,post DESC LIMIT 100) '
+        'AND p.deleted=0 AND t.closed=0 ORDER BY p.id DESC LIMIT ?',
+        (start, end, limit),
+    )
+    posts = _records(rows)
+    if resident_id is not None:
+        for post in posts:
+            post['mine'] = post.pop('resident') == resident_id
+    return posts
+
+
+def _interested(rows, stories):
+    articles = [(s['resident'], (s['title'] + s['body']).casefold()) for s in stories]
+    interested = set()
+    if not articles:
+        return interested
+    for row in rows:
+        profile = json.loads(row['profile'])
+        topics = profile.get('interest', '').casefold().split('・')
+        for author, article in articles:
+            if author == row['id']:
+                continue
+            if profile.get('role') in ('reaction', 'verify') or any(t and t in article for t in topics):
+                interested.add(row['id'])
+                break
+    return interested
+
+
+def _news_weight(db):
+    # Use linked openings as a proxy. Bias only the general draw, never require a story.
+    total, linked = db.execute(
+        'SELECT COUNT(*),COUNT(n.post) FROM (SELECT id FROM threads ORDER BY id DESC LIMIT 30) t '
+        'JOIN posts p ON p.thread_id=t.id AND p.number=1 AND p.deleted=0 '
+        'JOIN authors a ON a.post=p.id LEFT JOIN news_links n ON n.post=p.id AND n.headline IS NOT NULL'
+    ).fetchone()
+    share = linked / total if total else 0
+    return max(0.5, 1 + 6 * (0.3 - share))
 
 
 def _records(rows):
@@ -145,6 +302,27 @@ def _frequency(profile):
     if not math.isfinite(frequency) or frequency <= 0:
         raise ValueError('Invalid frequency')
     return frequency
+
+
+def _init_residents(db, profiles):
+    # Only the original full population needs upgrading. A restarted worker
+    # must not append a second cohort or replace anyone's memories or mood.
+    profiles = list(profiles)
+    existing = db.execute('SELECT id,profile FROM residents ORDER BY id').fetchall()
+    if len(existing) == 100 and len(profiles) == 150:
+        for (resident_id, saved), defaults in zip(existing, profiles):
+            profile = {**defaults, **json.loads(saved)}
+            db.execute(
+                'UPDATE residents SET profile=? WHERE id=?',
+                (json.dumps(profile, ensure_ascii=False), resident_id),
+            )
+        profiles = profiles[len(existing) :]
+    elif existing:
+        return
+    db.executemany(
+        'INSERT INTO residents(profile,frequency) VALUES (?,?)',
+        [(json.dumps(p, ensure_ascii=False), _frequency(p)) for p in profiles],
+    )
 
 
 def _mark(db, resident_id, seen, profile):
@@ -246,15 +424,16 @@ class Store:
             elif version != 1 or application != 0x42425331:
                 raise ValueError('Unknown BBS schema')
             db.execute('PRAGMA journal_mode=WAL')
-            if version == 0:
-                db.executescript('BEGIN IMMEDIATE;\n' + SCHEMA)
-            else:
-                db.execute('BEGIN IMMEDIATE')
-            if not db.execute('SELECT 1 FROM residents LIMIT 1').fetchone():
-                db.executemany(
-                    'INSERT INTO residents(profile,frequency) VALUES (?,?)',
-                    [(json.dumps(p, ensure_ascii=False), _frequency(p)) for p in profiles],
-                )
+            db.executescript('BEGIN IMMEDIATE;\n' + (SCHEMA if version == 0 else '') + NEWS_SCHEMA)
+            _init_residents(db, profiles)
+            # Also cover posts written by the old version during a rollback.
+            start = db.execute('SELECT COALESCE(MAX(post),0) FROM news_links').fetchone()[0]
+            for post, body, created, opening in db.execute(
+                'SELECT id,body,created,number=1 FROM posts WHERE id>? AND deleted=0 '
+                "AND (body LIKE '%http://%' OR body LIKE '%https://%')",
+                (start,),
+            ):
+                _index_links(db, post, body, created, opening)
 
     def rebuild_indexes(self):
         """Offline maintenance for a private copy. Do not regenerate or rewrite the original embeddings."""
@@ -307,7 +486,19 @@ class Store:
                 (resident_id, thread_id, after),
             )
             posts = _records(rows)
-            return {'thread': thread, 'posts': posts if after else posts[::-1]}
+            opening = _records(
+                db.execute(
+                    f'SELECT {POST},t.title,{MINE} FROM posts p JOIN threads t ON t.id=p.thread_id '
+                    'WHERE p.thread_id=? AND p.number=1 AND p.deleted=0 AND EXISTS '
+                    '(SELECT 1 FROM news_links WHERE post=p.id)',
+                    (resident_id, thread_id),
+                )
+            )
+            return {
+                'thread': thread,
+                'posts': posts if after else posts[::-1],
+                'opening': opening[0] if opening else None,
+            }
 
     def search(self, query, vector=None, limit=50, resident_id=None):
         query = _field(query, 256)
@@ -335,7 +526,29 @@ class Store:
             results = {item['id']: item for item in _records(rows)}
             return [results[key] for key in ids]
 
-    def post(self, thread_id, title, name, body, vector, resident_id=None, guard=None, mark=None):
+    def known_sources(self, urls):
+        with self._session() as db:
+            return {
+                url
+                for url in urls
+                if db.execute('SELECT 1 FROM news_links WHERE source=? LIMIT 1', (_source_key(url),)).fetchone()
+            }
+
+    def post(
+        self,
+        thread_id,
+        title,
+        name,
+        body,
+        vector,
+        resident_id=None,
+        guard=None,
+        mark=None,
+        *,
+        used_web=False,
+        source_url=None,
+        source_title=None,
+    ):
         title = _field(title, 120)
         name = _field(name, 40) or '名無しさん'
         body = _field(body, 4000, multiline=True)
@@ -344,12 +557,13 @@ class Store:
         with self._session(write=True) as db:
             dims = db.execute('SELECT dimensions FROM settings').fetchone()[0]
             values = _vector(vector, dims)
+            now = int(time.time())
+            headline = _check_source(db, source_url, source_title, title, body, resident_id, now)
             if resident_id is not None:
                 _reject_repeat(db, thread_id, title, body)
             if not dims:
                 db.execute('UPDATE settings SET dimensions=?', (values.size,))
             targets = _anchors(db, thread_id, body)
-            now = int(time.time())
             if thread_id is None:
                 thread_id = db.execute('INSERT INTO threads(title) VALUES (?)', (title,)).lastrowid
                 number = 1
@@ -368,6 +582,9 @@ class Store:
             )
             if resident_id is not None:
                 db.execute('INSERT INTO authors VALUES(?,?)', (post, resident_id))
+                if used_web or source_url:
+                    _count_web(db, now, {'used': 1, 'links': int(bool(source_url))})
+            _index_links(db, post, body, now, number == 1, source_url, headline)
             db.executemany(
                 'INSERT INTO replies VALUES(?,?,(SELECT resident FROM authors WHERE post=? AND resident IS NOT ?))',
                 [(parent, post, parent, resident_id) for parent in targets],
@@ -425,9 +642,9 @@ class Store:
         with self._session(write=True) as db:
             db.execute('UPDATE settings SET enabled=?,web=?,interval=?', (enabled, web, interval))
 
-    def choose(self):
+    def choose(self, web=False):
         with self._session() as db:
-            rows = db.execute('SELECT id,frequency,turn FROM residents ORDER BY turn,id').fetchall()
+            rows = db.execute('SELECT id,frequency,turn,profile FROM residents ORDER BY turn,id').fetchall()
             if not rows:
                 raise LookupError('No residents')
             waiting = {r[0] for r in db.execute('SELECT DISTINCT recipient FROM replies WHERE recipient IS NOT NULL')}
@@ -442,10 +659,16 @@ class Store:
             if len(pool) > 1 and rows[-1]['turn']:
                 pool.pop(rows[-1]['id'])
             quiet = set(list(pool)[: max(1, len(pool) // 10)])
-            groups = [(waiting, 45), (active, 25), (set(pool), 20), (quiet, 10)]
+            interested = _interested(rows, _news(db))
+            groups = [(waiting, 40), (active, 20), (interested, 15), (set(pool), 15), (quiet, 10)]
             choices = [(sorted(pool.keys() & keys), weight) for keys, weight in groups if pool.keys() & keys]
             options, weights = zip(*choices, strict=True)
             group = random.choices(options, weights=weights)[0]
+            if web and len(group) == len(pool):
+                weight = _news_weight(db)
+                for row in rows:
+                    if row['id'] in pool and json.loads(row['profile']).get('role') == 'news':
+                        pool[row['id']] *= weight
             return random.choices(group, weights=[pool[key] for key in group])[0]
 
     def context(self, resident_id):
@@ -479,8 +702,12 @@ class Store:
             recent = _records(db.execute(f'SELECT {THREAD} FROM threads t WHERE closed=0 ORDER BY bump DESC LIMIT 15'))
             seen = replies[0]['id'] if replies else db.execute('SELECT IFNULL(MAX(id),0) FROM posts').fetchone()[0]
             profile = json.loads(resident[0])
+            news = _news(db, resident_id)
+            if profile.get('role') in ('news', 'verify'):
+                news.extend(_news(db, resident_id, earlier=True))
             return dict(
                 profile=profile,
+                news=news,
                 seen=seen,
                 memory=memory,
                 replies=replies,
@@ -516,12 +743,17 @@ class Store:
             rows = db.execute('SELECT hour,posts FROM hours WHERE hour>? ORDER BY hour', (int(time.time()) - 86400,))
             return dict(result, hourly_24h=[dict(row) for row in rows])
 
+    def count_web(self, **increments):
+        with self._session(write=True) as db:
+            _count_web(db, int(time.time()), increments)
+
     def stats(self):
         with self._session() as db:
             result = self._counts(db)
             dims = db.execute('SELECT COALESCE(dimensions,0) FROM settings').fetchone()[0]
             return dict(
                 result,
+                web24=_web24(db),
                 db_bytes=db.execute('PRAGMA page_count').fetchone()[0] * db.execute('PRAGMA page_size').fetchone()[0],
                 vector_bytes=result['posts'] * dims * 4,
                 residents=db.execute('SELECT COUNT(*) FROM residents').fetchone()[0],

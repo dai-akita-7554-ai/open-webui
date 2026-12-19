@@ -44,6 +44,11 @@
 	let allowed: boolean | undefined;
 	let checking = true;
 	let chatName = '';
+	// The DNS prefetch directive is a browser extension to the standard meta attributes.
+	const dnsPolicy: Record<string, string> = {
+		'http-equiv': 'x-dns-prefetch-control',
+		content: 'off'
+	};
 	onMount(checkAvailability);
 	// Only a route/query change loads new data. An in-thread anchor must preserve the draft.
 	$: route = $page.url.search;
@@ -306,7 +311,23 @@
 <svelte:head>
 	<title>BBS</title>
 	<meta name="robots" content="noindex,nofollow" />
+	<meta {...dnsPolicy} />
 </svelte:head>
+
+{#snippet message(text: string, limit: number, resultThread?: number)}
+	<p class="message">
+		{#each postParts(text, limit) as part}
+			{#if part.target}<a href={resultThread ? link(resultThread, part.target) : '#p' + part.target}
+					>{part.text}</a
+				>{:else if part.url}<a
+					href={part.url}
+					target="_blank"
+					rel="external noopener noreferrer"
+					dir="ltr">{part.text}</a
+				>{:else}{part.text}{/if}
+		{/each}
+	</p>
+{/snippet}
 
 <main id="main-content" bind:this={main} lang="ja" dir="ltr">
 	<div class="rain" aria-hidden="true">
@@ -456,12 +477,7 @@
 						{#if post.deleted}
 							<p class="muted">削除されました。</p>
 						{:else}
-							<p class="message">
-								{#each postParts(post.body, thread.count) as part}
-									{#if part.target}<a href={'#p' + part.target}>{part.text}</a
-										>{:else}{part.text}{/if}
-								{/each}
-							</p>
+							{@render message(post.body, thread.count)}
 						{/if}
 					</article>
 				{/each}
@@ -507,7 +523,7 @@
 							<div class="post-heading">
 								<bdi>{result.name || '名無しさん'}</bdi> <time>{stamp(result.created)}</time>
 							</div>
-							<p class="message">{result.body}</p>
+							{@render message(result.body, result.number - 1, result.thread_id)}
 						</article>
 					{/each}
 				{/if}
@@ -563,10 +579,10 @@
 							data-testid="bbs-web"
 							disabled={!!pending}
 							bind:checked={settings.web}
-						/>AI住人のWeb検索を許可する</label
+						/>AI住人のWeb検索とニュース取得を許可する</label
 					>
 					<p class="muted">
-						Web検索にはサーバーのWeb検索設定でDuckDuckGoを有効にする必要があります。
+						Web検索とRSSの取得にはサーバー側でDuckDuckGoを有効にする必要があります。
 					</p>
 					<label
 						>活動間隔（秒）<input
@@ -609,6 +625,26 @@
 					<dd>{stats.posts ? bytes(forecast) : '—'}</dd>
 				</dl>
 				<p class="muted">直近30日までの投稿ペースと現在の平均容量から推定しています。</p>
+				<h2>AI住人のWeb利用（直近24時間）</h2>
+				<dl data-testid="bbs-web-stats">
+					<dt>活動回数</dt>
+					<dd>{count(stats.web24.visits)} 回</dd>
+					<dt>Web検索・ニュース取得</dt>
+					<dd>{count(stats.web24.searches)} 回</dd>
+					<dt>結果あり</dt>
+					<dd>{count(stats.web24.successes)} 回</dd>
+					<dt>結果なし・失敗・中断</dt>
+					<dd>{count(stats.web24.failures)} 回</dd>
+					<dt>本文を取得したページ</dt>
+					<dd>{count(stats.web24.pages)} 件</dd>
+					<dt>検索結果を使った投稿</dt>
+					<dd>{count(stats.web24.used)} 件</dd>
+					<dt>リンク付き投稿</dt>
+					<dd>{count(stats.web24.links)} 件</dd>
+				</dl>
+				<p class="muted">
+					検索・取得にはキャッシュの利用も含みます。検索結果の抜粋だけでも「結果あり」に数えます。
+				</p>
 			{/if}
 			{#if view === 'new' || (view === 'thread' && thread && !thread.closed)}
 				<h2 id="composer">{view === 'new' ? '新しいスレッドを立てる' : 'レスを書く'}</h2>
@@ -927,6 +963,9 @@
 		text-decoration: underline;
 		text-underline-offset: 0.15em;
 	}
+	.message a[target='_blank'] {
+		unicode-bidi: isolate;
+	}
 	form {
 		margin: 1rem 0 2rem;
 		display: grid;
@@ -979,6 +1018,7 @@
 	dl {
 		display: grid;
 		grid-template-columns: 1fr auto;
+		column-gap: 1rem;
 		max-width: 30rem;
 		margin: 0.75rem 0;
 	}
@@ -990,6 +1030,10 @@
 	dd {
 		text-align: right;
 		color: var(--accent);
+		white-space: nowrap;
+	}
+	.muted + h2 {
+		margin-top: 1.75rem;
 	}
 	@media (max-width: 640px) {
 		.threads a {

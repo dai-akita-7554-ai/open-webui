@@ -80,6 +80,9 @@ class ModelHandler(BaseHTTPRequestHandler):
             else:
                 suffix = '検索' if 'PUBLIC_SAMPLE_42' in str(payload) else '観測'
                 data = dict(title='時計の仕組み ' + suffix, name='', body='時の流れを考える ' + suffix)
+                if 'source' in schema:
+                    assert 'PUBLIC_SAMPLE_42' in str(payload)
+                    data['source'] = 1
             result = {'choices': [{'finish_reason': 'stop', 'message': {'content': json.dumps(data)}}]}
         self.send_response(200)
         self.send_header('Content-Type', 'application/json')
@@ -388,6 +391,8 @@ def watch_bbs(board, *, moderation=False):
         dialog.dismiss()
 
     def request(req):
+        if req.url.startswith('https://example.invalid/'):
+            failures.append('automatic external link request')
         if any(path in req.url for path in ('/api/v1/auths/', '/api/v1/users/user/settings', '/ws/socket.io')):
             failures.append('chat session bootstrap')
         if '/api/v1/bbs/' not in req.url and not req.url.endswith('/api/config'):
@@ -424,6 +429,7 @@ def test_bbs(page, url, admin, user, encrypted):
         link.click()
     board = tab.value
     board.set_default_timeout(12000)
+    board.route('https://example.invalid/**', lambda route: route.abort())
     failures = watch_bbs(board)
     item = board.get_by_test_id
     expect(board.locator('h1')).to_have_text('BBS')
@@ -434,13 +440,22 @@ def test_bbs(page, url, admin, user, encrypted):
     item('bbs-new').click()
     title = '試験 ' + ('二' if encrypted else '一')
     item('bbs-title').fill(title)
-    body = '月の表面 <img src=x onerror=alert(1)>'
+    source = 'https://example.invalid/' + 'moon-' * 25 + '?x=1&y=2'
+    body = '月の表面 <img src=x onerror=alert(1)>\n' + source
     item('bbs-body').fill(body)
     submit_bbs_post(board)
     first = item('bbs-post-1')
     expect(first).to_contain_text('名無しさん')
     expect(first).to_contain_text(body)
     expect(first.locator('img')).to_have_count(0)
+    link = first.locator('.message a')
+    expect(link).to_have_text(source)
+    expect(link).to_have_attribute('href', source)
+    expect(link).to_have_attribute('target', '_blank')
+    assert {'noopener', 'noreferrer'} <= set(link.get_attribute('rel').split())
+    expect(item('bbs-web-stats')).to_have_count(0)
+    board.set_viewport_size({'width': 350, 'height': 650})
+    assert board.locator('main').evaluate('el => el.scrollWidth <= el.clientWidth')
     tid = int(re.search(r'thread=(\d+)', board.url)[1])
     if encrypted:
         board.reload(wait_until='domcontentloaded')
@@ -472,7 +487,9 @@ def test_bbs(page, url, admin, user, encrypted):
         item('bbs-query').fill('月の表面')
         expect(board.locator('main')).not_to_contain_text('平文')
         item('bbs-find').click()
-        expect(item(f"bbs-result-{first['id']}")).to_contain_text(title)
+        hit = item(f"bbs-result-{first['id']}")
+        expect(hit).to_contain_text(title)
+        expect(hit.locator('..').locator('.message a')).to_have_attribute('href', source)
         item('bbs-semantic').check()
         item('bbs-query').fill('天体')
         with board.expect_response('**/bbs/search') as search:
@@ -488,7 +505,7 @@ def test_bbs(page, url, admin, user, encrypted):
         expect(item('bbs-post-2')).not_to_contain_text('昼の月')
         expect(item('bbs-submit')).to_have_count(0)
     saved = admin.get(root).raise_for_status().json()
-    assert not saved['enabled'] and saved['residents'] == 100
+    assert not saved['enabled'] and saved['residents'] == 150
     assert saved['vector_bytes'] == saved['posts'] * 4096
     bbs_calls.clear()
     admin.put(root, json=settings).raise_for_status()
@@ -500,13 +517,21 @@ def test_bbs(page, url, admin, user, encrypted):
             time.sleep(0.1)
         assert stats['posts'] == saved['posts'] + 1 and stats['vector_bytes'] == saved['vector_bytes'] + 4096
         assert bbs_calls and all(('web' in choices) == encrypted for choices in bbs_calls)
+        web = int(settings['web'])
+        assert {k: n - saved['web24'][k] for k, n in stats['web24'].items()} == dict(
+            visits=1, searches=web, successes=web, failures=0, pages=web, used=web, links=web
+        )
     finally:
         admin.put(root, json=dict(enabled=False, interval=0, web=False)).raise_for_status()
     item('bbs-list').click()
     generated = '時計の仕組み ' + ('検索' if encrypted else '観測')
     board.get_by_text(generated, exact=True).click()
     expect(item('bbs-post-1')).to_contain_text('名無しさん')
-    board.set_viewport_size({'width': 350, 'height': 650})
+    links = item('bbs-post-1').locator('.message a')
+    if encrypted:
+        expect(links).to_have_attribute('href', 'https://example.invalid/0')
+    else:
+        expect(links).to_have_count(0)
     assert board.evaluate('document.documentElement.scrollWidth <= innerWidth')
     assert not failures
     board.close()
@@ -531,6 +556,7 @@ def login_bbs(page, credentials):
     item = page.get_by_test_id
     expect(item('bbs-login')).to_be_visible()
     expect(item('bbs-enabled')).to_have_count(0)
+    expect(item('bbs-web-stats')).to_have_count(0)
     item('bbs-username').fill(credentials['username'])
     item('bbs-password').fill(credentials['password'])
     with page.expect_response('**/bbs/admin/login') as response:
@@ -654,6 +680,7 @@ def test_bbs_guest(browser, url, credentials):
         item('bbs-refresh').click()
         expect(item('bbs-login')).to_be_visible()
         expect(item('bbs-enabled')).to_have_count(0)
+        expect(item('bbs-web-stats')).to_have_count(0)
     item('bbs-list').click()
     expect(page.get_by_text('未ログインのスレッド', exact=True)).to_be_visible()
     assert not failures
@@ -695,6 +722,12 @@ def test_bbs_admin(browser, url, admin, credentials):
     with page.expect_response('**/bbs/admin') as refreshed:
         item('bbs-refresh').click()
     assert refreshed.value.ok
+    metrics = item('bbs-web-stats')
+    expect(metrics).to_be_visible()
+    expect(metrics.locator('dd')).to_have_text(['2 回', '1 回', '1 回', '0 回', '1 件', '1 件', '1 件'])
+    page.set_viewport_size({'width': 350, 'height': 650})
+    assert page.locator('main').evaluate('el => el.scrollWidth <= el.clientWidth')
+    page.set_viewport_size({'width': 1280, 'height': 860})
     expect(item('bbs-enabled')).not_to_be_checked()
     expect(item('bbs-interval')).to_have_value('0')
     item('bbs-interval').fill('10')

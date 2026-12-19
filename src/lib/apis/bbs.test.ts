@@ -84,6 +84,34 @@ it('only creates anchors for valid reply numbers, preserving all other plain tex
 	]);
 });
 
+it('links HTTP and HTTPS alongside replies without altering punctuation or escaping the post', () => {
+	const body =
+		'>>2\nソース「https://example.invalid/記事?a=1&b=2#原文」。\n(http://other.invalid/news) >>3';
+	const parts = postParts(body, 2);
+	expect(parts.map(({ text }) => text).join('')).toBe(body);
+	expect(parts.filter((p) => p.url).map((p) => p.text)).toEqual([
+		'https://example.invalid/記事?a=1&b=2#原文',
+		'http://other.invalid/news'
+	]);
+	expect(parts.filter((p) => p.target)).toEqual([{ text: '>>2', target: 2 }]);
+});
+
+it('preserves the exact destination of standalone article URLs', () => {
+	const url = 'https://example.invalid/news?q=a)!';
+	for (const body of [url, '出典\n' + url]) {
+		expect(postParts(body, 0).find((part) => part.url)?.url).toBe(url);
+	}
+});
+
+it('keeps unsafe links, malformed URLs, and HTML as plain text', () => {
+	const body =
+		'<script>javascript:alert(1)</script> //example.invalid ftp://example.invalid ' +
+		'https://name@example.invalid https:///bad https://bad\\path https://example.invalid/\u202Etxt';
+	const parts = postParts(body, 0);
+	expect(parts.map(({ text }) => text).join('')).toBe(body);
+	expect(parts.some((p) => p.url)).toBe(false);
+});
+
 it('only follows positive integer thread ids and cursors', () => {
 	expect(positiveId('1024')).toBe(1024);
 	for (const id of [null, '-1', '../admin', '9007199254740992', '1e3', '1&archive=true']) {

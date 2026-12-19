@@ -26,7 +26,7 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
         self.store = Store(Path(scratch.name) / 'bbs.sqlite3')
-        self.store.init(minds.profiles()[:1])
+        self.store.init(minds._cohort()[:1])
         self.queue = AnswerQueue(2)
         self.local = SimpleNamespace(
             idle=AsyncMock(return_value=True),
@@ -35,7 +35,7 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
             embed=AsyncMock(return_value=EMBEDDING),
             close=AsyncMock(),
         )
-        self.web = SimpleNamespace(policy=AsyncMock(return_value=True), search=AsyncMock(return_value=[]))
+        self.web = SimpleNamespace(policy=AsyncMock(return_value=True), lookup=AsyncMock())
         self.board = Board(self.store, self.queue, self.local, self.web)
         self.addAsyncCleanup(self.board.stop)
         self.entered = asyncio.Event()
@@ -266,9 +266,9 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.web.policy.return_value = False
         with self.assertRaises(ValueError):
             await self.board.once(True)
-        self.web.search.assert_not_awaited()
+        self.web.lookup.assert_not_awaited()
         self.web.policy.return_value = True
-        self.web.search.side_effect = RuntimeError('SENSITIVE_PROVIDER')
+        self.web.lookup.side_effect = RuntimeError('SENSITIVE_PROVIDER')
         self.local.complete.side_effect = [
             plan('activity'),
             plan('search', query='観測'),
@@ -277,7 +277,7 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
             plan('skip'),
         ]
         self.assertIsNone(await self.board.once(True))
-        self.web.search.assert_awaited_once_with('時差')
+        self.web.lookup.assert_awaited_once_with('時差', 'web')
         self.local.embed.assert_awaited_once_with('時計', query=True)
         messages = self.local.complete.await_args.args[0]
         self.assertIn('BOARD_SAMPLE', str(messages))

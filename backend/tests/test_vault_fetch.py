@@ -18,6 +18,8 @@ class WebTests(unittest.TestCase):
                 validate_addresses('example.org', ['1.1.1.1', address], local)
 
     def test_redirect_and_result_filter(self):
+        with self.assertRaises(ValueError):
+            target('https://:pass@example.invalid/', target('https://example.invalid/'))
         for value in ('file:///example', 'https://name@example.org', 'ftp://example.org', 'https://example.org:9999'):
             with self.assertRaises(ValueError):
                 target(value)
