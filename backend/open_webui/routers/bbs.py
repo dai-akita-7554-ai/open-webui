@@ -1,4 +1,4 @@
-"""Public plaintext board with a separate, short-lived moderator login."""
+"""Public plaintext board with a separate, per-tab moderator login."""
 
 import asyncio
 import hashlib
@@ -6,7 +6,6 @@ import logging
 import os
 import secrets
 from dataclasses import dataclass
-from time import monotonic
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
@@ -123,10 +122,9 @@ class Login(BaseModel):
 class AdminSession:
     user_id: str
     stamp: str | None
-    expires: float
 
 
-ADMIN_SECONDS = 15 * 60
+MAX_SESSIONS_PER_ADMIN = 32
 
 
 def digest(token: str) -> bytes:
@@ -153,19 +151,19 @@ async def login(form: Login, request: Request, board=Depends(public_board)):
     user, auth = result
     # The board runs in a single worker. Neither the key nor the session is written to disk.
     sessions = board.admin_sessions
-    now = monotonic()
-    for key, session in list(sessions.items()):
-        if session.expires <= now:
-            del sessions[key]
+    # A browser crash can skip pagehide. Bound abandoned sessions without imposing a time limit.
+    own = [key for key, session in sessions.items() if session.user_id == user.id]
+    if len(own) >= MAX_SESSIONS_PER_ADMIN:
+        del sessions[own[0]]
     token = secrets.token_urlsafe(32)
-    sessions[digest(token)] = AdminSession(user.id, auth.session_stamp, now + ADMIN_SECONDS)
-    return {'token': token, 'expires_in': ADMIN_SECONDS}
+    sessions[digest(token)] = AdminSession(user.id, auth.session_stamp)
+    return {'token': token}
 
 
 async def admin(request: Request, board=Depends(public_board)):
     key = digest(request.headers.get('x-bbs-admin', ''))
     session = board.admin_sessions.get(key)
-    if session and session.expires > monotonic() and await password_login_enabled():
+    if session and await password_login_enabled():
         user = await Users.get_user_by_id(session.user_id)
         auth = await Auths.get_auth_by_id(session.user_id)
         if (
@@ -174,7 +172,6 @@ async def admin(request: Request, board=Depends(public_board)):
             and auth
             and auth.active
             and auth.session_stamp == session.stamp
-            and session.expires > monotonic()
             and board.admin_sessions.get(key) is session
         ):
             return board

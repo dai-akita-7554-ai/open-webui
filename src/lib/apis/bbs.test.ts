@@ -25,6 +25,7 @@ it.each([
 			method: data ? 'POST' : 'GET',
 			headers: data ? { 'Content-Type': 'application/json' } : {},
 			credentials: 'omit',
+			keepalive: false,
 			cache: 'no-store',
 			redirect: 'error',
 			referrerPolicy: 'no-referrer',
@@ -59,6 +60,7 @@ it.each([
 		expect.objectContaining({
 			method,
 			headers: { 'X-BBS-Admin': 'board', ...(data ? { 'Content-Type': 'application/json' } : {}) },
+			keepalive: path === '/admin/logout',
 			credentials: 'omit'
 		})
 	);

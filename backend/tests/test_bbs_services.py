@@ -271,31 +271,43 @@ class AccessTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await attempt(), 403)
         self.assertFalse(self.board.admin_sessions)
 
-    async def test_admin_expires_and_is_revocable(self):
-        async def login():
-            result = await self.client.post('/admin/login', json=self.credentials)
-            self.assertEqual(result.status_code, 200)
-            self.assertNotIn('set-cookie', result.headers)
-            self.assertEqual(result.headers['cache-control'], 'no-store')
-            self.assertEqual(result.json()['expires_in'], 900)
-            return {'X-BBS-Admin': result.json()['token']}
+    async def login(self):
+        result = await self.client.post('/admin/login', json=self.credentials)
+        self.assertEqual(result.status_code, 200)
+        self.assertNotIn('set-cookie', result.headers)
+        self.assertEqual(result.headers['cache-control'], 'no-store')
+        self.assertEqual(set(result.json()), {'token'})
+        return {'X-BBS-Admin': result.json()['token']}
 
-        first = await login()
-        second = await login()
+    async def test_admin_sessions_are_independent_and_revocable(self):
+        first = await self.login()
+        second = await self.login()
         self.assertNotEqual(first, second)
         self.assertEqual((await self.client.post('/admin/logout', json={}, headers=first)).status_code, 200)
         self.assertEqual((await self.client.get('/admin', headers=first)).status_code, 401)
         self.assertEqual((await self.client.get('/admin', headers=second)).status_code, 200)
-        with patch.object(self.bbs, 'monotonic', return_value=self.bbs.monotonic() + 901):
-            self.assertEqual((await self.client.get('/admin', headers=second)).status_code, 401)
+        self.assertEqual((await self.client.post('/admin/logout', json={}, headers=second)).status_code, 200)
         for obj, attr, value in (
             (self.auth, 'session_stamp', 'changed'),
             (self.auth, 'active', False),
             (self.user, 'role', 'user'),
             (self.mfa, 'ENABLE_MFA', True),
         ):
-            headers = await login()
+            headers = await self.login()
             with patch.object(obj, attr, value):
                 self.assertEqual((await self.client.get('/admin', headers=headers)).status_code, 401)
             self.assertEqual((await self.client.get('/admin', headers=headers)).status_code, 401)
         self.assertFalse(self.board.admin_sessions)
+
+    async def test_abandoned_tabs_are_bounded_per_admin(self):
+        with patch.object(self.bbs, 'MAX_SESSIONS_PER_ADMIN', 2):
+            with patch.object(self.user, 'id', 'other-admin'):
+                other = await self.login()
+            oldest = await self.login()
+            second = await self.login()
+            newest = await self.login()
+        self.assertEqual(len(self.board.admin_sessions), 3)
+        self.assertEqual((await self.client.get('/admin', headers=oldest)).status_code, 401)
+        for headers in (second, newest, other):
+            self.assertEqual((await self.client.get('/admin', headers=headers)).status_code, 200)
+        self.users.assert_awaited_with('other-admin')

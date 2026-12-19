@@ -514,8 +514,10 @@ def test_bbs(page, url, admin, user, encrypted):
     print('PASS: BBS posting, search, archive, access boundaries, idle generation, web policy', encrypted, flush=True)
 
 
-def open_bbs(browser, url, token=None):
+def open_bbs(browser, url, token=None, *, with_clock=False):
     page = browser.new_page(locale='ja-JP', viewport={'width': 1280, 'height': 860}, service_workers='block')
+    if with_clock:
+        page.clock.install()
     page.route('**/*', lambda r: r.continue_() if r.request.url.startswith(url + '/') else r.abort())
     if token:
         page.add_init_script('if(window===top){localStorage.token=' + json.dumps(token) + ';}')
@@ -536,7 +538,7 @@ def login_bbs(page, credentials):
     assert response.value.ok and response.value.headers['cache-control'] == 'no-store'
     assert 'set-cookie' not in response.value.all_headers()
     session = response.value.json()
-    assert set(session) == {'token', 'expires_in'} and session['expires_in'] == 900
+    assert set(session) == {'token'} and session['token']
     expect(item('bbs-enabled')).to_be_visible()
     for value in (credentials['password'], session['token']):
         assert not page.evaluate('s => JSON.stringify([localStorage, sessionStorage]).includes(s)', value)
@@ -665,7 +667,7 @@ def test_bbs_admin(browser, url, admin, credentials):
     token = admin.headers['Authorization'].removeprefix('Bearer ')
     assert admin.get(root).status_code in (401, 403)
     assert admin.get(root, headers={'X-BBS-Admin': token}).status_code in (401, 403)
-    page = open_bbs(browser, url, token)
+    page = open_bbs(browser, url, token, with_clock=True)
     failures = watch_bbs(page, moderation=True)
     item = page.get_by_test_id
     item('bbs-admin').click()
@@ -674,9 +676,25 @@ def test_bbs_admin(browser, url, admin, credentials):
     with page.expect_response('**/bbs/admin/login') as rejected:
         item('bbs-login').click()
     assert rejected.value.status in (401, 403)
-    login_bbs(page, credentials)
+    previous = login_bbs(page, credentials)
     page.reload(wait_until='domcontentloaded')
+    expect(item('bbs-login')).to_be_visible()
+    # The keepalive logout on pagehide can arrive after the new document.
+    for _ in range(40):
+        if admin.get(root, headers=previous).status_code in (401, 403):
+            break
+        page.wait_for_timeout(50)
+    else:
+        raise AssertionError('BBS management session survived reload')
+
     headers = login_bbs(page, credentials)
+    # Cover the former timer, focus handler and pre-request expiry check.
+    page.clock.fast_forward(16 * 60 * 1000)
+    page.evaluate("window.dispatchEvent(new Event('focus'))")
+    expect(item('bbs-logout')).to_be_visible()
+    with page.expect_response('**/bbs/admin') as refreshed:
+        item('bbs-refresh').click()
+    assert refreshed.value.ok
     expect(item('bbs-enabled')).not_to_be_checked()
     expect(item('bbs-interval')).to_have_value('0')
     item('bbs-interval').fill('10')
@@ -700,7 +718,7 @@ def test_bbs_admin(browser, url, admin, credentials):
     expect(item('bbs-enabled')).to_have_count(0)
     assert not failures
     page.context.close()
-    print('PASS: BBS admin, moderation and logout', flush=True)
+    print('PASS: BBS admin after 16 minutes, moderation, reload and explicit logout', flush=True)
 
 
 def test_wait(page, field, admin, bbs_admin, encrypted):

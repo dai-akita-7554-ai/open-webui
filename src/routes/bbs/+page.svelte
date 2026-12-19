@@ -19,8 +19,6 @@
 	let username = '';
 	let password = '';
 	let adminToken = '';
-	let adminUntil = 0;
-	let expiryTimer: ReturnType<typeof setTimeout>;
 	let main: HTMLElement;
 	let textarea: HTMLTextAreaElement;
 	let view: View = 'list';
@@ -70,33 +68,24 @@
 		'/bbs?view=' + (archive ? 'archive' : 'list') + '&before=' + cursor;
 
 	function clearAdmin() {
-		clearTimeout(expiryTimer);
 		if (pending?.admin) cancel();
 		adminToken = username = password = '';
-		adminUntil = 0;
 		stats = null;
 		saved = false;
 		settings = { enabled: false, web: false, interval: 0 };
 	}
 
-	function checkExpiry() {
-		if (adminToken && Date.now() >= adminUntil) clearAdmin();
-	}
-
 	function login() {
 		if (pending || adminToken || !username.trim() || !password) return;
-		run<{ token: string; expires_in: number }>(
+		run<{ token: string }>(
 			'/admin/login',
-			({ token, expires_in }) => {
-				if (!token || !Number.isFinite(expires_in) || expires_in <= 0) {
+			({ token }) => {
+				if (typeof token !== 'string' || !token) {
 					error = 'ログインできませんでした。';
 					return;
 				}
 				username = '';
 				adminToken = token;
-				const duration = Math.min(expires_in, 900) * 1000;
-				adminUntil = Date.now() + duration;
-				expiryTimer = setTimeout(clearAdmin, duration);
 				refresh();
 			},
 			{ username: username.trim(), password },
@@ -106,9 +95,9 @@
 	}
 
 	async function logout() {
-		if (pending || !adminToken) return;
 		const token = adminToken;
 		clearAdmin();
+		if (!token) return;
 		error = '';
 		try {
 			await boardRequest(token, '/admin/logout', AbortSignal.timeout(10000), {});
@@ -137,7 +126,7 @@
 
 	onDestroy(() => {
 		cancel();
-		clearAdmin();
+		void logout();
 	});
 	beforeNavigate(({ cancel: prevent }) => {
 		if (writing) prevent();
@@ -150,7 +139,6 @@
 		method?: 'PUT' | 'POST'
 	) {
 		if (pending || (!allowed && path !== '/status')) return;
-		checkExpiry();
 		error = '';
 		saved = false;
 		writing = method !== undefined;
@@ -162,7 +150,6 @@
 		const timer = setTimeout(() => task.controller.abort(), path === '/status' ? 10000 : 45000);
 		try {
 			const result = await boardRequest<T>(adminToken, path, task.controller.signal, data, method);
-			checkExpiry();
 			if (pending !== task) return;
 			pending = null;
 			writing = false;
@@ -314,8 +301,7 @@
 	}
 </script>
 
-<svelte:window on:pagehide={clearAdmin} on:pageshow={checkExpiry} on:focus={checkExpiry} />
-<svelte:document on:visibilitychange={checkExpiry} />
+<svelte:window on:pagehide={logout} />
 
 <svelte:head>
 	<title>BBS</title>
@@ -527,7 +513,7 @@
 				{/if}
 			{:else if view === 'admin' && !adminToken}
 				<form class="login" method="post" on:submit|preventDefault={login}>
-					<p class="muted">管理者ログインはこのタブで15分間有効です。</p>
+					<p class="muted">管理者ログインはこのタブでのみ有効です。再読み込みすると終了します。</p>
 					<label class="field"
 						>ユーザー名<input
 							data-testid="bbs-username"

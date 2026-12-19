@@ -91,7 +91,7 @@ class AnswerTests(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.object(guide.esa_search, 'lookup', side_effect=AssertionError('esa retrieval')))
         for self.user.encrypted_storage in (False, True):
             text = await self.answer(question)
-            for term in ('平文での共有と保存を確認', 'キャンセルすると送信されず', '承認済み'):
+            for term in ('平文での共有と保存を確認', 'キャンセルすると送信されず', '承認済み', '15分'):
                 self.assertNotIn(term, text)
             for term in (
                 'ログイン画面の一番下', 'チャット右上', '別のタブ',
@@ -101,7 +101,7 @@ class AnswerTests(unittest.IsolatedAsyncioTestCase):
                 '初回から確認画面なし', 'チャットのログインや利用権限は変わりません',
                 '個人のチャット履歴や添付にはアクセスできません', '確認なし', '外部',
                 '「管理」は全員に表示', 'ユーザー名とパスワード', 'BBS専用', 'チャットにはログインしません',
-                'このタブでのみ有効', '15分', '管理を終了', '再読み込み', '管理者に依頼',
+                'このタブでのみ有効', '時間制限はありません', '管理を終了', '再読み込み', '管理者に依頼',
             ):
                 self.assertIn(term, text)
             with patch.object(guide, 'listing_question', return_value=question):
@@ -114,7 +114,7 @@ class AnswerTests(unittest.IsolatedAsyncioTestCase):
         for self.user.encrypted_storage in (False, True):
             text = await self.answer('BBSの「管理」に入るとチャットにもログインしますか？')
             for term in (
-                '別途ログイン', 'BBS専用', '15分', '管理を終了', '再読み込み',
+                '別途ログイン', 'BBS専用', '時間制限はありません', '管理を終了', '再読み込み',
                 '多要素認証', 'パスワード認証が無効', '信頼ヘッダー',
                 '受付終了', '取り消せません', 'タイトルも消えます', '活動間隔', '0秒', 'DuckDuckGo',
             ):

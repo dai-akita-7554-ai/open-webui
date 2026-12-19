@@ -59,6 +59,8 @@ export async function boardRequest<T>(
 		method,
 		headers,
 		credentials: 'omit',
+		// Allow the logout request to finish when the tab closes or reloads.
+		keepalive: path === '/admin/logout',
 		signal,
 		body: data === undefined ? undefined : JSON.stringify(data),
 		cache: 'no-store',
