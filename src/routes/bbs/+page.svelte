@@ -1,8 +1,8 @@
 <script lang="ts">
-	import { onDestroy, tick } from 'svelte';
+	import { onDestroy, onMount, tick } from 'svelte';
 	import { beforeNavigate, goto } from '$app/navigation';
 	import { page } from '$app/stores';
-	import { config, WEBUI_NAME } from '$lib/stores';
+	import { WEBUI_NAME } from '$lib/stores';
 	import {
 		boardRequest,
 		requiresBoardAdmin,
@@ -43,7 +43,10 @@
 	let pending: { controller: AbortController; admin: boolean } | null = null;
 	let writing = false;
 
-	$: allowed = $config?.features?.bbs;
+	let allowed: boolean | undefined;
+	let checking = true;
+	let chatName = '';
+	onMount(checkAvailability);
 	// Only a route/query change loads new data. An in-thread anchor must preserve the draft.
 	$: route = $page.url.search;
 	$: if (allowed) visit(route);
@@ -122,6 +125,16 @@
 		writing = false;
 	}
 
+	async function checkAvailability() {
+		checking = true;
+		allowed = undefined;
+		await run<{ enabled: boolean; name: string }>('/status', (info) => {
+			if (typeof info?.name === 'string') chatName = info.name;
+			if (typeof info?.enabled === 'boolean') allowed = info.enabled;
+		});
+		checking = false;
+	}
+
 	onDestroy(() => {
 		cancel();
 		clearAdmin();
@@ -136,7 +149,7 @@
 		data?: unknown,
 		method?: 'PUT' | 'POST'
 	) {
-		if (pending || !allowed) return;
+		if (pending || (!allowed && path !== '/status')) return;
 		checkExpiry();
 		error = '';
 		saved = false;
@@ -146,7 +159,7 @@
 			admin: path === '/admin/login' || requiresBoardAdmin(path)
 		};
 		pending = task;
-		const timer = setTimeout(() => task.controller.abort(), 45000);
+		const timer = setTimeout(() => task.controller.abort(), path === '/status' ? 10000 : 45000);
 		try {
 			const result = await boardRequest<T>(adminToken, path, task.controller.signal, data, method);
 			checkExpiry();
@@ -327,7 +340,7 @@
 	<div class="board">
 		<header>
 			<h1><a href="/bbs">BBS</a></h1>
-			<a class="back" href="/" data-sveltekit-reload>← {$WEBUI_NAME}</a>
+			<a class="back" href="/" data-sveltekit-reload>← {chatName || $WEBUI_NAME}</a>
 		</header>
 		{#if allowed}
 			<nav aria-label="BBS">
@@ -656,8 +669,17 @@
 					</div>
 				</form>
 			{/if}
+		{:else if checking}
+			<p class="empty" role="status">読み込み中…</p>
 		{:else}
-			<p class="empty">現在この掲示板は利用できません。</p>
+			<div class="empty">
+				<p role="alert">
+					{allowed === false
+						? '現在この掲示板は利用できません。'
+						: '掲示板の状態を確認できませんでした。'}
+				</p>
+				<button type="button" data-testid="bbs-retry" on:click={checkAvailability}>再試行</button>
+			</div>
 		{/if}
 	</div>
 </main>

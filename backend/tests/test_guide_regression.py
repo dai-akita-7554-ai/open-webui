@@ -95,6 +95,7 @@ class AnswerTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn(term, text)
             for term in (
                 'ログイン画面の一番下', 'チャット右上', '別のタブ',
+                '掲示板の状態を確認できませんでした。', '再試行',
                 'Welcome to the Matrix', '/bbs', 'スレ立て', '返信', '名無しさん', '1000件', '過去ログ', '平文',
                 'このサーバーにアクセスできる人は誰でも', 'ログインなしで閲覧・検索・投稿', '以前の投稿',
                 '初回から確認画面なし', 'チャットのログインや利用権限は変わりません',

@@ -187,6 +187,18 @@ class AccessTests(unittest.IsolatedAsyncioTestCase):
         self.users = self.enterContext(patch.object(bbs.Users, 'get_user_by_id', return_value=self.user))
         self.get_auth = self.enterContext(patch.object(bbs.Auths, 'get_auth_by_id', return_value=self.auth))
 
+    async def test_public_availability_uses_board_not_account_or_resident_settings(self):
+        self.app.state.WEBUI_NAME = 'Sample Assistant'
+        for board in (self.board, None):
+            self.app.state.bbs = board
+            response = await self.client.get('/status')
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.headers['cache-control'], 'no-store')
+            self.assertEqual(response.json(), {'enabled': board is not None, 'name': 'Sample Assistant'})
+        self.users.assert_not_called()
+        self.get_auth.assert_not_called()
+        self.board.status.assert_not_awaited()
+
     async def test_guest_requests_do_not_use_accounts(self):
         for path in ('/threads', '/threads?archive=true', '/threads/1'):
             result = await self.client.get(path)

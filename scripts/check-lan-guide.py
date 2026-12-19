@@ -578,6 +578,46 @@ def test_bbs_login_link(browser, url):
     print('PASS: desktop and mobile guest BBS link on sign-in, hidden when disabled', flush=True)
 
 
+def test_bbs_admin_entry(browser, url, credentials):
+    chat = browser.new_page(locale='ja-JP', viewport={'width': 1360, 'height': 860}, service_workers='block')
+    chat.context.route('**/*', lambda r: r.continue_() if r.request.url.startswith(url + '/') else r.abort())
+    chat.goto(url + '/auth', wait_until='domcontentloaded')
+    chat.locator('#username').fill(credentials['username'])
+    chat.locator('#password').fill(credentials['password'])
+    with chat.expect_response('**/auths/signin') as login:
+        chat.locator('#auth-login-card form button[type=submit]').click()
+    assert login.value.json()['role'] == 'admin'
+    link = chat.get_by_test_id('bbs-link').filter(visible=True)
+    expect(link).to_be_visible()
+    chat.keyboard.press('Escape')
+    # The new tab must work even if the shared chat config request would fail.
+    chat.context.route('**/api/config', lambda r: r.fulfill(status=503, json={}))
+    with chat.context.expect_page() as tab:
+        link.click()
+    board = tab.value
+    item = board.get_by_test_id
+    expect(item('bbs-list')).to_be_visible()
+    expect(item('bbs-logout')).to_have_count(0)
+    board.route('**/api/config', lambda r: r.fulfill(json={'features': {}}))
+    board.reload(wait_until='domcontentloaded')
+    expect(item('bbs-new')).to_be_visible()
+    item('bbs-admin').click()
+    expect(item('bbs-login')).to_be_visible()
+    # A disabled board and an unreachable board must not give the same message.
+    board.route('**/bbs/status', lambda r: r.fulfill(json={'enabled': False, 'name': TEST_NAME}), times=1)
+    board.reload(wait_until='domcontentloaded')
+    expect(board.get_by_text('現在この掲示板は利用できません。', exact=True)).to_be_visible()
+    expect(item('bbs-login')).to_have_count(0)
+    board.route('**/bbs/status', lambda r: r.abort(), times=1)
+    item('bbs-retry').click()
+    expect(board.get_by_text('掲示板の状態を確認できませんでした。', exact=True)).to_be_visible()
+    item('bbs-retry').click()
+    expect(item('bbs-login')).to_be_visible()
+    assert chat.request.get(url + '/api/v1/auths/').json()['role'] == 'admin'
+    chat.context.close()
+    print('PASS: admin opens public BBS despite failed or incomplete chat config, disabled state and retry', flush=True)
+
+
 def test_bbs_guest(browser, url, credentials):
     page = open_bbs(browser, url)
     failures = watch_bbs(page)
@@ -1136,6 +1176,7 @@ if __name__ == '__main__':
                         exercise(browser, url, admin, bbs_admin, encrypted)
                     bbs_admin.post(root + '/logout', json={}).raise_for_status()
                 test_bbs_login_link(browser, url)
+                test_bbs_admin_entry(browser, url, credentials)
                 test_bbs_guest(browser, url, credentials)
                 test_bbs_admin(browser, url, admin, credentials)
         finally:

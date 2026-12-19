@@ -920,12 +920,7 @@
 	onMount(async () => {
 		// Public board tabs never restore a chat session, open its socket or fetch account settings.
 		if ($page.route.id === '/bbs') {
-			const info = await getBackendConfig('', 'omit').catch(() => null);
-			await initI18n(info?.default_locale, info?.i18n ?? {});
-			if (info) {
-				config.set(info);
-				WEBUI_NAME.set(info.name);
-			}
+			await initI18n();
 			document.getElementById('splash-screen')?.remove();
 			loaded = true;
 			return;

@@ -97,6 +97,14 @@ router = APIRouter(route_class=BoardRoute)
 Number = Annotated[int, Path(ge=1, le=2**53 - 1)]
 
 
+@router.get('/status')
+async def availability(request: Request, response: Response):
+    # Independent of chat credentials, account settings and AI resident activity.
+    response.headers['Cache-Control'] = 'no-store'
+    state = request.app.state
+    return {'enabled': getattr(state, 'bbs', None) is not None, 'name': state.WEBUI_NAME}
+
+
 async def public_board(request: Request, response: Response):
     board = getattr(request.app.state, 'bbs', None)
     if board is None:
