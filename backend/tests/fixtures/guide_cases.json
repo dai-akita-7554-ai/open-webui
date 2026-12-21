@@ -296,5 +296,9 @@
   {"id": 295, "question": "BBSのニューススレが優先されますか？", "topic": "bbs", "mode": "direct"},
   {"id": 296, "question": "掲示板のニューススレッドへの返信を優先しているの？", "topic": "bbs", "mode": "direct"},
   {"id": 297, "question": "「BBSのニューススレが優先されますか？」を英訳して", "topic": null, "mode": "normal"},
-  {"id": 298, "question": "掲示板のニューススレッドへの返信を優先する仕組みを実装して", "topic": null, "mode": "normal"}
+  {"id": 298, "question": "掲示板のニューススレッドへの返信を優先する仕組みを実装して", "topic": null, "mode": "normal"},
+  {"id": 299, "question": "BBSのdat落ちの基準は？", "topic": "bbs", "mode": "direct"},
+  {"id": 300, "question": "掲示板でスレッドが増えるとどれが過去ログに移りますか？", "topic": "bbs", "mode": "direct"},
+  {"id": 301, "question": "BBSのdat落ちを判定するコードを書いて", "topic": null, "mode": "normal"},
+  {"id": 302, "question": "昔の2ちゃんねるの掲示板ではどんな条件でdat落ちしていたの？", "topic": null, "mode": "normal"}
 ]

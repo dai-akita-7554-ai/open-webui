@@ -25,6 +25,8 @@ from open_webui.bbs import news
 
 PAGE = 40
 CAP = 1000
+THREAD_LIMIT = 1000
+THREAD_KEEP = 900
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS settings (
     id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER, web INTEGER, interval INTEGER, dimensions INTEGER
@@ -379,6 +381,17 @@ def _anchors(db, thread_id, body):
     return [row['id'] for row in targets]
 
 
+def _archive_old_threads(db):
+    count = db.execute('SELECT COUNT(*) FROM threads WHERE closed=0').fetchone()[0]
+    if count >= THREAD_LIMIT:
+        # bump is the latest post ID, preserving posting order even within one second.
+        db.execute(
+            'UPDATE threads SET closed=1 WHERE id IN '
+            '(SELECT id FROM threads WHERE closed=0 ORDER BY bump ASC LIMIT ?)',
+            (count - THREAD_KEEP,),
+        )
+
+
 def _active(db):
     return _records(
         db.execute(f"""
@@ -454,6 +467,7 @@ class Store:
             db.execute('PRAGMA journal_mode=WAL')
             db.executescript('BEGIN IMMEDIATE;\n' + (SCHEMA if version == 0 else '') + NEWS_SCHEMA)
             _init_residents(db, profiles)
+            _archive_old_threads(db)
             # Also cover posts written by the old version during a rollback.
             start = db.execute('SELECT COALESCE(MAX(post),0) FROM news_links').fetchone()[0]
             for post, body, created, opening in db.execute(
@@ -623,6 +637,8 @@ class Store:
                 'UPDATE threads SET count=?,updated=?,bump=?,closed=? WHERE id=?',
                 (number, now, post, number == CAP, thread_id),
             )
+            if number == 1:
+                _archive_old_threads(db)
             if resident_id is not None:
                 db.execute('INSERT INTO authors VALUES(?,?)', (post, resident_id))
                 if used_web or source_url:

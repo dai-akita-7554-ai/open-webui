@@ -531,6 +531,51 @@ class StoreTests(unittest.TestCase):
             self.assertEqual(db.execute('SELECT count(*) FROM bands WHERE post=1').fetchone()[0], 0)
             self.assertEqual(db.execute('PRAGMA foreign_key_check').fetchall(), [])
 
+    def test_archive_at_1000_open_threads_keeps_900_by_last_post(self):
+        b = self.board
+        # Same-second writes must follow posting order, including replies to old threads.
+        with patch.object(store.time, 'time', return_value=1_750_000_000):
+            b.post(None, '終了済み', '', '本文', ONE)
+            b.close(1)
+            b.post(None, '再開した話題', '', '最初', ONE)
+            b.post(None, '古い話題', '', '星座の観測', TWO, 1)
+            for i in range(4, 1001):
+                b.post(None, f'話題{i}', '', '本文', ONE)
+            b.post(2, '', '', '久しぶり', ONE)
+            self.assertEqual([t['id'] for t in b.threads(archive=True)['items']], [1])
+            with self.assertRaisesRegex(ValueError, 'Cancelled turn'):
+                b.post(None, '中断', '', '本文', ONE, 1, guard=lambda: False)
+            self.assertEqual([t['id'] for t in b.threads(archive=True)['items']], [1])
+            b.post(None, '新着', '', '本文', ONE, 2)
+
+        with closing(sqlite3.connect(b.path)) as db:
+            archived = [row[0] for row in db.execute('SELECT id FROM threads WHERE closed=1 ORDER BY id')]
+            self.assertEqual(archived, [1, *range(3, 103)])
+            self.assertEqual(db.execute('SELECT count(*) FROM threads WHERE closed=0').fetchone()[0], 900)
+        self.assertEqual([t['id'] for t in b.threads()['items'][:2]], [1001, 2])
+        self.assertTrue(b.thread(3)['thread']['closed'])
+        self.assertTrue(b.read(3, 1)['posts'][0]['mine'])
+        self.assertEqual(b.search('星座')[0]['thread_id'], 3)
+        self.assertEqual(b.search('天体', TWO, limit=1)[0]['thread_id'], 3)
+        for resident in (None, 2):
+            with self.assertRaisesRegex(ValueError, 'Thread closed'):
+                b.post(3, '', '', '>>1 返信', ONE, resident)
+
+    def test_archive_on_upgrade_and_concurrent_new_threads(self):
+        b = self.board
+        for i in range(6):
+            b.post(None, f'旧版{i}', '', '本文', ONE)
+        b.post(1, '', '', '最新の返信', ONE)
+        with patch.object(store, 'THREAD_LIMIT', 4), patch.object(store, 'THREAD_KEEP', 2):
+            b.init(PEOPLE)
+            b.init(PEOPLE)
+            self.assertEqual([t['id'] for t in b.threads()['items']], [1, 6])
+            b.post(None, '次', '', '本文', ONE)
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                list(pool.map(lambda i: b.post(None, f'新着{i}', '', '本文', ONE), range(2)))
+            self.assertEqual([t['id'] for t in b.threads()['items']], [9, 8, 7])
+            self.assertEqual([t['id'] for t in b.threads(archive=True)['items']], [1, 6, 5, 4, 3, 2])
+
     def test_concurrent_posting_paging_capped_threads_and_backlog(self):
         b = self.board
         b.post(None, '最初', '', '開始', ONE, 1)
