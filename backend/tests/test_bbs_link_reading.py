@@ -44,6 +44,52 @@ class PostedLinks(unittest.IsolatedAsyncioTestCase):
         guard.start()
         self.addCleanup(guard.stop)
 
+    async def test_newcomer_sees_five_public_comments_and_can_still_start_a_gag_thread_or_skip(self):
+        for i in range(1, 9):
+            self.db.post(None, f'話題 {i}', '', f'開幕 {i}', [1, 0])
+        self.db.close(8)
+        self.db.delete(7)
+        self.db.post(1, '', '', '久々の続き', [0, 1], 1)
+        self.assertEqual(self.db.context(1)['comments'], [])
+        self.db.mark(1, 0, next(p for p in minds.profiles() if p['role'] == 'gag_thread'))
+        self.local.complete.return_value = plan('skip')
+        self.assertIsNone(await self.board.once(False))
+        (system, data), schema, _ = self.local.complete.await_args.args
+        comments = json.loads(data['content'])['最近の書き込み']
+        self.assertEqual([p['thread_id'] for p in comments], [1, 6, 5, 4, 3])
+        self.assertEqual(comments[0]['number'], 2)
+        self.assertTrue(comments[0]['mine'])
+        self.assertFalse(any('resident' in p or 'id' in p for p in comments))
+        self.assertIn('ネタスレ', system['content'])
+        self.assertTrue({'new', 'reply', 'skip'} <= set(schema['properties']['action']['enum']))
+
+    async def test_newcomer_can_choose_search_or_read_a_recent_link_only_when_permitted(self):
+        newcomer = next(p for p in minds.profiles() if p['role'] == 'joke')
+        self.db.mark(1, 0, newcomer)
+        self.db.post(None, '望遠鏡', '', '公開日は？', [0, 1])
+        self.db.post(1, '', '', URL, [1, 0])
+        self.web.lookup = AsyncMock(return_value=PAGE)
+        self.local.complete.side_effect = [dict(plan('web'), query='望遠鏡'), plan('skip')]
+        await self.board.once(True)
+        self.web.lookup.assert_awaited_once_with('望遠鏡', 'web')
+        self.web.read_link.assert_not_awaited()
+        for enabled, server in [(False, True), (True, False)]:
+            self.web.policy.return_value = server
+            number = self.db.context(1)['comments'][0]['number']
+            self.local.complete.side_effect = [plan('reply', number), dict(DRAFT, body=f'いつの話？ {enabled}')]
+            await self.board.once(enabled)
+            self.assertNotIn('source', self.local.complete.await_args.args[1]['properties'])
+            self.web.read_link.assert_not_awaited()
+            # An ordinary reply is only available directly while it is the newest in this thread.
+            self.db.post(1, '', '', f'続き {enabled}\n{URL}', [1, 0])
+        self.web.policy.return_value = True
+        recent = self.db.context(1)['comments'][0]
+        self.local.complete.side_effect = [plan('reply', recent['number']), dict(DRAFT, source=1)]
+        await self.board.once(True)
+        self.web.read_link.assert_awaited_once_with(URL)
+        self.assertEqual(self.db.stats()['web24']['used'], 1)
+        self.assertEqual(self.db.stats()['web24']['links'], 0)
+
     async def test_reply_uses_exact_post_before_writing_not_model_query_or_other_links(self):
         self.db.post(None, '望遠鏡', '', OTHER, [1, 0])
         self.db.post(1, '', '', '>>1\n' + URL, [1, 0])

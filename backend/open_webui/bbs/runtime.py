@@ -134,7 +134,7 @@ class Board:
         web = web and bool(await self.web.policy())
         resident = await asyncio.to_thread(self.store.choose, web)
         context = await asyncio.to_thread(self.store.context, resident)
-        web = web and context['profile'].get('web_rate') != 0
+        web = web and minds.can_use_web(context['profile'])
         await asyncio.to_thread(self.store.count_web, visits=1)
 
         async def tool(action, args):

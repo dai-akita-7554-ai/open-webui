@@ -44,11 +44,24 @@ _LINKS = {
 MODES = ('rss', 'news', 'popular', 'follow')
 
 
+def chat_updates(people):
+    """Keep identities and interests unchanged when reducing the original news roles."""
+    reporters = [i for i, person in enumerate(people) if person.get('role') == 'news']
+    verifiers = [i for i, person in enumerate(people) if person.get('role') == 'verify']
+    if (len(reporters), len(verifiers)) != (10, 5):
+        return
+    # News interests were assigned in _TOPICS order. Retain one from each pair.
+    for i in reporters[1::2] + verifiers[::2]:
+        # Keep relative Web preferences within the ordinary 5–20% range.
+        rate = 0.05 + 0.15 * people[i]['web_rate']
+        yield i, dict(people[i], role='chat', headline='', web_rate=rate)
+
+
 def populate(people):
     """The first 100 are also templates for upgrading the original population."""
     roles = ['news'] * 10 + ['reaction'] * 15 + ['verify'] * 5 + ['chat'] * 10 + ['ordinary'] * 10
     random.shuffle(roles)
-    # In total 15/30/60/30/15. Give the ten news enthusiasts a high propensity.
+    # Reuse the original distribution before applying the same change as an existing board.
     other = [(0.6, 0.9)] * 5 + [(0.2, 0.6)] * 25 + [(0.05, 0.2)] * 60 + [(0, 0.05)] * 30 + [(0, 0)] * 15
     random.shuffle(other)
     topics = iter(_TOPICS)
@@ -74,6 +87,8 @@ def populate(people):
             # A modest individual bias around RSS / own search / trending / follow-up.
             route=[weight * random.uniform(0.8, 1.2) for weight in (40, 30, 20, 10)],
         )
+    for i, updated in chat_updates(people):
+        people[i] = updated
     return people
 
 

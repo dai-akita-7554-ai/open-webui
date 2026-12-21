@@ -88,7 +88,7 @@ def report(db, counts, client, elapsed):
             stats['posts']
             == conn.execute('SELECT COUNT(*) FROM vectors WHERE length(embedding)=?', (DIMENSIONS * 4,)).fetchone()[0]
         )
-        assert stats['residents'] == 150 and not conn.execute('PRAGMA foreign_key_check').fetchone()
+        assert stats['residents'] == 200 and not conn.execute('PRAGMA foreign_key_check').fetchone()
         assert conn.execute('PRAGMA quick_check').fetchone()[0] == 'ok'
         replies = conn.execute('SELECT COUNT(*) FROM replies').fetchone()[0]
         distinct = conn.execute('SELECT COUNT(DISTINCT body) FROM posts').fetchone()[0]

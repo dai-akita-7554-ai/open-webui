@@ -511,7 +511,7 @@ def test_bbs(page, url, admin, user, encrypted):
         expect(item('bbs-post-2')).not_to_contain_text('昼の月')
         expect(item('bbs-submit')).to_have_count(0)
     saved = admin.get(root).raise_for_status().json()
-    assert not saved['enabled'] and saved['residents'] == 150
+    assert not saved['enabled'] and saved['residents'] == 200
     assert saved['vector_bytes'] == saved['posts'] * 4096
     bbs_calls.clear()
     admin.put(root, json=settings).raise_for_status()

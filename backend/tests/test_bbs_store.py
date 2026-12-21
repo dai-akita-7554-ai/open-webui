@@ -5,12 +5,13 @@ import sqlite3
 import struct
 import tempfile
 import unittest
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
-from open_webui.bbs import store
+from open_webui.bbs import news, store
 
 ONE = [1, 0.125, -0.25]
 TWO = [-1, 0, 0.5]
@@ -47,7 +48,12 @@ class StoreTests(unittest.TestCase):
         self.assertTrue(b.thread(1)['posts'][0]['deleted'])
 
     def test_original_population_upgrades_atomically_once_and_preserves_history(self):
-        b = store.Store(self.board.path.parent / 'v1.sqlite3')
+        for size in (150, 200):
+            with self.subTest(size=size):
+                self.check_original_upgrade(size)
+
+    def check_original_upgrade(self, size):
+        b = store.Store(self.board.path.parent / f'v1-{size}.sqlite3')
         old = [dict(voice=f'original-{i}', interest='宇宙', frequency=0.8, mood=[0.2, 0.9]) for i in range(100)]
         b.init(old)
         b.configure(True, False, 42)
@@ -58,7 +64,7 @@ class StoreTests(unittest.TestCase):
         with closing(sqlite3.connect(b.path)) as db:
             db.executescript('DROP TRIGGER forget_links; DROP TABLE news_links; DROP TABLE web_minutes;')
             originals = db.execute('SELECT * FROM vectors ORDER BY post').fetchall()
-        new = [dict(voice='replacement', frequency=1.2, mood=[1, 1], role='ordinary', web_rate=0.2)] * 150
+        new = [dict(voice='replacement', frequency=1.2, mood=[1, 1], role='ordinary', web_rate=0.2)] * size
         with self.assertRaises(ValueError):
             b.init([*new[:-1], dict(new[-1], frequency=-1)])
         with closing(sqlite3.connect(b.path)) as db:
@@ -69,9 +75,9 @@ class StoreTests(unittest.TestCase):
         b.init([dict(p, web_rate=0.8) for p in new])
         b.init(old)
         self.assertEqual(b.settings(), dict(enabled=True, web=False, interval=42))
-        self.assertEqual(b.stats()['residents'], 150)
+        self.assertEqual(b.stats()['residents'], size)
         self.assertEqual(b.context(1)['profile'], dict(old[0], role='ordinary', web_rate=0.2))
-        self.assertEqual(b.context(150)['profile'], new[-1])
+        self.assertEqual(b.context(size)['profile'], new[-1])
         self.assertEqual(b.context(1)['memory'][0]['id'], 1)
         self.assertEqual(b.context(1)['replies'][0]['id'], 2)
         self.assertEqual(b.known_sources([url]), {url})
@@ -85,6 +91,72 @@ class StoreTests(unittest.TestCase):
             self.assertEqual(db.execute('SELECT * FROM vectors ORDER BY post').fetchall(), originals)
         self.board.init(new)
         self.assertEqual(self.board.stats()['residents'], 2)
+
+    def test_news_population_converts_eight_in_place_and_adds_fifty_once(self):
+        b = store.Store(self.board.path.parent / 'news.sqlite3')
+        group = ['news', 'reaction', 'verify', 'chat', 'ordinary', 'news', 'reaction', 'chat', 'ordinary', 'reaction']
+        old = [
+            dict(
+                role=role,
+                voice=f'voice-{i}',
+                interest=f'話題{i}',
+                frequency=0.7,
+                mood=[0.1, 0.9],
+                pace=0.5,
+                temperature=[0.9, 1.2],
+                top_p=[0.91, 0.94],
+                length=50,
+                research='',
+                link_style='always',
+                headline='見出し' if role == 'news' else '',
+                web_rate=0.7 if role == 'news' else 0.4,
+            )
+            for i, role in enumerate(['ordinary'] * 100 + group * 5)
+        ]
+        new = news.populate([dict(voice='replacement') for _ in range(150)]) + [
+            dict(voice=f'new-{i}', frequency=1.3) for i in range(50)
+        ]
+        b.init(old)
+        b.configure(True, False, 10)
+        b.post(None, '見出し', '', '記憶', ONE, 106, mark=(0, old[105]))
+        b.post(1, '', '', '>>1 未読', TWO, 103, mark=(0, old[102]))
+
+        def rows():
+            with closing(sqlite3.connect(b.path)) as db:
+                return db.execute('SELECT id,profile,frequency,turn FROM residents ORDER BY id').fetchall()
+
+        original = rows()
+        with self.assertRaises(ValueError):
+            b.init([*new[:-1], dict(new[-1], frequency=-1)])
+        self.assertEqual(rows(), original)
+        b.init(new)
+        after = rows()
+        self.assertEqual(len(after), 200)
+        changed = Counter()
+        for before, saved in zip(original, after[:150], strict=True):
+            if before == saved:
+                continue
+            self.assertEqual(before[0], saved[0])
+            self.assertEqual(before[2:], saved[2:])
+            profile = json.loads(saved[1])
+            previous = json.loads(before[1])
+            changed[previous['role']] += 1
+            self.assertTrue(0.05 <= profile['web_rate'] < 0.2)
+            self.assertEqual(profile, dict(previous, role='chat', headline='', web_rate=profile['web_rate']))
+        self.assertEqual(changed, {'news': 5, 'verify': 3})
+        self.assertEqual([json.loads(r[1]) for r in after[150:]], new[150:])
+        self.assertEqual(b.context(106)['profile']['role'], 'chat')
+        self.assertEqual(b.context(103)['profile']['role'], 'chat')
+        self.assertEqual(b.context(106)['memory'][0]['body'], '記憶')
+        self.assertEqual(b.context(106)['replies'][0]['number'], 2)
+        self.assertEqual(b.context(103)['memory'][0]['number'], 2)
+        self.assertEqual(b.settings(), dict(enabled=True, web=False, interval=10))
+        # Starting with the previous version's templates must leave the new roles and identities intact.
+        b.init(old)
+        b.post(1, '', '', '>>1 追記', ONE, 200)
+        b.init([dict(voice='replacement')] * 200)
+        self.assertEqual(rows(), after)
+        self.assertEqual(b.context(200)['memory'][0]['number'], 3)
 
     def test_web_counts_are_rolling_private_and_commit_with_posts(self):
         b = self.board

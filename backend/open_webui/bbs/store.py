@@ -21,7 +21,7 @@ from urllib.parse import urlsplit
 
 import numpy as np
 
-from open_webui.bbs import news
+from open_webui.bbs import everyday, news
 
 PAGE = 40
 CAP = 1000
@@ -323,20 +323,27 @@ def _frequency(profile):
 
 
 def _init_residents(db, profiles):
-    # Only the original full population needs upgrading. A restarted worker
-    # must not append a second cohort or replace anyone's memories or mood.
+    # Only upgrade known populations. The surrounding transaction commits the
+    # role changes and new residents together, so a restart cannot repeat them.
     profiles = list(profiles)
     existing = db.execute('SELECT id,profile FROM residents ORDER BY id').fetchall()
-    if len(existing) == 100 and len(profiles) == 150:
+    if len(existing) == 100 and len(profiles) in (150, 200):
         for (resident_id, saved), defaults in zip(existing, profiles):
             profile = {**defaults, **json.loads(saved)}
             db.execute(
                 'UPDATE residents SET profile=? WHERE id=?',
                 (json.dumps(profile, ensure_ascii=False), resident_id),
             )
-        profiles = profiles[len(existing) :]
+    elif len(existing) == 150 and len(profiles) == 200:
+        people = [json.loads(saved) for _, saved in existing]
+        for i, profile in news.chat_updates(people):
+            db.execute(
+                'UPDATE residents SET profile=? WHERE id=?',
+                (json.dumps(profile, ensure_ascii=False), existing[i][0]),
+            )
     elif existing:
         return
+    profiles = profiles[len(existing) :]
     db.executemany(
         'INSERT INTO residents(profile,frequency) VALUES (?,?)',
         [(json.dumps(p, ensure_ascii=False), _frequency(p)) for p in profiles],
@@ -734,11 +741,22 @@ class Store:
             recent = _records(db.execute(f'SELECT {THREAD} FROM threads t WHERE closed=0 ORDER BY bump DESC LIMIT 15'))
             seen = replies[0]['id'] if replies else db.execute('SELECT IFNULL(MAX(id),0) FROM posts').fetchone()[0]
             profile = json.loads(resident[0])
+            comments = []
+            if everyday.is_everyday(profile):
+                # One recent public comment per open thread gives a newcomer a reply target.
+                comments = _records(
+                    db.execute(
+                        f'SELECT {POST},t.title,{MINE} FROM threads t JOIN posts p ON p.id=t.bump '
+                        'WHERE t.closed=0 AND p.deleted=0 ORDER BY t.bump DESC LIMIT 5',
+                        (resident_id,),
+                    )
+                )
             news = _news(db, resident_id)
             if profile.get('role') in ('news', 'verify'):
                 news.extend(_news(db, resident_id, earlier=True))
             return dict(
                 profile=profile,
+                comments=comments,
                 news=news,
                 seen=seen,
                 memory=memory,
