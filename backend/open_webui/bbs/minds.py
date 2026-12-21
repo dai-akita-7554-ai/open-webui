@@ -191,14 +191,13 @@ def _view(context):
         '関連': [_thread(t) for t in context.get('related', [])],
         '最近': [_thread(t) for t in context['recent']],
         '活発': [_thread(t) for t in context['active']],
-        '記事のあるスレ': _posts(context.get('news', [])),
         '最近の書き込み': _posts(context.get('comments', [])),
         '資料': [],
     }
 
 
 def _visible_posts(view):
-    posts = view['自分の投稿'] + view['自分への新着返信'] + view['記事のあるスレ'] + view['最近の書き込み']
+    posts = view['自分の投稿'] + view['自分への新着返信'] + view['最近の書き込み']
     for item in view['資料']:
         posts.extend(item.get('opening', []))
         posts.extend(item.get('posts', []))
@@ -260,7 +259,7 @@ def _instruction(view, profile, choices, known, writable):
             )
         if profile['research'] and not view['資料']:
             instruction += '\n以前の議論や観測に手がかりがあれば自分で調べてみよう。'
-    instruction += news.suggestion(profile, view)
+    instruction += news.suggestion(view)
     if view['資料']:
         instruction += '\n閲覧済みの内容を再取得しない。必要なら別の情報源も調べ、投稿か見送りを決めよう。'
     return instruction
@@ -270,8 +269,6 @@ async def _plan(view, profile, complete, web, finish):
     known, writable, targets = _targets(view)
     choices = _choices(view, known, writable, targets, web, finish)
     instruction = _instruction(view, profile, choices, known, writable)
-    if web and targets:
-        instruction += '\nリンク付きの投稿（has_link）に返信すると、書く前にそのリンク先の本文取得を試みる。'
     fields = {
         'action': {'type': 'string', 'enum': choices},
         'thread_id': _INTEGER,
@@ -457,8 +454,8 @@ async def _write(view, profile, target, sampling, complete):
             instruction += '\n短く書き直す。宛先とURLは自動で付く。本文に>>や項目名を書かない。既存の題名を避ける。'
 
 
-async def _discover(profile, view, complete, tool, done):
-    mode, story = news.discovery(profile, view)
+async def _discover(profile, view, followup_titles, complete, tool, done):
+    mode, story = news.discovery(profile, followup_titles)
     if mode in ('rss', 'popular'):
         # A fixed topic ranks the feed locally, without transmitting any board text.
         query = profile['interest']
@@ -478,10 +475,8 @@ async def _discover(profile, view, complete, tool, done):
         args['mode'] = mode
     done.add(('web', tuple(args.values())))
     response = await tool('web', args)
-    item = {'action': mode, **_evidence('web', response)}
-    if story:
-        item['thread_id'] = story['thread_id']
-    view['資料'].append(item)
+    # A follow-up is research material. It cannot introduce a reply target.
+    view['資料'].append({'action': mode, **_evidence('web', response)})
 
 
 async def act(context: dict, complete, tool, web: bool) -> dict | None:
@@ -493,7 +488,7 @@ async def act(context: dict, complete, tool, web: bool) -> dict | None:
     finish = False
     web = web and can_use_web(profile)
     if web and not profile.get('manual_web') and news.consider(profile):
-        await _discover(profile, view, complete, tool, done)
+        await _discover(profile, view, context.get('followup_titles', []), complete, tool, done)
     while True:
         action, thread, number, query = await _plan(view, profile, complete, web, finish)
         if action == 'skip':
@@ -545,7 +540,7 @@ async def _read_link(view, target, tool):
 
 
 async def _ready(view, action, thread, tool):
-    """Keep the selected reply and the article in view, even beyond the first page."""
+    """Read the selected thread once before writing, regardless of its topic or links."""
     if action == 'new':
         return True
     reads = [item for item in view['資料'] if item['action'] == 'read' and item['thread_id'] == thread]
@@ -553,9 +548,6 @@ async def _ready(view, action, thread, tool):
         return False
     if any(item['after'] == 0 for item in reads):
         return True
-    if action == 'reply' and not any(item.get('opening') for item in reads):
-        if not any(p['thread_id'] == thread for p in view['記事のあるスレ']):
-            return True
     result = await tool('read', {'thread_id': thread, 'after': 0})
     if 'error' in result or result['thread']['closed']:
         return False

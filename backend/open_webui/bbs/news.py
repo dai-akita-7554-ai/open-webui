@@ -92,18 +92,11 @@ def populate(people):
     return people
 
 
-def suggestion(profile, view):
-    instruction = ''
+def suggestion(view):
     for item in view['資料']:
-        if not item.get('sources'):
-            continue
-        if item['action'] == 'follow':
-            instruction += f'\n続報に新しい事実があればスレ{item["thread_id"]}へ。無関係なら見送ろう。'
-        elif item['action'] in MODES:
-            instruction += '\n面白い新着記事があれば出典付きで new を選んでみよう。同じ話題なら元のスレへ。'
-    if view['記事のあるスレ'] and profile.get('role') in ('reaction', 'verify', 'chat'):
-        instruction += '\n「記事のあるスレ」に気になる話があれば、スレを読むか、感想・疑問を返そう。'
-    return instruction
+        if item.get('sources') and item['action'] in ('rss', 'news', 'popular'):
+            return '\n面白い新着記事があれば出典付きで new を選んでみよう。同じ話題の重複は避けよう。'
+    return ''
 
 
 def preferences(profile):
@@ -116,21 +109,20 @@ def consider(profile):
     return random.random() < profile.get('web_rate', 0)
 
 
-def discovery(profile, view):
+def discovery(profile, followup_titles):
     """Choose an opportunity, not a post or a deadline. Use only public BBS material."""
     role = profile.get('role')
-    stories = view['記事のあるスレ']
-    if role == 'verify' and stories and random.random() < 0.5:
+    if role == 'verify' and followup_titles and random.random() < 0.5:
         mode = 'follow'
     elif role == 'news':
         weights = list(profile['route'])
-        if not stories:
+        if not followup_titles:
             weights[-1] = 0
         mode = random.choices(MODES, weights=weights)[0]
     else:
         return 'web', None
     if mode == 'follow':
-        return mode, random.choice(stories)
+        return mode, random.choice(followup_titles)
     return mode, None
 
 
@@ -139,7 +131,7 @@ def query_request(profile, mode, story):
     topic = profile['interest']
     data = {'関心': topic, '今日': dt.datetime.now(dt.timezone(dt.timedelta(hours=9))).date().isoformat()}
     if story:
-        data['以前の話題'] = story['title'][:120]
+        data['以前の話題'] = story[:120]
         task = '以前の話題に進展があったか、新たな報道を探したい。'
     elif mode == 'news':
         task = '最近24時間のニュースを探したい。'

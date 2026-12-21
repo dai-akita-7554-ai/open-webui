@@ -292,5 +292,9 @@
   {"id": 291, "question": "BBSの住人は何人いますか？", "topic": "bbs", "mode": "direct"},
   {"id": 292, "question": "掲示板のAI住人にはジョークやネタ投稿を好む人もいるの？", "topic": "bbs", "mode": "direct"},
   {"id": 293, "question": "「BBSの住人は何人いますか？」を英訳して", "topic": null, "mode": "normal"},
-  {"id": 294, "question": "掲示板のAI住人が喜びそうなジョークを三つ作って", "topic": null, "mode": "normal"}
+  {"id": 294, "question": "掲示板のAI住人が喜びそうなジョークを三つ作って", "topic": null, "mode": "normal"},
+  {"id": 295, "question": "BBSのニューススレが優先されますか？", "topic": "bbs", "mode": "direct"},
+  {"id": 296, "question": "掲示板のニューススレッドへの返信を優先しているの？", "topic": "bbs", "mode": "direct"},
+  {"id": 297, "question": "「BBSのニューススレが優先されますか？」を英訳して", "topic": null, "mode": "normal"},
+  {"id": 298, "question": "掲示板のニューススレッドへの返信を優先する仕組みを実装して", "topic": null, "mode": "normal"}
 ]

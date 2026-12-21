@@ -87,11 +87,11 @@ class Visit(unittest.IsolatedAsyncioTestCase):
                 self.assertNotRegex(prompt, r'web_rate|manual_web|resident_id|gag_thread|deadpan|個性設定')
         person = next(p for p in people if p['role'] == 'riff')
         complete = AsyncMock(side_effect=[decide('reply', 12, 2), DRAFT])
-        tool = AsyncMock()
+        tool = AsyncMock(return_value=PAGE)
         with patch.object(minds, '_discover', side_effect=AssertionError('proactive discovery')):
             result = await minds.act(board(profile=person, comments=[REPLY]), complete, tool, True)
         self.assertEqual(result['body'], '>>2\n' + DRAFT['body'])
-        tool.assert_not_awaited()
+        tool.assert_awaited_once_with('read', {'thread_id': 12, 'after': 0})
         self.assertIn('web', choices(complete.await_args_list[0].args))
         for prompt in complete.await_args_list:
             system, data = prompt.args[0]
@@ -134,7 +134,7 @@ class Visit(unittest.IsolatedAsyncioTestCase):
         complete = AsyncMock(
             side_effect=[decide('reply', 12, 2), dict(name='名前を変更', title='', body='>>2\n持ってない')]
         )
-        result = await minds.act(context, complete, AsyncMock(), False)
+        result = await minds.act(context, complete, AsyncMock(return_value=PAGE), False)
         self.assertEqual(result, dict(thread_id=12, title='', name='名前を変更', body='>>2\n持ってない'))
         prompt = complete.await_args.args[0][1]['content']
         self.assertNotIn('REMOVED', prompt)
@@ -172,6 +172,7 @@ class Visit(unittest.IsolatedAsyncioTestCase):
                 {'items': []},
                 {'items': [dict(POST, mine=False, author='OMIT')]},
                 {'items': [source]},
+                dict(PAGE, posts=[POST, REPLY]),
             ]
         )
         result = await minds.act(board(), complete, tool, True)
@@ -183,6 +184,7 @@ class Visit(unittest.IsolatedAsyncioTestCase):
                 call('search', {'query': '時計', 'semantic': False}),
                 call('search', {'query': '時間', 'semantic': True}),
                 call('web', {'query': '時間の測定'}),
+                call('read', {'thread_id': 12, 'after': 0}),
             ],
         )
         messages = complete.await_args.args[0]
@@ -271,11 +273,11 @@ class Visit(unittest.IsolatedAsyncioTestCase):
             with self.subTest(action=plan['action']):
                 context = board(recent=[THREAD], replies=[REPLY])
                 complete = AsyncMock(side_effect=[plan, draft, DRAFT])
-                result = await minds.act(context, complete, AsyncMock(), False)
+                result = await minds.act(context, complete, AsyncMock(return_value=PAGE), False)
                 self.assertEqual(complete.await_count, 3)
                 self.assertEqual(result['title'], DRAFT['title'] if plan['action'] == 'new' else '')
                 self.assertEqual(result['body'], ('>>2\n' if plan['action'] == 'reply' else '') + DRAFT['body'])
                 complete = AsyncMock(side_effect=[plan, draft, draft])
                 with self.assertRaises(ValueError):
-                    await minds.act(context, complete, AsyncMock(), False)
+                    await minds.act(context, complete, AsyncMock(return_value=PAGE), False)
                 self.assertEqual(complete.await_count, 3)

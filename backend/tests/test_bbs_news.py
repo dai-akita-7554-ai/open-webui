@@ -140,13 +140,38 @@ class ArticleTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(draft['used_web'])
                 self.assertEqual(draft['source_url'], URL)
 
-    async def test_reaction_and_followup_keep_first_post_beyond_latest_page(self):
+    async def test_followup_is_research_only_and_does_not_supply_a_destination(self):
+        self.db.post(None, '観測会', '', 'https://example.invalid/older', [1, 0])
+        for n in range(16):
+            self.db.post(None, f'別の雑談 {n}', '', f'今日の話 {n}', [1, 0])
+        for role in ('news', 'verify'):
+            self.db.mark(1, 0, person(role=role, interest='星', route=[0, 0, 0, 1]))
+            context = self.db.context(1)
+            complete = AsyncMock(side_effect=[{'query': '観測会 続報'}, plan('skip')])
+            tool = AsyncMock(return_value=RESULT)
+            with patch.object(news.random, 'random', return_value=0.1):
+                self.assertIsNone(await minds.act(context, complete, tool, True))
+            tool.assert_awaited_once_with('web', {'query': '観測会 続報', 'mode': 'follow'})
+            query = json.loads(complete.await_args_list[0].args[0][1]['content'])
+            self.assertEqual(query['以前の話題'], '観測会')
+            self.assertNotIn('older', str(query))
+            system, data = complete.await_args.args[0]
+            self.assertNotIn('観測会', data['content'])
+            self.assertNotIn('スレ1へ', system['content'])
+            self.assertNotIn('記事のあるスレ', str(complete.await_args))
+            follow = json.loads(data['content'])['資料'][0]
+            self.assertEqual(follow['action'], 'follow')
+            self.assertTrue(follow['sources'])
+            self.assertNotIn('thread_id', follow)
+            self.assertNotIn(1, minds._targets(json.loads(data['content']))[0])
+
+    async def test_followup_and_reaction_can_read_and_choose_an_opener_beyond_latest_page(self):
         self.web.read_link = AsyncMock(return_value={'items': [], 'pages': 0, 'failed': True})
         self.db.post(None, '月面の調査', '', '記事 https://example.invalid/older', [1, 0])
         for n in range(16):
             self.db.post(1, '', '', f'感想 {n}', [1, 0])
         self.db.mark(1, 0, person(route=[0, 0, 0, 1]))
-        self.local.complete.side_effect = [{'query': '月面調査 続報'}, plan('reply', 1, 1), DRAFT]
+        self.local.complete.side_effect = [{'query': '月面調査 続報'}, plan('read', 1), plan('reply', 1, 1), DRAFT]
         await self.board.once(True)
         self.web.lookup.assert_awaited_once_with('月面調査 続報', 'follow')
         final = json.loads(self.local.complete.await_args.args[0][1]['content'])
@@ -157,9 +182,13 @@ class ArticleTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(text.startswith('>>1\n'))
         self.assertTrue(text.endswith(URL))
         self.db.mark(1, 0, person(role='reaction', web_rate=0))
-        self.local.complete.side_effect = [plan('reply', 1, 1), dict(body='それ本当？', name='', title='')]
+        self.local.complete.side_effect = [
+            plan('read', 1),
+            plan('reply', 1, 1),
+            dict(body='それ本当？', name='', title=''),
+        ]
         await self.board.once(False)
-        self.assertIn('記事のあるスレ', self.local.complete.await_args_list[-2].args[0][0]['content'])
+        self.assertNotIn('記事のあるスレ', str(self.local.complete.await_args_list))
         self.assertEqual(self.db.thread(1)['posts'][-1]['body'], '>>1\nそれ本当？')
         self.assertEqual(self.web.lookup.await_count, 1)
 
@@ -182,8 +211,6 @@ class ArticleTests(unittest.IsolatedAsyncioTestCase):
         for n in range(16):
             self.db.post(1, '', '', f'感想 {n}', [1, 0])
         context = self.db.context(1)
-        first = context['news'][0]
-        context['news'] = []
         self.local.complete.side_effect = [
             plan('read', 1),
             plan('reply', 1, 1),
@@ -193,8 +220,7 @@ class ArticleTests(unittest.IsolatedAsyncioTestCase):
         result = await minds.act(context, self.local.complete, tool, False)
         self.assertEqual(result['body'], '>>1\nこの件は？')
         tool.assert_awaited_once()
-        context['news'] = [first]
-        self.local.complete.side_effect = [plan('read', 1), plan('reply', 1, 1)]
+        self.local.complete.side_effect = [plan('read', 1), plan('reply', 1, 17)]
         tool.return_value = {'error': 'Unavailable'}
         self.assertIsNone(await minds.act(context, self.local.complete, tool, False))
 

@@ -21,7 +21,7 @@ from urllib.parse import urlsplit
 
 import numpy as np
 
-from open_webui.bbs import everyday, news
+from open_webui.bbs import news
 
 PAGE = 40
 CAP = 1000
@@ -80,6 +80,12 @@ DAY = 86400
 POST = 'p.id, p.thread_id, p.number, p.name, p.body, p.created, p.deleted'
 THREAD = 't.id, t.title, t.updated, t.count, t.closed'
 MINE = 'EXISTS (SELECT 1 FROM authors a WHERE a.post=p.id AND a.resident=?) AS mine'
+RECENT_COMMENTS = (
+    'FROM threads t JOIN posts p ON p.id=t.bump LEFT JOIN authors a ON a.post=p.id '
+    'WHERE t.closed=0 AND p.deleted=0 ORDER BY t.bump DESC LIMIT 5'
+)
+# JavaScript's word boundaries are ASCII even in Japanese prose.
+POST_URL = re.compile(r'(?a:\bhttps?)://[^\s\ufeff<>"「」『』【】（）、。！？]+', re.I)
 
 
 class DuplicateNews(ValueError):
@@ -108,8 +114,7 @@ def _web24(db):
 
 def post_links(body):
     """Mirror the BBS renderer's boundaries. The Web reader still checks destinations."""
-    # JavaScript's word boundaries are ASCII even in Japanese prose.
-    for match in re.finditer(r'(?a:\bhttps?)://[^\s\ufeff<>"「」『』【】（）、。！？]+', body, re.I):
+    for match in POST_URL.finditer(body):
         url = match.group()
         standalone = (match.start() == 0 or body[match.start() - 1] == '\n') and (
             match.end() == len(body) or body[match.end()] == '\n'
@@ -185,36 +190,34 @@ def _check_source(db, source_url, source_title, title, body, resident_id, now):
     return headline
 
 
-def _news(db, resident_id=None, *, earlier=False):
+def _followup_titles(db, *, earlier=False):
     now = int(time.time())
     start, end, limit = (now - 7 * DAY, now - DAY, 1) if earlier else (now - DAY, now + 1, 5)
     # Bound the candidate set even if many stories have been closed.
     rows = db.execute(
-        f'SELECT {POST},t.title,a.resident FROM posts p JOIN threads t ON t.id=p.thread_id '
-        'LEFT JOIN authors a ON a.post=p.id WHERE p.id IN (SELECT post FROM news_links '
+        'SELECT t.title FROM posts p JOIN threads t ON t.id=p.thread_id '
+        'WHERE p.id IN (SELECT post FROM news_links '
         'WHERE opening=1 AND created>=? AND created<? ORDER BY created DESC,post DESC LIMIT 100) '
         'AND p.deleted=0 AND t.closed=0 ORDER BY p.id DESC LIMIT ?',
         (start, end, limit),
     )
-    posts = _records(rows)
-    if resident_id is not None:
-        for post in posts:
-            post['mine'] = post.pop('resident') == resident_id
-    return posts
+    return [row[0] for row in rows]
 
 
-def _interested(rows, stories):
-    articles = [(s['resident'], (s['title'] + s['body']).casefold()) for s in stories]
+def _interested(db, rows):
+    # Use the same recent posts as the residents see. A URL alone isn't a topic.
+    comments = [
+        (author, POST_URL.sub(' ', title + '\n' + body).casefold())
+        for author, title, body in db.execute(f'SELECT a.resident,t.title,p.body {RECENT_COMMENTS}')
+    ]
     interested = set()
-    if not articles:
+    if not comments:
         return interested
     for row in rows:
         profile = json.loads(row['profile'])
         topics = profile.get('interest', '').casefold().split('・')
-        for author, article in articles:
-            if author == row['id']:
-                continue
-            if profile.get('role') in ('reaction', 'verify') or any(t and t in article for t in topics):
+        for author, comment in comments:
+            if author != row['id'] and any(t and t in comment for t in topics):
                 interested.add(row['id'])
                 break
     return interested
@@ -525,14 +528,15 @@ class Store:
                 (resident_id, thread_id, after),
             )
             posts = _records(rows)
-            opening = _records(
-                db.execute(
-                    f'SELECT {POST},t.title,{MINE} FROM posts p JOIN threads t ON t.id=p.thread_id '
-                    'WHERE p.thread_id=? AND p.number=1 AND p.deleted=0 AND EXISTS '
-                    '(SELECT 1 FROM news_links WHERE post=p.id)',
-                    (resident_id, thread_id),
+            opening = []
+            if not any(p['number'] == 1 for p in posts):
+                opening = _records(
+                    db.execute(
+                        f'SELECT {POST},t.title,{MINE} FROM posts p JOIN threads t ON t.id=p.thread_id '
+                        'WHERE p.thread_id=? AND p.number=1 AND p.deleted=0',
+                        (resident_id, thread_id),
+                    )
                 )
-            )
             return {
                 'thread': thread,
                 'posts': posts if after else posts[::-1],
@@ -698,17 +702,23 @@ class Store:
             if len(pool) > 1 and rows[-1]['turn']:
                 pool.pop(rows[-1]['id'])
             quiet = set(list(pool)[: max(1, len(pool) // 10)])
-            interested = _interested(rows, _news(db))
-            groups = [(waiting, 40), (active, 20), (interested, 15), (set(pool), 15), (quiet, 10)]
-            choices = [(sorted(pool.keys() & keys), weight) for keys, weight in groups if pool.keys() & keys]
+            interested = _interested(db, rows)
+            # Only the general draw (None) adjusts the frequency of news discovery.
+            groups = [(waiting, 40), (active, 20), (interested, 15), (None, 15), (quiet, 10)]
+            choices = [
+                (sorted(pool.keys() & keys) if keys is not None else None, weight)
+                for keys, weight in groups
+                if keys is None or pool.keys() & keys
+            ]
             options, weights = zip(*choices, strict=True)
             group = random.choices(options, weights=weights)[0]
-            if web and len(group) == len(pool):
+            if web and group is None:
                 weight = _news_weight(db)
                 for row in rows:
                     if row['id'] in pool and json.loads(row['profile']).get('role') == 'news':
                         pool[row['id']] *= weight
-            return random.choices(group, weights=[pool[key] for key in group])[0]
+            members = sorted(pool) if group is None else group
+            return random.choices(members, weights=[pool[key] for key in members])[0]
 
     def context(self, resident_id):
         with self._session() as db:
@@ -741,23 +751,16 @@ class Store:
             recent = _records(db.execute(f'SELECT {THREAD} FROM threads t WHERE closed=0 ORDER BY bump DESC LIMIT 15'))
             seen = replies[0]['id'] if replies else db.execute('SELECT IFNULL(MAX(id),0) FROM posts').fetchone()[0]
             profile = json.loads(resident[0])
-            comments = []
-            if everyday.is_everyday(profile):
-                # One recent public comment per open thread gives a newcomer a reply target.
-                comments = _records(
-                    db.execute(
-                        f'SELECT {POST},t.title,{MINE} FROM threads t JOIN posts p ON p.id=t.bump '
-                        'WHERE t.closed=0 AND p.deleted=0 ORDER BY t.bump DESC LIMIT 5',
-                        (resident_id,),
-                    )
-                )
-            news = _news(db, resident_id)
+            comments = _records(
+                db.execute(f'SELECT {POST},t.title,a.resident IS ? AS mine {RECENT_COMMENTS}', (resident_id,))
+            )
+            followup_titles = []
             if profile.get('role') in ('news', 'verify'):
-                news.extend(_news(db, resident_id, earlier=True))
+                followup_titles = _followup_titles(db) + _followup_titles(db, earlier=True)
             return dict(
                 profile=profile,
                 comments=comments,
-                news=news,
+                followup_titles=followup_titles,
                 seen=seen,
                 memory=memory,
                 replies=replies,

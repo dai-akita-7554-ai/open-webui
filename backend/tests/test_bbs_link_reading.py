@@ -44,24 +44,30 @@ class PostedLinks(unittest.IsolatedAsyncioTestCase):
         guard.start()
         self.addCleanup(guard.stop)
 
-    async def test_newcomer_sees_five_public_comments_and_can_still_start_a_gag_thread_or_skip(self):
+    async def test_recent_comments_and_reply_options_do_not_depend_on_role_or_links(self):
         for i in range(1, 9):
-            self.db.post(None, f'話題 {i}', '', f'開幕 {i}', [1, 0])
+            self.db.post(None, f'話題 {i}', '', f'開幕 {i}' + ('\n' + URL if i in (2, 4) else ''), [1, 0])
         self.db.close(8)
         self.db.delete(7)
         self.db.post(1, '', '', '久々の続き', [0, 1], 1)
-        self.assertEqual(self.db.context(1)['comments'], [])
-        self.db.mark(1, 0, next(p for p in minds.profiles() if p['role'] == 'gag_thread'))
+        people = minds.profiles()
         self.local.complete.return_value = plan('skip')
-        self.assertIsNone(await self.board.once(False))
-        (system, data), schema, _ = self.local.complete.await_args.args
-        comments = json.loads(data['content'])['最近の書き込み']
-        self.assertEqual([p['thread_id'] for p in comments], [1, 6, 5, 4, 3])
-        self.assertEqual(comments[0]['number'], 2)
-        self.assertTrue(comments[0]['mine'])
-        self.assertFalse(any('resident' in p or 'id' in p for p in comments))
-        self.assertIn('ネタスレ', system['content'])
-        self.assertTrue({'new', 'reply', 'skip'} <= set(schema['properties']['action']['enum']))
+        for role in ('ordinary', 'reaction', 'news', 'chat', 'verify', 'gag_thread'):
+            self.db.mark(1, 0, next(p for p in people if p['role'] == role))
+            self.assertIsNone(await self.board.once(False))
+            (system, data), schema, _ = self.local.complete.await_args.args
+            view = json.loads(data['content'])
+            comments = view['最近の書き込み']
+            self.assertNotIn('記事のあるスレ', str((system, view)))
+            self.assertNotIn('followup_titles', view)
+            self.assertEqual([p['thread_id'] for p in comments], [1, 6, 5, 4, 3])
+            self.assertEqual([p['thread_id'] for p in comments if p['has_link']], [4])
+            self.assertTrue(comments[0]['mine'])
+            self.assertFalse(any('resident' in p or 'id' in p for p in comments))
+            self.assertEqual(minds._targets(view)[2], {(6, 1), (5, 1), (4, 1), (3, 1)})
+            self.assertTrue({'new', 'reply', 'skip'} <= set(schema['properties']['action']['enum']))
+            if role == 'gag_thread':
+                self.assertIn('ネタスレ', system['content'])
 
     async def test_newcomer_can_choose_search_or_read_a_recent_link_only_when_permitted(self):
         newcomer = next(p for p in minds.profiles() if p['role'] == 'joke')
@@ -119,6 +125,16 @@ class PostedLinks(unittest.IsolatedAsyncioTestCase):
         self.assertIn('望遠鏡は昨年', str(self.local.complete.await_args.args[0]))
         self.assertEqual(self.db.thread(1)['posts'][-1]['body'], DRAFT['body'])
 
+    async def test_latest_reply_can_use_an_older_link_only_after_selecting_the_thread(self):
+        self.db.post(None, '最初の記事', '', URL, [1, 0])
+        for n in range(16):
+            self.db.post(1, '', '', f'一言 {n}', [0, 1])
+        self.local.complete.side_effect = [plan('reply', 17), dict(DRAFT, source=1)]
+        await self.board.once(True)
+        self.assertNotIn(URL, str(self.local.complete.await_args_list[0].args[0]))
+        self.web.read_link.assert_awaited_once_with(URL)
+        self.assertEqual(self.db.thread(1)['posts'][-1]['body'], '>>17\n' + DRAFT['body'])
+
     async def test_plain_response_considers_latest_link_in_unlinked_thread(self):
         self.db.post(None, '望遠鏡', '', '何年前？', [1, 0])
         self.db.post(1, '', '', URL, [0, 1])
@@ -132,7 +148,11 @@ class PostedLinks(unittest.IsolatedAsyncioTestCase):
         for enabled, server, rate in [(False, True, 1), (True, False, 1), (True, True, 0)]:
             self.db.mark(1, 0, dict(self.person, web_rate=rate))
             self.web.policy.return_value = server
-            self.local.complete.side_effect = [plan(), dict(DRAFT, body=f'公開日は？ {enabled} {server}')]
+            self.local.complete.side_effect = [
+                plan('read', 0),
+                plan(),
+                dict(DRAFT, body=f'公開日は？ {enabled} {server}'),
+            ]
             await self.board.once(enabled)
             self.assertNotIn('source', self.local.complete.await_args.args[1]['properties'])
         self.db.mark(1, 0, self.person)

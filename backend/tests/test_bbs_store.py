@@ -194,6 +194,7 @@ class StoreTests(unittest.TestCase):
 
     def test_news_link_deduplication_and_moderation(self):
         b = self.board
+        b.mark(1, 0, dict(PEOPLE[0], role='news'))
         url = 'https://example.invalid/page?id=42&utm_source=test#top'
         variant = 'https://EXAMPLE.invalid:443/page/?id=42'
         other = 'https://example.invalid/page?id=43'
@@ -214,8 +215,9 @@ class StoreTests(unittest.TestCase):
             key, fingerprint = db.execute('SELECT source,headline FROM news_links WHERE post=1').fetchone()
             self.assertEqual((len(key), len(fingerprint)), (32, 128))
             self.assertNotIn(url.encode(), key)
+        self.assertEqual(b.context(1)['followup_titles'], ['ニュース'])
         b.close(1)
-        self.assertEqual(b.context(1)['news'], [])
+        self.assertEqual(b.context(1)['followup_titles'], [])
         b.delete(1)
         self.assertEqual(b.known_sources([url, variant, other]), {other})
         self.assertIsNone(b.read(1, 2)['opening'])
@@ -259,7 +261,7 @@ class StoreTests(unittest.TestCase):
         self.assertIsNone(b.post_link(2, 1))
         self.assertIsNone(b.post_link(2, 2))
 
-    def test_human_news_and_earlier_threads_do_not_reveal_authorship(self):
+    def test_only_collectors_get_recent_and_earlier_titles_for_followup(self):
         b = self.board
         url = 'https://example.invalid/human'
         now = 1_750_000_000
@@ -267,44 +269,85 @@ class StoreTests(unittest.TestCase):
             b.mark(1, 0, dict(PEOPLE[0], role='verify'))
             b.post(None, '話題', '', '最初の記事\n' + url, ONE)
             b.post(None, '壊れたリンク', '', 'https://[broken', ONE)
-            for n in range(17):
-                b.post(1, '', '', str(n), TWO, 2)
             self.assertEqual(b.known_sources([url]), {url})
-            self.assertEqual(len(b.context(1)['news']), 1)
-            item = b.context(1)['news'][0]
-            self.assertFalse(item['mine'])
-            self.assertNotIn('resident', item)
-            view = b.read(1, 1)
-            self.assertEqual(view['posts'][0]['number'], 4)
-            self.assertEqual(view['opening'], item)
+            self.assertEqual(b.context(1)['followup_titles'], ['話題'])
+            self.assertEqual(b.context(2)['followup_titles'], [])
         with patch.object(store.time, 'time', return_value=now + 2 * 86_400):
-            self.assertEqual(b.context(1)['news'], [item])
-            self.assertEqual(b.context(2)['news'], [])
-        with patch.object(store.time, 'time', return_value=now + 8 * 86_400):
-            self.assertEqual(b.context(1)['news'], [])
+            for n in range(6):
+                b.post(None, f'新着{n}', '', f'{url}/{n}', ONE)
+            self.assertEqual(b.context(1)['followup_titles'], [f'新着{n}' for n in range(5, 0, -1)] + ['話題'])
+            b.mark(2, 0, dict(PEOPLE[1], role='reaction'))
+            self.assertEqual(b.context(2)['followup_titles'], [])
+        with patch.object(store.time, 'time', return_value=now + 10 * 86_400):
+            self.assertEqual(b.context(1)['followup_titles'], [])
 
-    def test_news_selection_uses_affinity_and_excludes_own_story(self):
+    def test_read_keeps_opening_once_with_or_without_link(self):
+        b = self.board
+        for thread, body in enumerate(['雑談', '記事 https://example.invalid/news'], 1):
+            b.post(None, f'話題{thread}', '', body, ONE, 2)
+            self.assertIsNone(b.read(thread, 1)['opening'])
+            for n in range(17):
+                b.post(thread, '', '', str(n), TWO)
+            view = b.read(thread, 1)
+            self.assertEqual(view['posts'][0]['number'], 4)
+            self.assertEqual(view['opening']['body'], body)
+            self.assertFalse(view['opening']['mine'])
+            self.assertNotIn('resident', view['opening'])
+            self.assertTrue(b.read(thread, 2, after=1)['opening']['mine'])
+
+    def test_interest_draw_uses_title_and_latest_comment_regardless_of_link_or_role(self):
         b = store.Store(self.board.path.parent / 'pool.sqlite3')
-        b.init([PEOPLE[0], dict(role='reaction'), dict(role='verify'), PEOPLE[1]])
-        b.post(None, '科学の話', '', 'https://example.invalid/news', ONE, 2)
-        b.post(1, '', '', '>>1 おもしろい', TWO)
-        self.assertTrue(b.context(2)['news'][0]['mine'])
-        with patch.object(store.random, 'choices', side_effect=[[[1, 3]], [1]]) as choose:
-            self.assertEqual(b.choose(), 1)
-        first = choose.call_args_list[0]
-        self.assertEqual(first.kwargs['weights'], (40, 20, 15, 15, 10))
-        self.assertEqual(first.args[0][2], [1, 3])
+        b.init(
+            [
+                PEOPLE[0],
+                dict(role='reaction', interest='科学'),
+                dict(role='verify', interest='映画'),
+                dict(role='chat', interest='政治・社会'),
+                dict(role='reaction', interest='睡眠'),
+            ]
+        )
+        b.post(None, '科学の話', '', '睡眠\nhttps://example.invalid/story', ONE, 1)
+        for suffix in ('', '\nhttps://example.invalid/映画'):
+            b.post(1, '', '', '>>1 社会への影響は？' + suffix, TWO, 2)
+            with patch.object(store.random, 'choices', side_effect=[[[1, 4]], [1]]) as choose:
+                self.assertEqual(b.choose(), 1)
+            first = choose.call_args_list[0]
+            self.assertEqual(first.kwargs['weights'], (40, 20, 15, 15, 10))
+            self.assertEqual(first.args[0][2], [1, 4])
+        for n in range(5):
+            b.post(None, f'日常{n}', '', '昼ごはん', ONE)
+        with patch.object(store.random, 'choices', side_effect=[[[1]], [1]]) as choose:
+            b.choose()
+        self.assertEqual(choose.call_args_list[0].kwargs['weights'], (40, 20, 15, 10))
+
+    def test_same_five_latest_comments_for_all_roles(self):
+        b = self.board
+        for i in range(1, 9):
+            b.post(None, f'話題{i}', '', f'最初{i}', ONE)
+        b.close(8)
+        b.delete(7)
+        b.post(1, '', '', '続き', TWO, 1)
+        for role in ('ordinary', 'news', 'verify', 'reaction', 'chat', 'joke'):
+            b.mark(1, 0, dict(PEOPLE[0], role=role))
+            comments = b.context(1)['comments']
+            self.assertEqual([p['thread_id'] for p in comments], [1, 6, 5, 4, 3])
+            self.assertEqual(comments[0]['body'], '続き')
+            self.assertTrue(comments[0]['mine'])
+            self.assertFalse(any('resident' in p for p in comments))
+        self.assertFalse(b.context(2)['comments'][0]['mine'])
 
     def test_general_draw_adjusts_news_preference_without_changing_web_off(self):
         b = store.Store(self.board.path.parent / 'weighted.sqlite3')
-        b.init([dict(role='news'), dict(role='ordinary')])
+        b.init([dict(role=role, interest='料理') for role in ('news', 'ordinary')])
+        b.post(None, '料理', '', 'なに作る？', ONE)
 
-        def weights(web):
-            with patch.object(store.random, 'choices', side_effect=[[[1, 2]], [1]]) as choose:
+        def weights(web, group=None):
+            with patch.object(store.random, 'choices', side_effect=[[group], [1]]) as choose:
                 b.choose(web)
                 return choose.call_args.kwargs['weights']
 
         self.assertEqual(weights(False), [1, 1])
+        self.assertEqual(weights(True, [1, 2]), [1, 1])
         self.assertGreater(weights(True)[0], 1)
         url = 'https://example.invalid/synthetic'
         b.post(None, '記事', '', url, ONE, 1, source_url=url)

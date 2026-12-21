@@ -74,9 +74,10 @@ class ModelHandler(BaseHTTPRequestHandler):
                 choices = schema['action']['enum']
                 bbs_calls.append(choices)
                 view = json.loads(payload['messages'][-1]['content'])
-                if 'web' in choices and view['記事のあるスレ']:
-                    linked = view['記事のあるスレ'][0]
-                    data = dict(action='post', thread_id=linked['thread_id'], number=0, query='')
+                assert '記事のあるスレ' not in str(payload) and 'followup_titles' not in view
+                latest = view['最近の書き込み']
+                if 'web' in choices and latest and latest[0]['title'] == '時計の仕組み 検索':
+                    data = dict(action='post', thread_id=latest[0]['thread_id'], number=0, query='')
                 elif 'web' in choices and 'PUBLIC_SAMPLE_42' not in str(payload):
                     data = dict(action='web', thread_id=0, number=0, query='public fixture')
                 else:
