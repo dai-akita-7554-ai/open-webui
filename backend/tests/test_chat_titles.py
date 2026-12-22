@@ -1,8 +1,10 @@
 import json
 import os
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
+from open_webui.routers import system_model
 from open_webui.utils import chat_titles as titles
 
 
@@ -50,3 +52,30 @@ class TitleTests(unittest.TestCase):
         for empty in ('...', '？', '', None, [{'type': 'image_url'}]):
             message['content'] = empty
             self.assertEqual(titles.first_question(messages), '新しいチャット')
+
+
+class TitleEndpointTests(unittest.IsolatedAsyncioTestCase):
+    async def test_selected_system_model_and_safe_manual_fallback(self):
+        request = SimpleNamespace(state=SimpleNamespace())
+        user = SimpleNamespace(id='test', email='test@example.org', name='Test', role='user')
+        form = {'model': 'chat', 'messages': [{'role': 'user', 'content': '最初の質問'}]}
+        models = {name: {'id': name} for name in ('chat', 'titles')}
+        settings = {'system_model.title.model': 'titles', 'system_model.params': {'max_tokens': 256}}
+        invalid = {'choices': [{'message': {'reasoning_content': '{"title":"private"}'}}]}
+        with (
+            patch.dict(os.environ, LAN_CHAT_FAST_TITLE_MODEL='titles'),
+            patch.object(system_model.Config, 'get', side_effect=[True, '', False]),
+            patch.object(system_model.Config, 'get_many', return_value=settings),
+            patch.object(system_model, 'add_tether_model', return_value=models),
+            patch.object(system_model, 'generate_chat_completion', return_value=invalid) as generate,
+        ):
+            result = await system_model.title_completion(request, form, user)
+            self.assertEqual(titles.generated_title(result), '最初の質問')
+            self.assertNotIn('private', str(result))
+            payload = generate.await_args.kwargs['form_data']
+            self.assertEqual(payload['model'], 'titles')
+            self.assertEqual(payload['max_tokens'], 96)
+            self.assertEqual(payload['chat_template_kwargs'], {'enable_thinking': False})
+            disabled = await system_model.title_completion(request, form, user)
+            self.assertIn(b'disabled', disabled.body)
+            generate.assert_awaited_once()

@@ -33,7 +33,8 @@ async function vaultResponse(
 ) {
 	const response = await fetch(WEBUI_API_BASE_URL + '/vault/' + endpoint, {
 		method,
-		headers: { Authorization: 'Bearer ' + localStorage.token, 'Content-Type': 'application/json' },
+		credentials: 'same-origin',
+		headers: { 'Content-Type': 'application/json' },
 		cache: 'no-store',
 		signal,
 		body: body === undefined ? undefined : JSON.stringify(body)

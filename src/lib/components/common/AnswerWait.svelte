@@ -16,7 +16,8 @@
 			const timeout = setTimeout(() => controller.abort(), 4000);
 			try {
 				const response = await fetch(WEBUI_API_BASE_URL + '/answer-queue', {
-					headers: { Authorization: 'Bearer ' + localStorage.token, 'X-Answer-Id': answerId },
+					credentials: 'same-origin',
+					headers: { 'X-Answer-Id': answerId },
 					signal: controller.signal,
 					cache: 'no-store'
 				});

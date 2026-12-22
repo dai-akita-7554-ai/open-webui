@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onMount, onDestroy, tick } from 'svelte';
 	import { toast } from 'svelte-sonner';
+	import { captureSession } from '$lib/stores/session';
 	import { vaultRequest } from '$lib/apis/vault';
 	import {
 		generateLocalImage,
@@ -31,13 +32,12 @@
 	let controller: AbortController | undefined;
 	let saving = false;
 	let origin = '';
-	let token = '';
+	const sameSession = captureSession();
 	$: valid =
 		prompt.trim() && prompt.length <= 2000 && sizes.includes(size) && options.includes(model);
 	$: if (dialog?.open && context !== origin && !saving) dismiss();
 
 	onMount(() => {
-		token = localStorage.token;
 		const request = new AbortController();
 		vaultRequest<{ models: string[]; sizes: number[] }>(
 			'local-images',
@@ -57,7 +57,7 @@
 	onDestroy(() => controller?.abort());
 
 	export async function open(question?: ImageQuestion, edited?: string) {
-		if (!available || disabled || token !== localStorage.token) {
+		if (!available || disabled || !sameSession()) {
 			toast.error('現在、画像生成を利用できません。');
 			return;
 		}
@@ -86,7 +86,7 @@
 	}
 
 	async function generate() {
-		if (!valid || controller || saving || disabled || token !== localStorage.token) return;
+		if (!valid || controller || saving || disabled || !sameSession()) return;
 		error = '';
 		controller = new AbortController();
 		const signal = controller.signal;
@@ -97,7 +97,7 @@
 				proof
 			);
 			signal.throwIfAborted();
-			if (origin !== context || token !== localStorage.token)
+			if (origin !== context || !sameSession())
 				throw Error('チャットが変更されました。');
 			saving = true;
 			await save(result);

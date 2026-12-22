@@ -7,13 +7,13 @@ import logging
 import uuid
 from typing import Literal
 
-import bcrypt
 from open_webui.internal.db import Base, get_async_db, get_async_db_context
+from open_webui.models.auth_sessions import AuthSession, AuthSessionModel
 from open_webui.models.users import User, UserModel, UserProfileImageResponse, Users, UserStatus
 from open_webui.utils.local_accounts import DisplayName, LoginName, local_address
 from open_webui.utils.validate import validate_image_url
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, SecretStr, field_validator
-from sqlalchemy import JSON, Boolean, Column, String, Text, delete, select, update
+from sqlalchemy import JSON, Column, String, Text, delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -22,18 +22,17 @@ log = logging.getLogger(__name__)
 # Pre-computed hash verified on signin paths that lack a real credential
 # (unknown user, inactive account) so response timing cannot reveal
 # whether an account exists (CWE-208).
-PLACEHOLDER_HASH = bcrypt.hashpw(b'placeholder', bcrypt.gensalt()).decode('utf-8')
+PLACEHOLDER_HASH = '$2b$12$C8gZEAoMcuor/vGrHZReWe7UuT.ChnmV6eAfp8.qZJj5ZUxJbUeXy'
 
 
 class Auth(Base):  # credential ↔ user linkage
-    """Maps a user ID to an email/password pair with an active flag."""
+    """Maps a user ID to an email/password pair."""
 
     __tablename__ = 'auth'
 
     id = Column(String, primary_key=True, unique=True)  # mirrors User.id
     email = Column(String)  # login address, kept in sync with User.email
     password = Column(Text)  # argon2 / bcrypt hash
-    active = Column(Boolean)  # account soft-disable toggle
     mfa = Column(JSON, nullable=True)
     session_stamp = Column(Text, nullable=True)
 
@@ -83,7 +82,6 @@ class AuthModel(BaseModel):
     id: str
     email: str
     password: str
-    active: bool = True
     mfa: MfaData | None = None
     session_stamp: str | None = None
 
@@ -103,13 +101,18 @@ class SigninResponse(Token, UserProfileImageResponse):
     pass
 
 
-class SessionUserResponse(Token, UserProfileImageResponse):
+class SessionUserResponse(UserProfileImageResponse):
     encrypted_storage: bool = False
     expires_at: int | None = None
     permissions: dict | None = None
 
 
+class BearerSessionUserResponse(SessionUserResponse, Token):
+    pass
+
+
 class SessionUserInfoResponse(SessionUserResponse, UserStatus):
+    profile_banner_image_url: str | None = None
     bio: str | None = None
     gender: str | None = None
     date_of_birth: dt.date | None = None
@@ -149,6 +152,10 @@ class MfaEnrollmentResponse(SessionUserResponse):
     recovery_codes: list[str]
 
 
+class BearerMfaEnrollmentResponse(MfaEnrollmentResponse, Token):
+    pass
+
+
 class MfaChallengeForm(BaseModel):
     model_config = ConfigDict(extra='forbid')
     challenge_token: SecretStr = Field(min_length=20, max_length=160)
@@ -169,7 +176,8 @@ class MfaRecoveryForm(MfaChallengeForm):
     reset_token: SecretStr = Field(min_length=20, max_length=160)
 
 
-SigninResult = SessionUserResponse | MfaChallengeResponse | PendingUserResponse
+SessionResult = BearerSessionUserResponse | SessionUserResponse
+SigninResult = SessionResult | MfaChallengeResponse | PendingUserResponse
 
 
 class SigninForm(BaseModel):
@@ -179,7 +187,8 @@ class SigninForm(BaseModel):
 
     @property
     def email(self) -> str:
-        return self.username.lower() if '@' in self.username else local_address(self.username)
+        login = self.username.strip()
+        return login.lower() if '@' in login else local_address(login)
 
 
 class LdapForm(BaseModel):
@@ -235,6 +244,26 @@ class AuthsTable:
         row = await db.get(Auth, user_id, populate_existing=True)
         return AuthModel.model_validate(row) if row else None
 
+    async def get_auth_user_session(
+        self,
+        user_id: str,
+        session_id: str | None = None,
+    ) -> tuple[AuthModel | None, UserModel | None, AuthSessionModel | None]:
+        """Fetch auth, user and optional session rows in one query."""
+        query = select(Auth, User).outerjoin(User, User.id == Auth.id).where(Auth.id == user_id)
+        if session_id:
+            query = query.add_columns(AuthSession).outerjoin(
+                AuthSession, (AuthSession.id == session_id) & (AuthSession.user_id == Auth.id)
+            )
+        async with get_async_db() as db:
+            row = (await db.execute(query)).first()
+            if row is None:
+                return None, None, None
+            auth = AuthModel.model_validate(row[0])
+            user = UserModel.model_validate(row[1]) if row[1] is not None else None
+            auth_session = AuthSessionModel.model_validate(row[2]) if session_id and row[2] is not None else None
+            return auth, user, auth_session
+
     @staticmethod
     def clear_mfa_challenges(value: dict | None) -> dict | None:
         if value is None:
@@ -258,7 +287,6 @@ class AuthsTable:
             update(Auth)
             .where(
                 Auth.id == auth.id,
-                Auth.active.is_(True),
                 Auth.password == auth.password,
                 Auth.session_stamp == auth.session_stamp,
                 revision == expected if expected is not None else revision.is_(None),
@@ -268,6 +296,8 @@ class AuthsTable:
         )
         if result.rowcount != 1:
             return None
+        if revoke:
+            await db.execute(delete(AuthSession).where(AuthSession.user_id == auth.id))
         return auth.model_copy(update={'mfa': mfa, 'session_stamp': stamp})
 
     async def revoke_sessions_by_user_id(self, user_id: str, *, db: AsyncSession) -> bool:
@@ -292,6 +322,7 @@ class AuthsTable:
         )
         if result.rowcount != 1:
             raise ValueError('Authentication changed in another request. Please try again.')
+        await db.execute(delete(AuthSession).where(AuthSession.user_id == user_id))
         return True
 
     async def revoke_all_sessions(self, *, db: AsyncSession) -> list[str]:
@@ -313,7 +344,7 @@ class AuthsTable:
     ) -> UserModel | None:
         """Create an Auth + User pair inside a single transaction."""
         async with get_async_db_context(db) as session:
-            log.info('insert_new_auth')
+            log.debug('insert_new_auth')
 
             new_id = str(uuid.uuid4())
 
@@ -321,7 +352,6 @@ class AuthsTable:
                 id=new_id,
                 email=email,
                 password=password,
-                active=True,
                 session_stamp=str(uuid.uuid4()),
             )
             session.add(credential)
@@ -357,36 +387,24 @@ class AuthsTable:
         # load the credential row and verify the password hash
         async with get_async_db_context(db) as session:
             credential = await session.get(Auth, resolved.id)
-            if not credential or not credential.active:
+            if not credential:
                 await verify_password(PLACEHOLDER_HASH)
                 return
             if not await verify_password(credential.password):
                 return
             return resolved, AuthModel.model_validate(credential)
 
-    async def authenticate_user_by_api_key(
-        self,
-        api_key: str,
-        db: AsyncSession | None = None,
-    ) -> UserModel | None:
-        """Look up the user that owns the given API key."""
-        log.info('authenticate_user_by_api_key')
-        if not api_key:
-            return
-        # delegate to the Users model for the actual lookup
-        return await Users.get_user_by_api_key(api_key, db=db)
-
     async def authenticate_user_by_email(
         self,
         email: str,
         db: AsyncSession | None = None,
     ) -> UserModel | None:
-        """Single-query auth via JOIN on Auth ↔ User, filtered by active flag."""
-        log.info('authenticate_user_by_email: %s', email)
+        """Single-query auth via JOIN on Auth ↔ User."""
+        log.debug('authenticate_user_by_email: %s', email)
         # single JOIN avoids N+1 — returns (Auth, User) tuple or None
         async with get_async_db_context(db) as session:
             joined_query = (
-                select(Auth, User).join(User, Auth.id == User.id).where(Auth.email == email, Auth.active.is_(True))
+                select(Auth, User).join(User, Auth.id == User.id).where(func.lower(User.email) == email.lower())
             )
             match = (await session.execute(joined_query)).first()
             if not match:

@@ -4,18 +4,20 @@ from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, patch
 
-from fastapi import HTTPException, Response
-from open_webui.models.auths import AddUserForm, SigninForm, SignupForm
+import httpx
+from fastapi import FastAPI, HTTPException, Request, Response
+from open_webui.models.auth_sessions import session_deadline
+from open_webui.models.auths import AddUserForm, SessionUserResponse, SigninForm, SignupForm
 from open_webui.models.users import UpdateProfileForm, UserUpdateForm
 from open_webui.routers import auths
-from open_webui.utils import auth, mfa
+from open_webui.utils import auth, mfa, sessions
 from pydantic import ValidationError
 
 
 class ApprovalTests(IsolatedAsyncioTestCase):
     def setUp(self):
         self.fields = dict(name='Applicant', username='Applicant', password='example-password')
-        self.user = SimpleNamespace(id='applicant', role='pending', email='applicant@chat.lan')
+        self.user = SimpleNamespace(id='applicant', role='pending', email='applicant@chat.lan', archived_at=None)
         self.settings = {'ui.enable_signup': True, 'ui.enable_login_form': True, 'ui.default_user_role': 'admin'}
         self.insert = AsyncMock(return_value=self.user)
         self.issue = AsyncMock(return_value={'token': 'approved'})
@@ -50,6 +52,7 @@ class ApprovalTests(IsolatedAsyncioTestCase):
             self.assertEqual(form.email, username.lower() + '@chat.lan')
             self.assertEqual(SigninForm(username=username, password='x').email, form.email)
             self.assertEqual(SigninForm(email=form.email, password='x').email, form.email)
+            self.assertEqual(SigninForm(email=f' {form.email} ', password='x').email, form.email)
             self.assertEqual(UserUpdateForm(username=username).email, form.email)
         for username in ('', 'ab', 'a' * 33, '名前です', 'ab c', 'a@example.com', 'a!bc', 'abc\n'):
             with self.subTest(username=username), self.assertRaises(ValidationError):
@@ -118,7 +121,7 @@ class ApprovalTests(IsolatedAsyncioTestCase):
 
     async def test_first_admin_preserves_bootstrap(self):
         self.exists.return_value = False
-        self.lookup.return_value = SimpleNamespace(id='initial', role='admin', email='applicant@chat.lan')
+        self.lookup.return_value = SimpleNamespace(id='initial', role='admin', email='applicant@chat.lan', archived_at=None)
         self.settings['ui.enable_signup'] = False
         self.assertIn('token', await self.submit())
         self.assertFalse(self.insert.await_args.kwargs['encrypted_storage'])
@@ -132,3 +135,120 @@ class ApprovalTests(IsolatedAsyncioTestCase):
         self.issue.assert_not_awaited()
         self.user.role = 'user'
         self.assertIn('token', await auth.create_signin_response(SimpleNamespace(), self.user))
+
+    async def test_archived_account_cannot_sign_in(self):
+        self.user.role = 'admin'
+        self.user.archived_at = 123
+        with self.assertRaises(HTTPException) as exc:
+            await auth.create_signin_response(SimpleNamespace(), self.user)
+        self.assertEqual(exc.exception.status_code, 403)
+        self.issue.assert_not_awaited()
+
+
+class BrowserSessionTests(IsolatedAsyncioTestCase):
+    async def test_browser_sign_in_keeps_storage_mode_and_credentials_in_cookies(self):
+        credential = SimpleNamespace(session_stamp='example')
+        for encrypted in (False, True):
+            request = Request({
+                'type': 'http', 'method': 'POST', 'path': '/api/v1/auths/signin', 'scheme': 'https',
+                'server': ('example.test', 443), 'headers': [(b'sec-fetch-site', b'same-origin')],
+            })
+            response = Response()
+            user = SimpleNamespace(
+                id='test', name='Example', email='example@chat.lan', role='user', encrypted_storage=encrypted
+            )
+            with (
+                patch.object(mfa, 'get_auth', AsyncMock(return_value=credential)),
+                patch.object(mfa, 'get_mfa_config', AsyncMock()),
+                patch.object(mfa, 'is_mfa_required', return_value=False),
+                patch.object(auth.Config, 'get', AsyncMock(return_value={})),
+                patch.object(sessions.time, 'time', return_value=100),
+                patch('open_webui.utils.access_control.get_permissions', AsyncMock(return_value={})),
+                patch('open_webui.events.publish_event', AsyncMock()),
+                patch.object(sessions, 'start_session', AsyncMock(return_value={
+                    'token': None, 'expires_at': 123, 'refresh_token': 'example', 'refresh_expires_at': 123,
+                })) as start,
+            ):
+                result = await auth.create_session_response(request, user, response=response, auth=credential)
+            self.assertTrue(start.await_args.kwargs['browser'])
+            self.assertTrue(start.await_args.kwargs['renewable'])
+            self.assertNotIn('token', result)
+            self.assertNotIn('refresh_token', result)
+            self.assertIs(SessionUserResponse.model_validate(result).encrypted_storage, encrypted)
+            cookie = next(c for c in response.headers.getlist('set-cookie') if c.startswith('refresh_token='))
+            self.assertIn('HttpOnly', cookie)
+            self.assertIn('Secure', cookie)
+
+    async def test_four_weeks_without_idle_expiry(self):
+        with (
+            patch.object(auth.Config, 'get', AsyncMock(return_value='4w')) as get,
+            patch.object(sessions.time, 'time', return_value=1000),
+        ):
+            expiry = await sessions.session_expiry(browser=True)
+        get.assert_awaited_once_with('auth.jwt_expiry')
+        self.assertEqual(expiry, 1000 + 28 * 86400)
+        row = SimpleNamespace(expires_at=expiry, updated_at=1000, data={'type': 'browser'})
+        self.assertEqual(session_deadline(row), expiry)
+
+    async def test_machine_cannot_manage_vault_limits_as_its_owner(self):
+        from open_webui.routers import vault
+
+        app = FastAPI()
+        app.include_router(vault.router)
+
+        async def machine(request: Request):
+            request.state.auth_type = 'tunnel'
+            return SimpleNamespace(role='admin')
+
+        app.dependency_overrides[auth.get_current_user] = machine
+        with patch.object(vault.Config, 'upsert', AsyncMock()) as write:
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='https://example.test') as c:
+                self.assertEqual((await c.get('/limits/schema')).status_code, 403)
+                self.assertEqual((await c.put('/limits', json={})).status_code, 403)
+            write.assert_not_awaited()
+
+    async def test_vault_requires_human_session(self):
+        user = SimpleNamespace(id='encrypted')
+        for kind, claims in (
+            ('api_key', {}), ('tunnel', {}), ('jwt', {'typ': 'automation'}), ('jwt', {'typ': 'subagent'}),
+            ('jwt', {}), ('jwt', {'typ': 'session'}),
+        ):
+            request = SimpleNamespace(state=SimpleNamespace(auth_type=kind, claims=claims))
+            with self.assertRaises(HTTPException) as exc:
+                await auth.get_human_user(request, user)
+            self.assertEqual(exc.exception.status_code, 403)
+        request = SimpleNamespace(state=SimpleNamespace(auth_type='jwt', claims={'typ': 'session', 'sid': 'sample'}))
+        self.assertIs(await auth.get_human_user(request, user), user)
+
+    def test_encrypted_accounts_must_use_vault_paths(self):
+        request = SimpleNamespace(method='POST', scope={})
+        for role in ('admin', 'user'):
+            user = SimpleNamespace(role=role, encrypted_storage=True)
+            for route in ('vault/status', 'auths/sessions/refresh/browser', 'users/user/settings/update'):
+                request.scope['path'] = f'/api/v1/{route}'
+                auth.check_storage_route(request, user)
+            for route in (
+                'chat/completions', 'chats/new', 'files/', 'messages', 'system_model/title/completions',
+                'canvases/create', 'artifacts/create',
+            ):
+                request.scope['path'] = f'/api/v1/{route}'
+                with self.subTest(role=role, route=route):
+                    with self.assertRaises(HTTPException) as exc:
+                        auth.check_storage_route(request, user)
+                    self.assertEqual(exc.exception.status_code, 403)
+                    auth.check_storage_route(request, SimpleNamespace(role=role, encrypted_storage=False))
+
+    async def test_machine_requests_respect_storage_mode(self):
+        user = SimpleNamespace(id='test', role='user', archived_at=None, encrypted_storage=True)
+        request = Request({'type': 'http', 'method': 'POST', 'path': '/api/v1/files/'})
+        request.state.tunnel = {'user_id': user.id}
+        with (
+            patch.object(auth.Auths, 'get_auth_user_session', AsyncMock(return_value=(object(), user, None))),
+            patch.object(auth.Config, 'get_many', AsyncMock(return_value={})),
+            patch.object(auth, 'check_api_key_endpoint'),
+        ):
+            with self.assertRaises(HTTPException) as exc:
+                await auth.get_current_user(request, Response(), None)
+            self.assertEqual(exc.exception.status_code, 403)
+            user.encrypted_storage = False
+            self.assertIs(await auth.get_current_user(request, Response(), None), user)

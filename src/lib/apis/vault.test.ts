@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { prepareKeys } from '../encryption/vault';
-import { migrate } from './vault';
+import { migrate, vaultRequest } from './vault';
+import { imageOCR } from './imageOCR';
 
 vi.mock('$lib/constants', () => ({ WEBUI_API_BASE_URL: '/api/v1' }));
 
@@ -54,4 +55,17 @@ it('keeps the original on a bad readback and resumes from the verified copy', as
 	await migrate(session, vi.fn());
 	expect(finished).toBe(true);
 	expect(writes).toBe(1);
+});
+
+it('uses same-origin credentials for vault and OCR even with an old token in storage', async () => {
+	vi.stubGlobal('localStorage', { token: 'obsolete' });
+	const send = vi.fn(async (_url: string, _init: RequestInit) => Response.json({}));
+	vi.stubGlobal('fetch', send);
+	await vaultRequest('status');
+	await imageOCR(new Blob(), 'proof', new AbortController().signal);
+	for (const [, init] of send.mock.calls) {
+		expect(init.credentials).toBe('same-origin');
+		expect(new Headers(init.headers).has('Authorization')).toBe(false);
+	}
+	expect(new Headers(send.mock.calls[1][1].headers).get('X-Vault-Proof')).toBe('proof');
 });

@@ -34,7 +34,6 @@
 		session = undefined;
 		reset();
 		const res = await userSignOut().catch(() => null);
-		localStorage.removeItem('token');
 		location.href = getLogoutRedirectUrl(res?.redirect_url);
 	}
 
@@ -100,12 +99,6 @@
 		}
 	}
 </script>
-
-<svelte:window
-	on:storage={(event) => {
-		if (event.key === 'token') location.reload();
-	}}
-/>
 
 {#if mode === 'chat' && session}
 	<VaultChat

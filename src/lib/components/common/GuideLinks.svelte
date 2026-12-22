@@ -10,14 +10,27 @@
 	$: links = [
 		{ key: 'data_controls', title: 'データコントロール', visible: !$user?.encrypted_storage },
 		{
-			key: 'interface',
-			title: 'インターフェース',
+			key: 'general',
+			title: '環境設定',
+			alias: guide.includes('「デフォルトのインターフェース設定」') ? '' : 'インターフェース',
 			visible: $user?.role === 'admin' || ($user?.permissions?.settings?.interface ?? true)
 		},
-		{ key: 'account', title: 'アカウント', visible: true },
+		{ key: 'account', title: 'プロフィール', alias: 'アカウント', visible: true },
+		{
+			key: 'admin:interface',
+			title: 'デフォルトのインターフェース設定',
+			visible: $user?.role === 'admin'
+		},
 		{ key: 'admin:general', title: '一般', visible: $user?.role === 'admin' }
-	].filter((item) => item.visible && guide.includes('「' + item.title + '」'));
-	$: users = $user?.role === 'admin' && guide.includes('「管理者パネル」→「ユーザー」');
+	].filter(
+		(item) =>
+			item.visible &&
+			(guide.includes('「' + item.title + '」') ||
+				(item.alias && guide.includes('「' + item.alias + '」')))
+	);
+	$: users =
+		$user?.role === 'admin' &&
+		(guide.includes('「管理者パネル」→「ユーザー」') || guide.includes('「ユーザー管理」'));
 </script>
 
 {#if guide && (links.length || users)}
@@ -28,7 +41,9 @@
 			</button>
 		{/each}
 		{#if users}
-			<a class={style} href="/admin/users/overview" data-sveltekit-reload>ユーザー管理を開く</a>
+			<button type="button" class={style} on:click={() => showSettings.set('admin:users')}>
+				ユーザー管理を開く
+			</button>
 		{/if}
 	</div>
 {/if}

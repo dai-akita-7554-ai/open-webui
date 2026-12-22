@@ -27,7 +27,7 @@ from open_webui.models.vault import (
     retire_file,
 )
 from open_webui.models.vault_limits import VaultLimits, vault_limits
-from open_webui.tasks import has_active_tasks
+from open_webui.runs import has_active_runs
 from open_webui.utils.access_control import has_permission
 from open_webui.utils.auth import get_admin_user, get_human_user
 from open_webui.utils.chat import dispatch_chat_completion
@@ -215,12 +215,12 @@ async def limits(user=Depends(owner)):
     return await vault_limits()
 
 
-@router.get('/limits/schema')
+@router.get('/limits/schema', dependencies=[Depends(get_human_user)])
 async def limits_schema(user=Depends(get_admin_user)):
     return VaultLimits.model_json_schema()['properties']
 
 
-@router.put('/limits')
+@router.put('/limits', dependencies=[Depends(get_human_user)])
 async def update_limits(form: VaultLimits, user=Depends(get_admin_user)):
     await Config.upsert({'vault.limits': form.model_dump()})
     return form
@@ -514,7 +514,7 @@ async def confirm(
     if db.get_bind().dialect.name == 'sqlite':
         await db.execute(text('PRAGMA secure_delete=ON'))
     if kind == 'chat':
-        if await has_active_tasks(getattr(request.app.state, 'redis', None), item_id):
+        if await has_active_runs(getattr(request.app.state, 'redis', None), item_id):
             raise HTTPException(409, 'Wait for the active reply to finish.')
         await retire_chat(db, item_id)
     else:

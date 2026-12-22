@@ -4,8 +4,8 @@ import { WEBUI_API_BASE_URL } from '$lib/constants';
 async function requestOCR(image: Blob, proof: string, resize: boolean, signal?: AbortSignal) {
 	const response = await fetch(WEBUI_API_BASE_URL + '/vault/ocr' + (resize ? '?resize=true' : ''), {
 		method: 'POST',
+		credentials: 'same-origin',
 		headers: {
-			Authorization: 'Bearer ' + localStorage.token,
 			'Content-Type': 'application/octet-stream',
 			...(proof ? { 'X-Vault-Proof': proof } : {})
 		},

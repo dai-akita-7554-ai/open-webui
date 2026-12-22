@@ -26,7 +26,8 @@ it.each([undefined, 'proof'])(
 		expect(result.file.type).toBe('image/png');
 		expect(send).toHaveBeenCalledWith('/api/v1/vault/local-images', {
 			method: 'POST',
-			headers: { Authorization: 'Bearer test', 'Content-Type': 'application/json' },
+			credentials: 'same-origin',
+			headers: { 'Content-Type': 'application/json' },
 			signal,
 			cache: 'no-store',
 			redirect: 'error',

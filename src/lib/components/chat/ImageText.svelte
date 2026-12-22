@@ -33,7 +33,7 @@
 				signal: request.signal,
 				cache: 'no-store',
 				redirect: 'error',
-				headers: inline ? {} : { Authorization: 'Bearer ' + localStorage.token }
+				credentials: inline ? 'omit' : 'same-origin'
 			});
 			if (!response.ok) throw Error();
 			const data = await imageOCR(await response.blob(), proof, request.signal);
@@ -55,7 +55,7 @@
 	}
 </script>
 
-<div class="absolute bottom-6 inset-x-3 z-20 flex justify-center text-sm">
+<div class="absolute bottom-16 inset-x-3 z-20 flex justify-center text-sm">
 	{#if !open}
 		<button
 			type="button"

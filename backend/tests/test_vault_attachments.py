@@ -2,17 +2,42 @@
 
 import base64
 import unittest
+from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
-from fastapi import HTTPException
-from open_webui.routers import vault
+from fastapi import HTTPException, UploadFile
+from open_webui.routers import files, vault
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 
 def packet(length):
     return base64.b64encode(bytes(28 + length)).decode()
+
+
+class StandardUploadTests(unittest.IsolatedAsyncioTestCase):
+    async def test_reject_encrypted_account_before_write_and_after_concurrent_migration(self):
+        user = SimpleNamespace(id='test', role='user', email='test@example.org', name='Test', encrypted_storage=True)
+        upload = UploadFile(BytesIO(b'text'), filename='test.txt')
+        with (
+            patch.object(files.Config, 'get', return_value=None),
+            patch.object(files.Storage, 'upload_file', return_value=(4, 'test-path')) as write,
+            patch.object(files.Storage, 'delete_file') as delete,
+            patch.object(files.Files, 'insert_new_file', side_effect=HTTPException(403)) as insert,
+        ):
+            with self.assertRaises(HTTPException) as blocked:
+                await files.upload_file_handler(None, upload, metadata={}, process=False, user=user)
+            self.assertEqual(blocked.exception.status_code, 403)
+            write.assert_not_called()
+
+            # The insert rechecks the account in its transaction, after the bytes were uploaded.
+            user.encrypted_storage = False
+            with self.assertRaises(HTTPException) as changed:
+                await files.upload_file_handler(None, upload, metadata={}, process=False, user=user)
+            self.assertEqual(changed.exception.status_code, 403)
+            self.assertEqual(insert.await_args.args[1].meta['size'], 4)
+            delete.assert_called_once_with('test-path')
 
 
 class AttachmentTests(unittest.IsolatedAsyncioTestCase):

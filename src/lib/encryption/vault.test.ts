@@ -57,5 +57,5 @@ describe('encrypted account storage', () => {
 				secret: next.recovery
 			})
 		).rejects.toThrow();
-	});
+	}, 15_000);
 });

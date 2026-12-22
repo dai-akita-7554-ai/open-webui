@@ -28,7 +28,8 @@ export async function generateLocalImage(
 	// Send only the contents of the image dialog. Never attach thread history or tool state.
 	const response = await fetch(WEBUI_API_BASE_URL + '/vault/local-images', {
 		method: 'POST',
-		headers: { Authorization: 'Bearer ' + localStorage.token, 'Content-Type': 'application/json' },
+		credentials: 'same-origin',
+		headers: { 'Content-Type': 'application/json' },
 		body: JSON.stringify({ model, size, prompt, proof }),
 		cache: 'no-store',
 		redirect: 'error',

@@ -79,6 +79,17 @@ class AnswerTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(answer.startswith('【操作ガイド】'))
         return answer
 
+    async def test_signout_across_tabs(self):
+        for self.user.encrypted_storage in (False, True):
+            answer = await self.answer('このチャットからログアウトするには？')
+            self.assertIn('同じブラウザーのほかのタブ', answer)
+            self.assertEqual('右上の「ロック」' in answer, self.user.encrypted_storage)
+
+    async def test_updated_preferences(self):
+        for self.user.encrypted_storage in (False, True):
+            self.assertIn('「環境設定」→「入力」', await self.answer('このチャットで改行するには？'))
+            self.assertIn('「設定」→「プロフィール」', await self.answer('操作ガイド プロフィールとログインパスワード'))
+
     async def test_system_load(self):
         for self.user.encrypted_storage in (False, True):
             text = await self.answer('このチャットのサーバー負荷の見方を教えて')
@@ -164,6 +175,7 @@ class AnswerTests(unittest.IsolatedAsyncioTestCase):
     async def test_search_consent_help(self):
         for self.user.encrypted_storage in (False, True):
             text = await self.answer('このチャットの「今回だけ検索する」はどう使いますか？')
+            self.assertEqual('今回の質問文だけ' in text, not self.user.encrypted_storage)
             for fragment in ('検索語の件数', '一覧をスクロール', '省略するボタンは表示されません'):
                 self.assertIn(fragment, text)
         self.permissions['features']['web_search'] = False
@@ -274,7 +286,10 @@ class AnswerTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('管理者専用', await self.answer(q))
         self.assertIn('管理者専用', await self.answer('ユーザーを承認する方法は？'))
         self.user.role = 'admin'
-        self.assertIn('保留中', await self.answer('ユーザーを承認する方法は？'))
+        approval = await self.answer('ユーザーを承認する方法は？')
+        self.assertIn('保留中', approval)
+        self.assertIn('「ユーザー管理」', approval)
+        self.assertIn('「システム」の「インターフェース」', await self.answer('操作ガイド 管理者設定'))
 
     async def test_complete_article_matrix(self):
         for encrypted in (False, True):

@@ -57,7 +57,7 @@
 		let data: Partial<Sample> = {};
 		try {
 			const response = await fetch(WEBUI_API_BASE_URL + '/system-load', {
-				headers: { Authorization: 'Bearer ' + localStorage.token },
+				credentials: 'same-origin',
 				signal: controller.signal,
 				cache: 'no-store'
 			});

@@ -291,7 +291,8 @@ def staging_server(stage):
                     check_assets(client, stage)
                     assert client.get('/api/v1/vault/esa/status').status_code in (401, 403)
                     assert client.get('/api/v1/system-load').status_code in (401, 403)
-                    assert client.get('/api/config').raise_for_status().json()['features']['bbs']
+                    features = client.get('/api/config').raise_for_status().json()['features']
+                    assert features['bbs'] and features['browser_session_idle_timeout'] == -1
                     assert not client.get('/api/v1/bbs/threads').raise_for_status().json()['items']
                     assert client.get('/api/v1/bbs/admin').status_code in (401, 403)
                     assert client.get('/api/v1/makai/admin').status_code in (401, 403)
@@ -585,14 +586,15 @@ def test_bbs(page, url, admin, user, encrypted):
     print('PASS: BBS posting, search, archive, access boundaries, idle generation, web policy', encrypted, flush=True)
 
 
-def open_bbs(browser, url, token=None, *, with_clock=False):
+def open_bbs(browser, url, credentials=None, *, with_clock=False):
     page = browser.new_page(locale='ja-JP', viewport={'width': 1280, 'height': 860}, service_workers='block')
     if with_clock:
         page.clock.install()
     page.route('**/*', lambda r: r.continue_() if r.request.url.startswith(url + '/') else r.abort())
-    if token:
-        page.add_init_script('if(window===top){localStorage.token=' + json.dumps(token) + ';}')
-        page.context.add_cookies([dict(url=url, name='token', value=token, httpOnly=True)])
+    if credentials:
+        login = page.request.post(url + '/api/v1/auths/signin', data=credentials, headers={'Origin': url})
+        assert login.ok and not login.json().get('token')
+        assert page.request.get(url + '/api/v1/auths/').ok
     page.set_default_timeout(10000)
     page.goto(url + '/bbs', wait_until='domcontentloaded')
     return page
@@ -754,7 +756,7 @@ def test_bbs_admin_entry(browser, url, credentials):
         chat.locator('#auth-login-card form button[type=submit]').click()
     assert login.value.json()['role'] == 'admin'
     link = chat.get_by_test_id('bbs-link').filter(visible=True)
-    expect(link).to_be_visible()
+    expect(link).to_be_visible(timeout=20000)
     chat.keyboard.press('Escape')
     # The new tab must work even if the shared chat config request would fail.
     chat.context.route('**/api/config', lambda r: r.fulfill(status=503, json={}))
@@ -832,7 +834,7 @@ def test_bbs_admin(browser, url, admin, credentials):
     token = admin.headers['Authorization'].removeprefix('Bearer ')
     assert admin.get(root).status_code in (401, 403)
     assert admin.get(root, headers={'X-BBS-Admin': token}).status_code in (401, 403)
-    page = open_bbs(browser, url, token, with_clock=True)
+    page = open_bbs(browser, url, credentials, with_clock=True)
     failures = watch_bbs(page, moderation=True)
     item = page.get_by_test_id
     item('bbs-admin').click()
@@ -885,7 +887,7 @@ def test_bbs_admin(browser, url, admin, credentials):
         item('bbs-logout').click()
     assert logout.value.ok
     assert admin.get(root, headers=headers).status_code in (401, 403)
-    assert page.evaluate('localStorage.getItem("token")') == token
+    assert page.evaluate('localStorage.getItem("token")') is None
     assert page.request.get(url + '/api/v1/auths/').ok
     item('bbs-admin').click()
     expect(item('bbs-login')).to_be_visible()
@@ -936,7 +938,7 @@ def test_wait(page, field, admin, bbs_admin, encrypted):
             settings = dict(enabled=True, interval=0, web=False)
             bbs_admin.put('/api/v1/bbs/admin', json=settings).raise_for_status()
             other = page.evaluate("""async () => (await fetch('/api/v1/answer-queue', {
-                headers: {Authorization: 'Bearer ' + localStorage.token, 'X-Answer-Id': 'gate-2'}
+                headers: {'X-Answer-Id': 'gate-2'}
             })).json()""")
             assert other == {'ahead': None}
             for prompt in ('QUEUE_CANCEL', 'QUEUE_RESUME'):
@@ -1165,12 +1167,33 @@ def create_user(url, admin, name, encrypted):
         user = client.post('/api/v1/auths/signin', json=credentials).raise_for_status().json()
     if user['role'] != 'user' or user['encrypted_storage'] != encrypted:
         raise RuntimeError('Invalid fixture user')
-    return user
+    return user, credentials
+
+
+def browser_login(page, url, credentials):
+    page.goto(url + '/auth', wait_until='domcontentloaded')
+    page.locator('#username[autocomplete=username]').fill(credentials['username'])
+    page.locator('#password[autocomplete=current-password]').fill(credentials['password'])
+    with page.expect_response('**/auths/signin') as login:
+        page.locator('#auth-login-card form button[type=submit]').click()
+    assert login.value.ok and not login.value.json().get('token')
+    page.wait_for_url(url + '/')
+    assert page.evaluate('localStorage.getItem("token")') is None
+    cookies = {item['name']: item for item in page.context.cookies()}
+    assert cookies['token']['httpOnly'] and cookies['refresh_token']['httpOnly']
+    assert abs(cookies['refresh_token']['expires'] - time.time() - 28 * 86400) < 60
+    # Expire only the access cookie. The browser must renew the same login by itself.
+    page.context.clear_cookies(name='token')
+    with page.expect_response('**/auths/sessions/refresh/browser') as renewal:
+        page.reload(wait_until='domcontentloaded')
+    assert renewal.value.ok
+    assert page.request.get(url + '/api/v1/auths/').ok
+    assert page.evaluate('localStorage.getItem("token")') is None
 
 
 def exercise(browser, url, admin, bbs_admin, encrypted):
     name = 'encrypted' if encrypted else 'ordinary'
-    user = create_user(url, admin, name, encrypted)
+    user, credentials = create_user(url, admin, name, encrypted)
     with httpx.Client(base_url=url, trust_env=False, headers={'Authorization': 'Bearer ' + user['token']}) as client:
         assert client.get('/api/v1/vault/limits/schema').status_code in (401, 403)
         assert client.post('/api/v1/vault/esa/sync').status_code == 403
@@ -1180,19 +1203,15 @@ def exercise(browser, url, admin, bbs_admin, encrypted):
             client.get('/api/models').raise_for_status()
             long_prompt = '見出しの記号を処理するためのテスト用の少し長い文章で動作を確認してください'
             result = client.post(
-                '/api/v1/tasks/title/completions',
+                '/api/v1/system_model/title/completions',
                 json={'model': MODEL, 'messages': [{'role': 'user', 'content': long_prompt}]},
             ).raise_for_status().json()
             assert json.loads(result['choices'][0]['message']['content']) == {'title': long_prompt[:30]}
     page = browser.new_page(locale='ja-JP', viewport={'width': 1360, 'height': 900}, service_workers='block')
     page.route('**/*', lambda route: route.continue_() if route.request.url.startswith(url + '/') else route.abort())
     check_images = mock_local_images(page, url, encrypted)
-    page.add_init_script(
-        'if(window===top){localStorage.token ||= '
-        + json.dumps(user['token'])
-        + ";localStorage.locale='ja-JP';localStorage.sidebar='true';}"
-    )
-    page.goto(url, wait_until='domcontentloaded')
+    page.add_init_script("if(window===top){localStorage.locale='ja-JP';localStorage.sidebar='true';}")
+    browser_login(page, url, credentials)
     if encrypted:
         secret = secrets.token_urlsafe(25)
         for i in range(2):

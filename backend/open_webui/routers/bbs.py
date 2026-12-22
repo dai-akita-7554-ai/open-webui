@@ -150,7 +150,7 @@ async def login(form: Login, request: Request, board=Depends(public_board)):
     result = await Auths.authenticate_user(
         address, lambda hashed: verify_password(form.password.get_secret_value(), hashed)
     )
-    if not result or result[0].role != 'admin':
+    if not result or result[0].role != 'admin' or result[0].archived_at is not None:
         raise HTTPException(403, '管理者のユーザー名とパスワードを確認してください。')
     user, auth = result
     # The board runs in a single worker. Neither the key nor the session is written to disk.
@@ -174,7 +174,7 @@ async def admin(request: Request, board=Depends(public_board)):
             user
             and user.role == 'admin'
             and auth
-            and auth.active
+            and user.archived_at is None
             and auth.session_stamp == session.stamp
             and board.admin_sessions.get(key) is session
         ):

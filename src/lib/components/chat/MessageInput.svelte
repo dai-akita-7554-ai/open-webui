@@ -2,13 +2,10 @@
 	import EsaControl from './EsaControl.svelte';
 	export let esaEnabled = false;
 	import SendButton from './MessageInput/SendButton.svelte';
+	import { getAccessToken } from '$lib/stores/session';
 	import { resolveMachineTarget } from '$lib/apis/machines';
 	import type { MachineContext } from '$lib/types';
-	import {
-		estimateTokens,
-		estimateMessagesTokens,
-		estimateUsageGrowth
-	} from '$lib/utils/contextUsage';
+	import { estimateRequestTokens, getContextBreakdown } from '$lib/utils/contextUsage';
 	import { resolveLocalizedFunction } from '$lib/utils/localizedContent';
 	import { functions as localizedFunctions } from '$lib/stores';
 	import DOMPurify from 'dompurify';
@@ -69,14 +66,21 @@
 		getCurrentDateTime,
 		getFormattedDate,
 		getFormattedTime,
-		getUsageTokenCount,
+		getMediaCapability,
 		getUserPosition,
 		getUserTimezone,
 		getWeekday,
 		isRasterImageContentType
 	} from '$lib/utils';
 	import { uploadFile } from '$lib/apis/files';
-	import { filesystemFile, getCwd, templatesApi, uploadNewFileToMachine } from '$lib/apis/machines';
+	import {
+		deleteEntry,
+		filesystemFile,
+		getCwd,
+		templatesApi,
+		uploadNewFileToMachine,
+		uploadToMachine
+	} from '$lib/apis/machines';
 	import { shouldSendChat } from '$lib/utils/chatSend';
 	import { isSavedChatId } from '$lib/utils/chatId';
 	import { generateAutoCompletion } from '$lib/apis';
@@ -102,7 +106,7 @@
 	import ModelSelector from './ModelSelector.svelte';
 	import ModelControls from './MessageInput/ModelControls.svelte';
 
-	import ToolServersModal from './ToolServersModal.svelte';
+	import ConnectorsModal from './ConnectorsModal.svelte';
 	import SkillsModal from './SkillsModal.svelte';
 
 	import RichTextInput from '../common/RichTextInput.svelte';
@@ -140,7 +144,7 @@
 	import Skeleton from './Messages/Skeleton.svelte';
 	import Expand from '../icons/Expand.svelte';
 	import QueuedMessageItem from './MessageInput/QueuedMessageItem.svelte';
-	import TaskList from './Messages/ResponseMessage/TaskList.svelte';
+	import TodoList from './Messages/ResponseMessage/TodoList.svelte';
 	import StatusDetails from './StatusDetails.svelte';
 	import { getChatContext } from '$lib/components/chat/context';
 	import { machineIdOf } from '$lib/utils/machines';
@@ -175,7 +179,7 @@
 	export let stopResponse: Function;
 	export let compactHandler: Function = () => {};
 	export let statusHandler: Function = () => {};
-	export let forkHandler: Function = () => {};
+	export let forkHandler: Function | null = null;
 	export let chatId = '';
 	export let inputId = 'chat-input';
 	export let messagesContainerId = 'messages-container';
@@ -194,6 +198,7 @@
 
 	export let autoScroll = false;
 	export let generating = false;
+	export let streaming = false;
 
 	export let atSelectedModel: Model | undefined = undefined;
 	export let selectedModels: string[];
@@ -212,7 +217,7 @@
 	);
 
 	export let history;
-	export let taskIds = null;
+	export let runIds: string[] | null = null;
 	export let askUser: AskUserPrompt = {
 		show: false,
 		questions: [],
@@ -224,11 +229,11 @@
 
 	$: isActive =
 		!askUser?.show &&
-		((taskIds && taskIds.length > 0) ||
+		((runIds && runIds.length > 0) ||
 			(history.currentId && history.messages[history.currentId]?.done != true) ||
 			generating);
 	const isActiveStore = writable(false);
-	$: isActiveStore.set(isActive);
+	$: isActiveStore.set(streaming);
 	$: canCompact = !!history?.currentId;
 	$: canSide =
 		($_user?.role === 'admin' ||
@@ -334,7 +339,7 @@
 	export let onQueueEdit: (id: string) => void = () => {};
 	export let onQueueDelete: (id: string) => void = () => {};
 	export let onUpdate: (data?: { file?: any }) => void = () => {};
-	export let chatTasks = [];
+	export let chatTodos = [];
 
 	let inputContent = null;
 
@@ -362,7 +367,7 @@
 		files: files
 			.filter(
 				(file) =>
-					file.type !== 'image' && !(file.file instanceof File) && file.status !== 'uploading'
+					file.type !== 'image' && !(file.upload instanceof File) && file.status !== 'uploading'
 			)
 			.map((file) => {
 				return {
@@ -448,7 +453,7 @@
 			text = text.replaceAll('{{USER_LOCATION}}', String(location));
 		}
 
-		const sessionUser = await getSessionUser(localStorage.token);
+		const sessionUser = await getSessionUser(getAccessToken());
 
 		if (text.includes('{{USER_NAME}}')) {
 			const name = sessionUser?.name || 'User';
@@ -550,12 +555,13 @@
 	};
 
 	export const focus = (options: FocusOptions = {}) => {
+		if ($mobile || $voiceCall) return;
 		chatInputElement?.focus(options);
 	};
 
 	export const setText = (text: string = '') => {
 		chatInputElement?.setText(text);
-		if (!$mobile && !$voiceCall) {
+		if (autofocus && !$mobile && !$voiceCall) {
 			focus();
 		}
 	};
@@ -595,42 +601,14 @@
 			return null;
 		}
 
-		let summary = '';
-		let startIdx = 0;
-		for (let idx = 0; idx < messages.length; idx += 1) {
-			const value = messages[idx]?.contextSummary ?? messages[idx]?.context_summary;
-			if (typeof value === 'string' && value.trim()) {
-				summary = value;
-				startIdx = idx;
-			}
-		}
-
-		const activeMessages = messages.slice(startIdx);
-		let estimatedTokens = estimateTokens(system);
-		let hasUsageCheckpoint = false;
-
-		for (let idx = activeMessages.length - 1; idx >= 0; idx -= 1) {
-			const usage = activeMessages[idx]?.usage ?? activeMessages[idx]?.info?.usage;
-			const usageTokens = getUsageTokenCount(usage);
-			if (usageTokens) {
-				hasUsageCheckpoint = true;
-				estimatedTokens =
-					usageTokens +
-					estimateUsageGrowth(activeMessages[idx]) +
-					estimateMessagesTokens(activeMessages.slice(idx + 1));
-				break;
-			}
-		}
-
-		if (!hasUsageCheckpoint) {
-			estimatedTokens += estimateTokens(summary) + estimateMessagesTokens(activeMessages);
-		}
+		const estimatedTokens = estimateRequestTokens(messages, system);
 
 		return {
 			tokens: estimatedTokens,
 			estimated_tokens: estimatedTokens,
 			threshold: null,
 			percent: null,
+			breakdown: getContextBreakdown(messages, estimatedTokens),
 			source: 'estimated'
 		};
 	};
@@ -712,6 +690,7 @@
 			const htmlContent = DOMPurify.sanitize(
 				marked
 					.parse(text, {
+						async: false,
 						breaks: true,
 						gfm: true
 					})
@@ -851,6 +830,8 @@
 
 	type ModelCapability =
 		| 'vision'
+		| 'audio_input'
+		| 'video_input'
 		| 'file_upload'
 		| 'web_search'
 		| 'image_generation'
@@ -873,6 +854,15 @@
 
 	let visionCapableModels = [];
 	$: visionCapableModels = getCapableModelIds(selectedModelIds, 'vision', modelCapabilitiesById);
+
+	const isNativeMedia = (contentType: string) => {
+		const capability = getMediaCapability(contentType);
+		return (
+			capability !== null &&
+			selectedModelIds.length > 0 &&
+			selectedModelIds.every((id) => modelCapabilitiesById[id]?.[capability])
+		);
+	};
 
 	let fileUploadCapableModels = [];
 	$: fileUploadCapableModels = getCapableModelIds(
@@ -924,6 +914,10 @@
 	$: showMachineSelector =
 		$config?.features?.enable_tool_servers &&
 		(($machines ?? []).some((t) => t.id) || canCreateMachine || !!$selectedMachineId);
+	// Otherwise admins still find Machine in the + menu, which explains how to set one up.
+	$: showMachineMenuItem = showMachineSelector
+		? machineControlsInMenu
+		: $config?.features?.enable_tool_servers && $_user?.role === 'admin';
 
 	let canCreateSkill: boolean = false;
 	$: canCreateSkill = selectedModelIds.every(
@@ -942,10 +936,22 @@
 	let showToolsButton = false;
 	$: showToolsButton = ($tools ?? []).length > 0;
 
+	// Lazy loading lists every skill to native models, so picking skills changes nothing.
 	let showSkillsButton = false;
 	$: showSkillsButton =
-		($skills ?? []).some((skill) => skill.is_active) ||
-		($machineSkills ?? []).some((skill) => skill.is_active);
+		(($skills ?? []).some((skill) => skill.is_active) ||
+			($machineSkills ?? []).some((skill) => skill.is_active)) &&
+		!(
+			$config?.features?.enable_skill_lazy_loading &&
+			canCreateSkill &&
+			selectedModelIds.every(
+				(id) =>
+					(params?.function_calling ||
+						$settings?.params?.function_calling ||
+						($models ?? []).find((model) => model.id === id)?.info?.params?.function_calling) !==
+					'legacy'
+			)
+		);
 
 	let showWebSearchButton = false;
 	$: showWebSearchButton =
@@ -1064,7 +1070,7 @@
 		try {
 			const server = getFilesystemUploadMachine(machineIdOf(fileItem));
 			const machine = server
-				? resolveMachineTarget(machineIdOf(fileItem), $machines ?? [], localStorage.token, {
+				? resolveMachineTarget(machineIdOf(fileItem), $machines ?? [], getAccessToken(), {
 						chatId: sessionId,
 						modelId: selectedModels[0] ?? null
 					})
@@ -1075,24 +1081,36 @@
 			if (server.scope === 'chat' && !isSavedChatId(sessionId))
 				throw new Error('A saved chat is required for this machine');
 
-			const cwd =
+			// An edited image replaces the copy uploaded before it.
+			const previousPath = fileItem.path;
+			const directory =
+				previousPath?.replace(/[^\\/]+$/, '') ||
 				getCurrentDirectory?.(machineIdOf(fileItem)) ||
 				(machineContext?.machineId === machineIdOf(fileItem)
 					? machineContext?.currentDirectory
 					: null) ||
 				(await getCwd(machine))?.cwd;
-			if (!cwd) throw new Error($i18n.t('Could not determine the upload folder.'));
-			const uploadedFile = await uploadNewFileToMachine(machine, cwd, fileItem.file);
+			if (!directory) throw new Error($i18n.t('Could not determine the upload folder.'));
+			const uploadedFile =
+				previousPath === `${directory}${fileItem.upload.name}`
+					? await uploadToMachine(machine, directory, fileItem.upload)
+					: await uploadNewFileToMachine(machine, directory, fileItem.upload);
 			if (!uploadedFile) throw new Error($i18n.t('Failed to upload file.'));
+			if (previousPath && previousPath !== uploadedFile.path)
+				await deleteEntry(machine, previousPath);
 
 			fileItem.status = 'uploaded';
 			fileItem.session_id = sessionId;
 			fileItem.name = uploadedFile.path.split('/').pop() || fileItem.name;
-			fileItem.id = uploadedFile.path;
 			fileItem.path = uploadedFile.path;
-			fileItem.url = uploadedFile.path;
+			// An image, recording or video keeps pointing at its Open WebUI copy.
+			if (!fileItem.content_type) {
+				fileItem.id = uploadedFile.path;
+				fileItem.url = uploadedFile.path;
+				fileItem.file = uploadedFile;
+			}
 			fileItem.size = uploadedFile.size ?? fileItem.size;
-			fileItem.file = uploadedFile;
+			delete fileItem.upload;
 			showFileNavDir.set(uploadedFile.path);
 		} catch (error) {
 			fileItem.status = 'error';
@@ -1105,10 +1123,36 @@
 		return true;
 	};
 
+	// Put an edited image in its attachment's place, and over its copy on the machine.
+	const replaceImage = async (fileItem: any, image: any, upload: File) => {
+		const item =
+			fileItem.type === 'filesystem'
+				? {
+						...image,
+						type: 'filesystem',
+						machine_id: machineIdOf(fileItem),
+						session_id: fileItem.session_id,
+						path: fileItem.path,
+						status: fileItem.status
+					}
+				: image;
+		files = files.map((file) => (file === fileItem ? item : file));
+		imageGenerationEnabled = true;
+		focus();
+		if (item.type !== 'filesystem') return;
+
+		const name = (fileItem.path ?? fileItem.name).replace(/^.*[\\/]/, '');
+		// Markup turns any image into a PNG.
+		item.name = upload.type === fileItem.content_type ? name : `${name.replace(/\.\w+$/, '')}.png`;
+		item.upload = new File([upload], item.name, { type: upload.type });
+		if (item.status !== 'pending' && !(await uploadMachineFile(item, item.session_id)))
+			files = files.map((file) => (file === item ? image : file));
+	};
+
 	export const uploadPendingFiles = async (sessionId: string) => {
 		if (!sessionId) return false;
 		for (const fileItem of files.filter(
-			(item) => item.status === 'pending' && item.file instanceof File
+			(item) => item.status === 'pending' && item.upload instanceof File
 		)) {
 			if (chatId !== sessionId) return false;
 			if (!(await uploadMachineFile(fileItem, sessionId))) {
@@ -1117,7 +1161,7 @@
 				return false;
 			}
 		}
-		return !files.some((item) => item.status === 'pending' && item.file instanceof File);
+		return !files.some((item) => item.status === 'pending' && item.upload instanceof File);
 	};
 
 	const recordedAudioHandler = async (file: File) => {
@@ -1126,23 +1170,9 @@
 	};
 
 	const recordActions = {
-		record: async () => {
-			try {
-				let stream = await navigator.mediaDevices.getUserMedia({ audio: true }).catch((err) => {
-					toast.error(
-						$i18n.t(`Permission denied when accessing microphone: {{error}}`, { error: err })
-					);
-					return null;
-				});
-				if (stream) {
-					stream.getTracks().forEach((track) => track.stop());
-					audioRecordingDisplayMedia = false;
-					audioRecording = true;
-				}
-				stream = null;
-			} catch {
-				toast.error($i18n.t('Permission denied when accessing microphone'));
-			}
+		record: () => {
+			audioRecordingDisplayMedia = false;
+			audioRecording = true;
 		},
 		captureAudio: () => {
 			audioRecordingDisplayMedia = true;
@@ -1213,8 +1243,23 @@
 
 		if (filesystemUploadMachine) {
 			fileItem.type = 'filesystem';
-			fileItem.file = file;
+			fileItem.upload = file;
 			fileItem.machine_id = $selectedMachineId;
+			// Images, and media the models take as is, are also saved to Open WebUI, which sends them to the model.
+			if (isRasterImageContentType(file.type) || isNativeMedia(file.type)) {
+				try {
+					const uploadedMedia = await uploadFile(getAccessToken(), file, null, false);
+					if (!uploadedMedia) throw new Error($i18n.t('Failed to upload file.'));
+					fileItem.id = uploadedMedia.id;
+					fileItem.url = uploadedMedia.id;
+					fileItem.file = uploadedMedia;
+					fileItem.content_type = uploadedMedia.meta?.content_type || file.type;
+				} catch (error) {
+					toast.error(`${error}`);
+					files = files.filter((item) => item?.itemId !== tempItemId);
+					return;
+				}
+			}
 			fileItem.session_id = chatId || null;
 			if (!chatId && filesystemUploadMachine.scope === 'chat') {
 				fileItem.status = 'pending';
@@ -1266,7 +1311,13 @@
 				}
 
 				// During the file upload, file content is automatically extracted.
-				const uploadedFile = await uploadFile(localStorage.token, file, metadata, process);
+				// Media every selected model takes as is needs no transcript.
+				const uploadedFile = await uploadFile(
+					getAccessToken(),
+					file,
+					metadata,
+					process && !isNativeMedia(file.type)
+				);
 
 				if (uploadedFile) {
 					console.log('File upload completed:', {
@@ -1281,7 +1332,8 @@
 					}
 
 					delete fileItem.pendingImage;
-					fileItem.status = 'uploaded';
+					fileItem.status = uploadedFile.error ? 'error' : 'uploaded';
+					fileItem.error = uploadedFile.error ?? '';
 					fileItem.file = uploadedFile;
 					fileItem.id = uploadedFile.id;
 					fileItem.collection_name =
@@ -1321,7 +1373,6 @@
 			if (content === null) {
 				fileItem.status = 'error';
 				fileItem.error = $i18n.t('Failed to extract content from the file.');
-				toast.error($i18n.t('Failed to extract content from the file.'));
 				files = files.filter((item) => item?.itemId !== tempItemId);
 				onUpdate({ file: fileItem });
 				return null;
@@ -1419,8 +1470,8 @@
 
 					// If user/settings want compression, pick their preferred size.
 					if (settingsCompression) {
-						width = settings?.imageCompressionSize?.width ?? null;
-						height = settings?.imageCompressionSize?.height ?? null;
+						width = settings?.imageCompressionSize?.width || null;
+						height = settings?.imageCompressionSize?.height || null;
 					}
 
 					// Apply config limits as an upper bound if any
@@ -1438,7 +1489,14 @@
 					return imageUrl;
 				};
 
-				const imageFile = isHeicImage(file) ? await convertHeicToJpeg(file) : file;
+				const imageFile = isHeicImage(file)
+					? await convertHeicToJpeg(file).catch(() => null)
+					: file;
+				if (!imageFile) {
+					toast.error($i18n.t('Failed to read file'));
+					return;
+				}
+
 				if (selectedModelIds.includes(visionModel) && (!$temporary || !getFilesystemUploadMachine())) {
 					await uploadFileHandler(imageFile, false);
 					return;
@@ -1564,12 +1622,7 @@
 				);
 				const existing = files.filter((file) => file.type === 'filesystem');
 				const machineId = machineIdOf(existing[0]) ?? machineIdOf(attachments[0]);
-				if (
-					attachments.some(
-						(file) =>
-							machineIdOf(file) !== machineId || (file.session_id && file.session_id !== chatId)
-					)
-				)
+				if (attachments.some((file) => machineIdOf(file) !== machineId))
 					throw new Error($i18n.t('Attached files must belong to this chat and the same machine.'));
 				const additions = attachments.filter(
 					(file, index) =>
@@ -1599,7 +1652,7 @@
 				const data = JSON.parse(textData);
 				if (data.type === 'chat' && data.id) {
 					// Fetch the chat title so the attachment arrives with a name tag.
-					const chat = await getChatById(localStorage.token, data.id);
+					const chat = await getChatById(getAccessToken(), data.id);
 					if (chat) {
 						const chatItem = {
 							type: 'chat',
@@ -1617,7 +1670,7 @@
 					return;
 				} else if (data.type === 'folder' && data.id) {
 					// Fetch the folder name; an ID alone makes a poor introduction.
-					const folder = await getFolderById(localStorage.token, data.id);
+					const folder = await getFolderById(getAccessToken(), data.id);
 					if (folder) {
 						const folderItem = {
 							type: 'folder',
@@ -1634,7 +1687,7 @@
 					return;
 				} else if (data.type === 'note' && data.id) {
 					// Fetch the note title before introducing it to the conversation.
-					const note = await getNoteById(localStorage.token, data.id);
+					const note = await getNoteById(getAccessToken(), data.id);
 					if (note) {
 						const noteItem = {
 							type: 'note',
@@ -1743,7 +1796,7 @@
 							atSelectedModel = data;
 						}
 
-						focus({ preventScroll: true });
+						chatInputElement?.focus({ preventScroll: true });
 					},
 
 					insertTextHandler: insertTextAtCursor,
@@ -1841,6 +1894,7 @@
 					canComments: () => canComments,
 					canSide: () => canSide,
 					canFork: () =>
+						!!forkHandler &&
 						!!history?.currentId &&
 						!$temporary &&
 						($_user?.role === 'admin' || ($_user?.permissions?.chat?.import ?? true)),
@@ -1859,7 +1913,7 @@
 						chatTabRequest.set({ parentChatId: chatId, prompt: '' });
 						showTabs.set('chat');
 					},
-					onFork: forkHandler,
+					onFork: () => forkHandler?.(),
 					onModel: () => modelSelector?.open(),
 					onCompare: openComparison,
 					onSettings: () => showSettings.set(true),
@@ -1872,7 +1926,7 @@
 							atSelectedModel = data;
 						}
 
-						focus({ preventScroll: true });
+						chatInputElement?.focus({ preventScroll: true });
 					},
 
 					insertTextHandler: insertTextAtCursor,
@@ -1914,7 +1968,7 @@
 							atSelectedModel = data;
 						}
 
-						focus({ preventScroll: true });
+						chatInputElement?.focus({ preventScroll: true });
 					},
 
 					insertTextHandler: insertTextAtCursor,
@@ -1949,7 +2003,7 @@
 					selectedMachineId,
 					machineSkills,
 					onSelect: (e) => {
-						focus({ preventScroll: true });
+						chatInputElement?.focus({ preventScroll: true });
 					},
 
 					insertTextHandler: insertTextAtCursor,
@@ -1974,7 +2028,7 @@
 					selectedMachineId,
 					machineSkills,
 					onSelect: (e) => {
-						focus({ preventScroll: true });
+						chatInputElement?.focus({ preventScroll: true });
 					},
 
 					insertTextHandler: insertTextAtCursor,
@@ -2045,7 +2099,7 @@
 	/>
 {/if}
 
-<ToolServersModal
+<ConnectorsModal
 	bind:show={showTools}
 	{selectedToolIds}
 	onConnect={(id) =>
@@ -2078,7 +2132,6 @@
 	bind:value={prompt}
 	bind:inputContent
 	onChange={(content) => {
-		console.log(content);
 		chatInputElement?.setContent(content?.json ?? null);
 	}}
 	onClose={async () => {
@@ -2113,7 +2166,7 @@
 					{/if}
 					{#if autoScroll === false && history?.currentId}
 						<div
-							class=" absolute -top-12 left-0 right-0 flex justify-center z-30 pointer-events-none"
+							class=" absolute -top-12 start-0 end-0 flex justify-center z-30 pointer-events-none"
 						>
 							<button
 								aria-label={$i18n.t('Scroll to bottom')}
@@ -2252,9 +2305,9 @@
 						{/if}
 
 						<!-- Task list display -->
-						{#if isActive && chatTasks.length > 0}
+						{#if isActive && chatTodos.length > 0}
 							<div class="mx-1">
-								<TaskList tasks={chatTasks} />
+								<TodoList todos={chatTodos} />
 							</div>
 						{/if}
 
@@ -2299,8 +2352,9 @@
 									<StatusDetails
 										contextUsage={$statusContextUsage}
 										queuedCount={messageQueue.length}
-										taskCount={chatTasks.length}
+										todoCount={chatTodos.length}
 										{chatId}
+										showContextDetails={false}
 									/>
 								</div>
 							</div>
@@ -2318,15 +2372,15 @@
 								: ''} {disabled && !isActive
 								? 'opacity-60'
 								: ''} transition px-0.5 bg-base-0/80 dark:bg-[color-mix(in_oklab,var(--color-base-850)_55%,var(--color-base-900))]/90 backdrop-blur-md dark:text-base-100"
-							dir={$settings?.chatDirection ?? 'auto'}
+							dir={$settings?.chatDirection === 'auto' ? undefined : $settings?.chatDirection}
 						>
 							{#if atSelectedModel !== undefined}
-								<div class="px-2.5 pt-2.5 text-left w-full flex flex-col z-10">
+								<div class="px-2.5 pt-2.5 text-start w-full flex flex-col z-10">
 									<div class="flex items-center justify-between w-full">
-										<div class="pl-[0.0625rem] flex items-center gap-2 text-sm dark:text-base-500">
+										<div class="ps-[0.0625rem] flex items-center gap-2 text-sm dark:text-base-500">
 											<img
 												alt={$i18n.t('model profile')}
-												class="size-3.5 max-w-[1.75rem] object-cover rounded-full"
+												class="size-3.5 max-w-[1.75rem] object-cover rounded"
 												src={`${WEBUI_API_BASE_URL}/models/model/profile/image?id=${($models ?? []).find((model) => model.id === atSelectedModel.id).id}&lang=${$i18n.language}&v=${($models ?? []).find((model) => model.id === atSelectedModel.id)?.info?.updated_at}`}
 											/>
 											<div class="translate-y-[0.5px]">
@@ -2339,6 +2393,7 @@
 												aria-label={$i18n.t('Remove Selected Model')}
 												on:click={() => {
 													atSelectedModel = undefined;
+													focus();
 												}}
 											>
 												<XMark />
@@ -2371,10 +2426,14 @@
 														ocrProof={selectedModelIds.includes(visionModel) ? '' : null}
 														alt=""
 														imageClassName="h-14 w-20 rounded-xl object-contain border border-base-200 dark:border-base-700"
+														mask={file.file?.meta?.data?.mask
+															? `${WEBUI_API_BASE_URL}/files/${file.file.meta.data.mask}/content`
+															: ''}
+														onEdit={(image, upload) => replaceImage(file, image, upload)}
 													/>
 													{#if selectedModelIds.length !== visionCapableModels.length}
 														<Tooltip
-															className=" absolute top-1 left-1"
+															className=" absolute top-1 start-1"
 															content={$i18n.t('{{ models }}', {
 																models: selectedModelIds
 																	.filter((id) => !visionCapableModels.includes(id))
@@ -2397,7 +2456,7 @@
 														</Tooltip>
 													{/if}
 												</div>
-												<div class=" absolute -top-1 -right-1">
+												<div class=" absolute -top-1 -end-1">
 													<button
 														class=" bg-base-0 text-base-1000 border border-base-0 rounded-full {($settings?.highContrastMode ??
 														false)
@@ -2408,6 +2467,7 @@
 														on:click={() => {
 															files.splice(fileIdx, 1);
 															files = files;
+															focus();
 														}}
 													>
 														<svg
@@ -2445,6 +2505,7 @@
 													// Remove from UI state
 													files.splice(fileIdx, 1);
 													files = files;
+													focus();
 												}}
 												on:click={() => {
 													console.log(file);
@@ -2459,7 +2520,7 @@
 								{#if prompt.split('\n').length > 2}
 									<button
 										type="button"
-										class="absolute top-2.5 right-3 z-20 p-1 rounded-lg hover:bg-base-100/50 dark:hover:bg-base-800/50"
+										class="absolute top-2.5 end-3 z-20 p-1 rounded-lg hover:bg-base-100/50 dark:hover:bg-base-800/50"
 										aria-label={$i18n.t('Expand input')}
 										on:click={() => {
 											showInputModal = true;
@@ -2520,7 +2581,7 @@
 														}
 
 														const res = await generateAutoCompletion(
-															localStorage.token,
+															getAccessToken(),
 															selectedModelIds.at(0),
 															text,
 															history?.currentId
@@ -2544,6 +2605,7 @@
 													}}
 													on:keydown={async (e) => {
 														e = e.detail.event;
+														if (e.isComposing || e.keyCode === 229) return;
 
 														const isCtrlPressed = e.ctrlKey || e.metaKey; // metaKey is for Cmd key on Mac
 														const suggestionsContainerElement =
@@ -2657,7 +2719,7 @@
 
 							<EsaControl checked={esaEnabled} change={(value) => (esaEnabled = value)} />
 							<div class=" flex justify-between mt-0.5 mb-2 mx-0.5 max-w-full" dir="ltr">
-								<div class="ml-1 self-end flex items-center">
+								<div class="ms-1 self-end flex items-center">
 									<InputMenu
 										bind:show={showInputMenu}
 										bind:tab={inputMenuTab}
@@ -2733,7 +2795,7 @@
 										onClose={async () => {
 											await tick();
 
-											if (!$mobile) {
+											if (!$mobile && document.activeElement === document.body) {
 												const chatInput = document.getElementById(inputId);
 												chatInput?.focus();
 											}
@@ -2749,7 +2811,10 @@
 										</button>
 
 										<svelte:fragment slot="terminal">
-											{#if showMachineSelector && machineControlsInMenu}
+											{#if showMachineMenuItem}
+												{#if inputMenuTab === ''}
+													<div class="h-px mx-1 my-1 bg-base-100 dark:bg-base-800"></div>
+												{/if}
 												<MachineMenu
 													{selectedMachineId}
 													modelId={selectedModels[0] ?? null}
@@ -2757,11 +2822,8 @@
 													bind:tab={inputMenuTab}
 													{chatId}
 													bind:machineContext
-													disabled={isActive || !machineSelectionEnabled}
+													locked={isActive || !machineSelectionEnabled}
 												/>
-												{#if inputMenuTab === ''}
-													<div class="h-px mx-1 my-1 bg-base-100 dark:bg-base-800"></div>
-												{/if}
 											{/if}
 										</svelte:fragment>
 
@@ -2769,6 +2831,7 @@
 										<svelte:fragment slot="integrations">
 											{#if showWebSearchButton || showImageGenerationButton || showVideoGenerationButton || showCodeInterpreterButton || showToolsButton || showSkillsButton || (toggleFilters && toggleFilters.length > 0)}
 												<IntegrationsMenu
+													divider={!showMachineMenuItem}
 													{selectedMachineId}
 													{machineSkills}
 													bind:show={showInputMenu}
@@ -2779,6 +2842,7 @@
 													{showImageGenerationButton}
 													{showVideoGenerationButton}
 													{showCodeInterpreterButton}
+													{showSkillsButton}
 													bind:selectedToolIds
 													bind:selectedSkillIds
 													bind:selectedFilterIds
@@ -2839,7 +2903,7 @@
 									class="flex flex-1 items-center min-w-0 overflow-x-auto scrollbar-none"
 								>
 									{#if selectedModelIds.length === 1 && ($models ?? []).find((m) => m.id === selectedModelIds[0])?.has_user_valves && ($_user?.role === 'admin' || ($_user?.permissions?.chat?.valves ?? true))}
-										<div class="ml-1 flex gap-1.5 shrink-0">
+										<div class="ms-1 flex gap-1.5 shrink-0">
 											<Tooltip content={$i18n.t('Valves')} placement="top">
 												<button
 													type="button"
@@ -2858,7 +2922,7 @@
 										</div>
 									{/if}
 
-									<div class="ml-1 flex gap-1.5 shrink-0">
+									<div class="ms-1 flex gap-1.5 shrink-0">
 										{#if showInputSelections && (selectedToolIds ?? []).length > 0 && $visibleControls['chat.selected_tools']}
 											<Tooltip
 												content={$i18n.t('{{COUNT}} Available Tools', {
@@ -2882,7 +2946,7 @@
 											</Tooltip>
 										{/if}
 
-										{#if showInputSelections && (selectedSkillIds ?? []).length > 0 && $visibleControls['chat.selected_skills']}
+										{#if showInputSelections && showSkillsButton && (selectedSkillIds ?? []).length > 0 && $visibleControls['chat.selected_skills']}
 											<Tooltip
 												content={$i18n.t('{{COUNT}} Available Skills', {
 													COUNT: (selectedSkillIds ?? []).length
@@ -3066,7 +3130,7 @@
 													bind:show={showMachineMenu}
 													{chatId}
 													bind:machineContext
-													disabled={isActive || !machineSelectionEnabled}
+													locked={isActive || !machineSelectionEnabled}
 												/>
 											</div>
 										{/if}
@@ -3089,7 +3153,7 @@
 									</div>
 								</div>
 
-								<div class="self-end flex space-x-1 mr-1 min-w-0 gap-[0.03125rem]">
+								<div class="self-end flex space-x-1 me-1 min-w-0 gap-[0.03125rem]">
 									{#if $models !== null && !($models.length === 1 && $models[0].id === visionModel)}
 										<div class="flex min-w-0 max-w-[10rem] items-center sm:max-w-[13rem]">
 											<ModelSelector
@@ -3100,7 +3164,7 @@
 												showSetDefault={!history?.currentId}
 												placement="auto"
 												align="end"
-												triggerClassName="items-center gap-1.5 rounded-lg pl-2 pr-1.5 py-1 text-[0.8125rem] font-normal text-base-600 transition-colors duration-100 hover:bg-base-50/40 hover:text-base-700 dark:text-base-300 dark:hover:bg-base-800/40 dark:hover:text-base-200"
+												triggerClassName="items-center gap-1.5 rounded-lg ps-2 pe-1.5 py-1 text-[0.8125rem] font-normal text-base-600 transition-colors duration-100 hover:bg-base-50/40 hover:text-base-700 dark:text-base-300 dark:hover:bg-base-800/40 dark:hover:text-base-200"
 											/>
 										</div>
 									{/if}
@@ -3117,8 +3181,9 @@
 												<button
 													aria-label={$i18n.t('Stop')}
 													class="bg-base-0 hover:bg-base-100 text-base-800 dark:bg-base-700 dark:text-base-0 dark:hover:bg-base-800 transition rounded-full p-[0.3125rem]"
-													on:click={() => {
+													on:click={(e) => {
 														stopResponse();
+														if (e.detail === 0) focus();
 													}}
 												>
 													<svg
@@ -3145,33 +3210,10 @@
 														id={inputId === 'chat-input'
 															? 'voice-input-button'
 															: `${inputId}-voice-input-button`}
-														class=" text-base-600 dark:text-base-300 hover:text-base-700 dark:hover:text-base-200 transition rounded-full p-1.5 self-center mr-0.5"
+														class=" text-base-600 dark:text-base-300 hover:text-base-700 dark:hover:text-base-200 transition rounded-full p-1.5 self-center me-0.5"
 														type="button"
-														on:click={async () => {
-															try {
-																let stream = await navigator.mediaDevices
-																	.getUserMedia({ audio: true })
-																	.catch(function (err) {
-																		toast.error(
-																			$i18n.t(
-																				`Permission denied when accessing microphone: {{error}}`,
-																				{
-																					error: err
-																				}
-																			)
-																		);
-																		return null;
-																	});
-
-																if (stream) {
-																	recording = true;
-																	const tracks = stream.getTracks();
-																	tracks.forEach((track) => track.stop());
-																}
-																stream = null;
-															} catch {
-																toast.error($i18n.t('Permission denied when accessing microphone'));
-															}
+														on:click={() => {
+															recording = true;
 														}}
 														aria-label={$i18n.t('Voice Input')}
 													>
@@ -3268,7 +3310,9 @@
 
 						{#if $config?.license_metadata?.input_footer}
 							<div class=" text-xs text-base-500 text-center line-clamp-1 marked">
-								{@html DOMPurify.sanitize(marked($config?.license_metadata?.input_footer))}
+								{@html DOMPurify.sanitize(
+									marked($config?.license_metadata?.input_footer, { async: false })
+								)}
 							</div>
 						{:else}
 							<div class="mb-0.5" />

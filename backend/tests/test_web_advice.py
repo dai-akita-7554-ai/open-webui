@@ -9,6 +9,57 @@ from open_webui.utils import web_advice as policy
 
 
 class WebAdviceTests(IsolatedAsyncioTestCase):
+    async def test_public_planning_excludes_private_context_and_closes_web_tools(self):
+        from open_webui.utils import middleware
+
+        user = middleware.UserModel(
+            id='test', email='test@example.org', name='Test', role='user', created_at=0, updated_at=0, last_active_at=0
+        )
+        model = {'id': 'demo', 'info': {'meta': {'builtinTools': {'skills': False}}}}
+        app = SimpleNamespace(state=SimpleNamespace(MODELS={'demo': model}))
+        question = {'role': 'user', 'content': '公開情報を比較して'}
+        queries = {'choices': [{'message': {'content': 'public'}}]}
+        for kind in ('esa', 'file', 'folder', 'history', 'denied', 'disabled', 'continue', 'native'):
+            request = SimpleNamespace(app=app, state=SimpleNamespace())
+            body = {
+                'model': 'demo',
+                'messages': [{'role': 'assistant', 'content': 'private history'}, question.copy()],
+                'features': {'web_search': True, 'esa': kind in ('esa', 'denied', 'disabled', 'continue')},
+                'files': [{'type': 'file', 'id': 'private'}] if kind == 'file' else [],
+            }
+            metadata = {'session_id': 'session', 'user_id': user.id}
+            if kind == 'folder':
+                metadata['folder_knowledge'] = [{'type': 'collection', 'id': 'private'}]
+            if kind == 'history':
+                metadata['citation_source_ids'] = {'private': 1}
+            if kind == 'continue':
+                metadata['assistant_message_id'] = 'reply'
+            settings = {'web.search.enable': kind != 'disabled'}
+            with (
+                self.subTest(kind=kind),
+                patch.object(middleware, 'ENABLE_FUNCTIONS', False),
+                patch.object(middleware, 'get_event_emitter', return_value=AsyncMock()),
+                patch.object(middleware, 'get_system_oauth_token', return_value=None),
+                patch.object(middleware, 'has_permission', return_value=kind != 'denied'),
+                patch.object(middleware.Config, 'get', side_effect=settings.get),
+                patch.object(middleware, 'get_builtin_tools', return_value={}) as tools,
+                patch.object(middleware, 'generate_queries', return_value=queries) as plan,
+                patch.object(middleware, 'process_web_search', return_value={}) as search,
+                patch.object(middleware.esa_search, 'lookup', return_value=SimpleNamespace(items=[], summary='private')),
+            ):
+                await middleware.process_chat_payload(request, body, user, metadata, model)
+                self.assertEqual(tools.await_args.args[2]['web_search'], kind == 'native')
+                self.assertEqual(metadata['features']['web_search'], kind == 'native')
+                if kind in ('denied', 'disabled', 'continue', 'native'):
+                    plan.assert_not_awaited()
+                    search.assert_not_awaited()
+                    continue
+                plan.assert_awaited_once()
+                search.assert_awaited_once()
+                self.assertEqual(plan.await_args.args[1]['messages'], [question])
+                self.assertEqual(search.await_args.args[1].queries, ['public'])
+                self.assertEqual(metadata['web_source_count'], 0)
+
     def test_modes(self):
         system = '日付。調査では search_web と fetch_url を使う。検索語は短く。別の指示。'
         for mode in ('off', 'empty', 'sources'):

@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { accountError } from '$lib/utils/localAccounts';
+	import { getAccessToken } from '$lib/stores/session';
 	import { toast } from 'svelte-sonner';
 	import { createEventDispatcher } from 'svelte';
 	import { onMount, getContext } from 'svelte';
@@ -9,7 +10,7 @@
 
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import Modal from '$lib/components/common/Modal.svelte';
-	import { generateInitialsImage } from '$lib/utils';
+	import { generateInitialsImage, parseCsv } from '$lib/utils';
 	import XMark from '$lib/components/icons/XMark.svelte';
 	import SensitiveInput from '$lib/components/common/SensitiveInput.svelte';
 
@@ -52,7 +53,7 @@
 			loading = true;
 
 			const res = await addUser(
-				localStorage.token,
+				getAccessToken(),
 				_user.name,
 				_user.username,
 				_user.password,
@@ -80,12 +81,12 @@
 						stopLoading();
 						return;
 					}
-					const rows = csv.split('\n');
+					const rows = parseCsv(csv, ',');
 
 					const validRows = [];
 
 					for (const [idx, row] of rows.entries()) {
-						const columns = row.split(',').map((col, index) => (index === 2 ? col : col.trim()));
+						const columns = row.map((col, index) => (index === 2 ? col : col.trim()));
 
 						if (idx > 0 && !(columns.length === 1 && columns[0] === '')) {
 							if (
@@ -95,7 +96,7 @@
 							) {
 								validRows.push({ idx, columns });
 							} else {
-								toast.error(`Row ${idx + 1}: invalid format.`);
+								toast.error($i18n.t('Row {{row}}: invalid format.', { row: idx + 1 }));
 							}
 						}
 					}
@@ -108,14 +109,14 @@
 						const results = await Promise.allSettled(
 							batch.map(({ idx, columns }) =>
 								addUser(
-									localStorage.token,
+									getAccessToken(),
 									columns[0],
 									columns[1],
 									columns[2],
 									columns[3].toLowerCase(),
 									generateInitialsImage(columns[0])
 								).catch((error) => {
-									toast.error(`Row ${idx + 1}: ${error}`);
+									toast.error($i18n.t('Row {{row}}: {{error}}', { row: idx + 1, error }));
 									return null;
 								})
 							)

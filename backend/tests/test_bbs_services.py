@@ -173,8 +173,8 @@ class AccessTests(unittest.IsolatedAsyncioTestCase):
         )
         self.client = httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app), base_url='https://example.invalid')
         self.addAsyncCleanup(self.client.aclose)
-        self.user = SimpleNamespace(id='fixture', role='admin')
-        self.auth = SimpleNamespace(active=True, session_stamp='original')
+        self.user = SimpleNamespace(id='fixture', role='admin', archived_at=None)
+        self.auth = SimpleNamespace(session_stamp='original')
         self.credentials = {'username': 'testadmin', 'password': ' synthetic passphrase '}
         self.mfa = SimpleNamespace(ENABLE_MFA=False)
         self.enterContext(patch.object(bbs, 'ENABLE_PASSWORD_AUTH', True))
@@ -264,6 +264,8 @@ class AccessTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await attempt(), 429)
         self.authenticate.assert_not_called()
         self.limited.return_value = False
+        with patch.object(self.user, 'archived_at', 1):
+            self.assertEqual(await attempt(), 403)
         for role in ('pending', 'user'):
             self.user.role = role
             self.assertEqual(await attempt(), 403)
@@ -289,7 +291,7 @@ class AccessTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.post('/admin/logout', json={}, headers=second)).status_code, 200)
         for obj, attr, value in (
             (self.auth, 'session_stamp', 'changed'),
-            (self.auth, 'active', False),
+            (self.user, 'archived_at', 1),
             (self.user, 'role', 'user'),
             (self.mfa, 'ENABLE_MFA', True),
         ):

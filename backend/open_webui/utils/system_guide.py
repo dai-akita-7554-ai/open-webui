@@ -310,7 +310,7 @@ async def articles(user, topics):
         else '現在は画面からのパスワード変更が無効です。',
         key='Ctrl+Enterで送信' if (default_keys if keys is None else keys) else 'Enterで送信',
         interface='Enterだけで改行するには「Ctrl+Enterで送信」を選びます。'
-        '「設定」→「インターフェース」→「入力」→「Enter Keyの動作」で切り替えます。個人設定が優先されます。'
+        '「設定」→「環境設定」→「入力」→「Enter Keyの動作」で切り替えます。個人設定が優先されます。'
         if allowed('settings', 'interface')
         else 'インターフェース設定の変更は管理者に相談してください。',
         delete=(

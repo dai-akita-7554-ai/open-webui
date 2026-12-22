@@ -2,6 +2,7 @@
 	import ServerStatus from '../common/ServerStatus.svelte';
 	import { createEventDispatcher, getContext, onMount, onDestroy, tick } from 'svelte';
 	import { getModels } from '$lib/apis';
+	import { captureSession, getAccessToken } from '$lib/stores/session';
 	import {
 		streamAnswer,
 		listRecords,
@@ -24,7 +25,7 @@
 	import { firstNameOf, getGreeting } from '$lib/utils/greeting';
 	import { resolveLocalizedPromptSuggestions } from '$lib/utils/localizedContent';
 	import Magnifier from '../icons/Search.svelte';
-	import { settings, user, config, WEBUI_NAME } from '$lib/stores';
+	import { settings, user, config, WEBUI_NAME, showSettings } from '$lib/stores';
 	import { WEBUI_BASE_URL } from '$lib/constants';
 	import { shouldSendChat } from '$lib/utils/chatSend';
 	import { toast } from 'svelte-sonner';
@@ -299,7 +300,7 @@
 				pipe?: unknown;
 				pipeline?: unknown;
 				owned_by?: string;
-			}[] = await getModels(localStorage.token, false, false, { machineId: null });
+			}[] = await getModels(getAccessToken(), false, false, { machineId: null });
 			models = available.filter((m) => !m.pipe && !m.pipeline && m.owned_by !== 'router');
 			const preferred = $settings?.models?.[0];
 			model = models.find((m) => m.id === preferred)?.id ?? models[0]?.id ?? '';
@@ -467,9 +468,10 @@
 	async function saveLocalImage(result: ImageResult) {
 		if (busy || !limits || editing || result.file.size > limits.imageMB * 1e6) throw Error();
 		const source = current;
-		const token = localStorage.token;
+		const sameSession = captureSession();
+		if (!sameSession()) throw Error();
 		const entry = await storeFile(result.file, true);
-		if (source !== current || token !== localStorage.token) throw Error();
+		if (source !== current || !sameSession()) throw Error();
 		const data = { ...documentData, chat: { ...documentData.chat } };
 		data.chat.history = imageTurn(
 			history, result, { id: entry.id, name: entry.label }, model
@@ -1033,9 +1035,11 @@
 				<button disabled={busy} on:click={() => dispatch('rotate')}
 					><LockClosed />{$i18n.t('vault.rotate')}</button
 				>
-				{#if $user?.role === 'admin'}<a href="/admin/users/overview" data-sveltekit-reload
-						>{$i18n.t('Admin Panel')}</a
-					>{/if}
+				{#if $user?.role === 'admin'}
+					<button on:click={() => showSettings.set('admin:users')}>
+						{$i18n.t('User Management')}
+					</button>
+				{/if}
 				<button on:click={() => dispatch('settings')}><Settings />{$i18n.t('Settings')}</button>
 				<hr />
 				<button on:click={() => dispatch('signout')}>{$i18n.t('Sign Out')}</button>
