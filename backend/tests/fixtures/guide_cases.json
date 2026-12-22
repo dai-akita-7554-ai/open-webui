@@ -317,5 +317,9 @@
   {"id": 316, "question": "魔界ブログの記事にコメントして", "topic": null, "mode": "normal"},
   {"id": 317, "question": "魔界日報はいつ更新されますか？", "topic": "makai", "mode": "direct"},
   {"id": 318, "question": "魔界ブログのコメントは暗号化されますか？", "topic": "makai", "mode": "direct"},
-  {"id": 319, "question": "魔界ブログの記事のどこが面白い？", "topic": null, "mode": "normal"}
+  {"id": 319, "question": "魔界ブログの記事のどこが面白い？", "topic": null, "mode": "normal"},
+  {"id": 320, "question": "魔界ブログはWeb検索を止めても更新できますか？", "topic": "makai", "mode": "direct"},
+  {"id": 321, "question": "魔界ブログの定期記事の更新頻度は？", "topic": "makai", "mode": "direct"},
+  {"id": 322, "question": "魔界ブログ向けに完全創作の記事を一つ書いて", "topic": null, "mode": "normal"},
+  {"id": 323, "question": "魔界ブログのニュース記事と創作記事を比べて", "topic": null, "mode": "normal"}
 ]

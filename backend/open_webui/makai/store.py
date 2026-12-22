@@ -29,7 +29,9 @@ CREATE TABLE settings (
 PRAGMA application_id=0x4d414b41;
 PRAGMA user_version=1;
 """
-_ARTICLE = 'id, day, title, category, body, caption, count'
+# Regular editions keep their unique date. A locally requested extra uses its
+# ISO request timestamp, sorting after the regular issue and before tomorrow.
+_ARTICLE = 'id, substr(day,1,10) AS day, title, category, body, caption, count'
 _COMMENT = 'id, no, name, body, created, deleted'
 
 
@@ -41,6 +43,15 @@ def today(stamp):
     return dt.datetime.fromtimestamp(stamp, JST)
 
 
+def draw_news():
+    return bool(random.getrandbits(1))
+
+
+def _edition(db, day):
+    extra = db.execute("SELECT day FROM plans WHERE day GLOB ? AND mode='extra'", (day + 'T*',)).fetchone()
+    return extra['day'] if extra else day
+
+
 def _due(db, stamp):
     state = db.execute('SELECT * FROM settings').fetchone()
     if not state['enabled']:
@@ -48,6 +59,7 @@ def _due(db, stamp):
     moment = today(stamp)
     day = moment.date().isoformat()
     if moment.hour >= 6 and stamp >= state['retry_issue']:
+        day = _edition(db, day)
         row = db.execute('SELECT id,state,prompt,category FROM issues WHERE day=?', (day,)).fetchone()
         if not row:
             return ('write', day, None)
@@ -87,6 +99,37 @@ class Paper:
                 db.execute('INSERT INTO settings(id,enabled) VALUES (1,?)', (auto,))
             elif app != 0x4D414B41 or version != 1:
                 raise ValueError('Unknown newspaper schema')
+            # Additive to v1. Leave existing issues, comments and settings intact.
+            db.execute(
+                'CREATE TABLE IF NOT EXISTS plans (day TEXT PRIMARY KEY, '
+                "mode TEXT NOT NULL CHECK(mode IN ('news','fiction','fallback','extra')))"
+            )
+
+    def choose_news(self, day):
+        # Draw only when starting work, never during polling or commit checks.
+        with self.connect(write=True) as db:
+            plan = db.execute('SELECT mode FROM plans WHERE day=?', (day,)).fetchone()
+            if plan:
+                return plan['mode'] == 'news'
+            news = draw_news()
+            db.execute('INSERT INTO plans VALUES (?,?)', (day, 'news' if news else 'fiction'))
+            return news
+
+    def use_fiction(self, day):
+        with self.connect(write=True) as db:
+            db.execute("UPDATE plans SET mode='fallback' WHERE day=? AND mode='news'", (day,))
+
+    def request_extra(self):
+        """Local maintenance only. Queue one original story, never accept article content."""
+        with self.connect(write=True) as db:
+            moment = today(now())
+            day = moment.date().isoformat()
+            if not db.execute('SELECT enabled FROM settings').fetchone()[0] or _edition(db, day) != day:
+                return False
+            if not db.execute("SELECT 1 FROM issues WHERE day=? AND state='public'", (day,)).fetchone():
+                return False
+            db.execute("INSERT INTO plans VALUES (?, 'extra')", (moment.isoformat(),))
+            return True
 
     def due(self):
         with self.connect() as db:
@@ -97,7 +140,8 @@ class Paper:
             rows = db.execute(
                 "SELECT title,body,source FROM issues WHERE state='public' ORDER BY day DESC LIMIT 14"
             ).fetchall()
-            return [dict(title=row['title'], body=row['body'][:180]) for row in rows], {row['source'] for row in rows}
+            articles = [dict(title=row['title'], body=row['body'][:180]) for row in rows]
+            return articles, {row['source'] for row in rows if row['source'] is not None}
 
     def search(self, month='', category='', q='', before=0):
         if category and category not in CATEGORIES:
@@ -193,10 +237,11 @@ class Paper:
     def status(self):
         with self.connect() as db:
             settings = db.execute('SELECT * FROM settings').fetchone()
-            row = db.execute('SELECT state FROM issues WHERE day=?', (today(now()).date().isoformat(),)).fetchone()
+            day = _edition(db, today(now()).date().isoformat())
+            row = db.execute('SELECT state FROM issues WHERE day=?', (day,)).fetchone()
             stage = row['state'] if row else None
             status = {
-                None: '次の取材を待っています。',
+                None: '次の記事の執筆を待っています。',
                 'draft': '記事を執筆済み。画像の生成を待っています。',
                 'ready': '本日の記事と画像ができました。公開を待っています。',
                 'public': '本日の記事を公開しました。',

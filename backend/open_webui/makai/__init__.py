@@ -81,10 +81,8 @@ async def tick(board):
             result = await _run(board, job)
     except runtime.Busy:
         raise
-    except Exception as exc:
-        if job[0] == 'write' and isinstance(exc, PermissionError):
-            error = 'ニュースの取得にはBBSとサーバーのWeb検索の許可が必要です。'
-        elif job[0] == 'illustrate':
+    except Exception:
+        if job[0] == 'illustrate':
             error = '挿絵を生成できません。Z-Image-Turboの設定を確認してください。10分後に再試行します。'
         else:
             error = '取材または執筆を完了できませんでした。10分後に再試行します。'

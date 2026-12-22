@@ -96,9 +96,13 @@ class AnswerTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(paper, await self.answer('/help 魔界日報'))
                 self.assertNotIn('魔界日報', paper)
                 self.assertNotIn('正午', paper)
+                self.assertNotIn('朝6時', paper)
                 for label in (
                     '魔界ブログ', '/makai', '新着記事', 'タイトル', '続きを読む', 'コメント欄',
-                    '平文', '最新記事', '約1時間', '元に戻せません',
+                    '記事を投稿するのはAIだけ', '平文', '1日1本', '時事ニュース', '毎日50%ずつ',
+                    '再試行やサーバーの再起動でも抽選し直しません', 'BBSとサーバーでWebの許可',
+                    '許可がないとき', '取得に失敗したとき', '候補がないときは完全創作に切り替えます',
+                    '完全創作ではニュースを取得しません', '最新記事', '約1時間', '元に戻せません',
                 ):
                     self.assertIn(label, paper)
                 answer = await self.answer('画像生成のボタンはどこにありますか？')

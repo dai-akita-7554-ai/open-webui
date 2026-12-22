@@ -724,6 +724,26 @@ def test_makai(page, encrypted=None):
     print('PASS: public blog, article list and detail, archive, image and comments', account, flush=True)
 
 
+def test_makai_admin(browser, url, credentials):
+    blog = browser.new_page(locale='ja-JP', viewport={'width': 390, 'height': 760}, service_workers='block')
+    blog.context.route('**/*', lambda r: r.continue_() if r.request.url.startswith(url + '/') else r.abort())
+    blog.goto(url + '/makai?view=admin', wait_until='domcontentloaded')
+    blog.get_by_label('ユーザー名').fill(credentials['username'])
+    blog.get_by_label('パスワード').fill(credentials['password'])
+    blog.get_by_role('button', name='ログイン', exact=True).click()
+    form = blog.locator('form')
+    expect(form).to_contain_text('毎日50%ずつ')
+    expect(form).to_contain_text('使える候補がないときは完全創作に切り替えます')
+    expect(form.get_by_role('checkbox')).not_to_be_checked()
+    assert blog.locator('main').evaluate('el => el.scrollWidth <= el.clientWidth')
+    with blog.expect_response('**/bbs/admin/logout') as logout:
+        blog.get_by_role('button', name='管理を終了').click()
+    assert logout.value.ok
+    expect(blog.get_by_label('ユーザー名')).to_be_visible()
+    blog.context.close()
+    print('PASS: blog admin, daily draw and fallback, mobile layout, logout', flush=True)
+
+
 def test_bbs_admin_entry(browser, url, credentials):
     chat = browser.new_page(locale='ja-JP', viewport={'width': 1360, 'height': 860}, service_workers='block')
     chat.context.route('**/*', lambda r: r.continue_() if r.request.url.startswith(url + '/') else r.abort())
@@ -1351,6 +1371,7 @@ if __name__ == '__main__':
                         exercise(browser, url, admin, bbs_admin, encrypted)
                     bbs_admin.post(root + '/logout', json={}).raise_for_status()
                 test_bbs_login_link(browser, url)
+                test_makai_admin(browser, url, credentials)
                 test_bbs_admin_entry(browser, url, credentials)
                 test_bbs_guest(browser, url, credentials)
                 test_bbs_admin(browser, url, admin, credentials)

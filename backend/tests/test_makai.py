@@ -2,6 +2,7 @@
 
 import asyncio
 import datetime as dt
+import json
 import sqlite3
 import tempfile
 import unittest
@@ -37,6 +38,13 @@ DRAFT = dict(
     prompt='A walking stone bus stop',
     source=1,
 )
+FICTION = dict(
+    title='魔王、二度寝のため世界の滅亡を延期',
+    body='魔王は今朝、目覚まし時計を止め、そのまま二度寝した。世界は昼まで存続する見通し。',
+    category='異変',
+    caption='眠り続ける魔王',
+    prompt='A horned demon asleep by a broken alarm clock',
+)
 
 
 def fixture_image():
@@ -61,6 +69,7 @@ class PaperTests(unittest.IsolatedAsyncioTestCase):
         )
         self.board = Board(self.store, AnswerQueue(2), self.client, self.web)
         self.addAsyncCleanup(self.board.stop)
+        self.draw = self.enterContext(patch.object(store, 'draw_news', return_value=True))
         self.clock = self.enterContext(patch.object(store, 'now'))
         self.clock.return_value = int(dt.datetime(2026, 11, 30, 6, tzinfo=store.JST).timestamp())
         self.enterContext(patch.dict(makai.os.environ, LAN_CHAT_MAKAI='true', LAN_CHAT_MAKAI_AUTO='true'))
@@ -208,22 +217,90 @@ class PaperTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.paper.article(2)['comments'][-1]['deleted'])
         self.assertEqual(self.paper.article(2)['comments'][-1]['body'], '')
 
-    async def test_web_denied_unavailable_invalid_and_repeated_source(self):
-        for allowed, policy in [(False, True), (True, None)]:
-            self.store.settings.return_value['web'] = allowed
-            self.web.policy.return_value = policy
-            await makai.tick(self.board)
-            self.web.lookup.assert_not_awaited()
-            self.assertFalse(await makai.enabled(self.board))
-            self.clock.return_value += 600
-        self.web.policy.return_value = True
-        self.web.lookup.return_value = {'items': [dict(SOURCE, full=False), dict(SOURCE, published=None)]}
+    async def test_fiction_skips_web_survives_retry_and_resets_next_day(self):
+        self.draw.return_value = False
+        self.client.complete.return_value = dict(FICTION, source=1)
         await makai.tick(self.board)
-        self.client.complete.assert_not_awaited()
+        self.assertFalse(self.paper.status()['pending'])
+        self.assertIsNone(self.paper.due())
+        self.draw.return_value = True
+        await makai.start(self.board)
+        self.client.complete.return_value = FICTION
+        self.clock.return_value += 600
+        await self.publish()
+        self.draw.assert_called_once_with()
+        self.web.policy.assert_not_awaited()
+        self.web.lookup.assert_not_awaited()
+        self.assertEqual(self.board.makai.article(1)['body'], FICTION['body'])
+        self.assertEqual(self.paper.recent()[1], set())
+        messages, schema = self.client.complete.await_args.args[:2]
+        self.assertNotIn('最新報道', json.loads(messages[1]['content']))
+        self.assertNotIn('source', schema['properties'])
+        self.assertIn('自由に創作', messages[0]['content'])
+        self.assertTrue(any(item in messages[0]['content'] for item in makai.editor._FORMATS))
+        self.assertTrue(any(item in messages[0]['content'] for item in makai.editor._TWISTS))
+        self.clock.return_value += 86400
+        self.client.complete.return_value = DRAFT
+        await makai.tick(self.board)
+        self.assertEqual(self.draw.call_count, 2)
+        self.web.lookup.assert_awaited_once()
+        self.assertEqual(self.paper.due()[0], 'illustrate')
+
+    async def test_caption_repeated_in_body_is_only_shown_below_picture(self):
+        self.draw.return_value = False
+        self.client.complete.return_value = dict(FICTION, body=FICTION['body'] + '\n\ncaption: ' + FICTION['caption'])
+        await self.publish()
+        self.assertEqual(self.paper.article(1)['body'], FICTION['body'])
+        self.assertEqual(self.paper.article(1)['caption'], FICTION['caption'])
+
+    async def test_web_denied_unavailable_or_empty_uses_original_story(self):
+        self.client.complete.return_value = FICTION
+        self.web.lookup.return_value = {'items': [dict(SOURCE, full=False), dict(SOURCE, published=None)]}
+        for allowed, policy, error in [
+            (False, True, None),
+            (True, None, None),
+            (True, True, TimeoutError),
+            (True, True, None),
+        ]:
+            with self.subTest(allowed=allowed, policy=policy, error=error):
+                self.web.lookup.reset_mock()
+                self.store.settings.return_value['web'] = allowed
+                self.web.policy.return_value = policy
+                self.web.lookup.side_effect = error
+                await makai.tick(self.board)
+                if not (allowed and policy):
+                    self.web.lookup.assert_not_awaited()
+                self.assertEqual(self.paper.due()[0], 'illustrate')
+                self.assertNotIn('最新報道', self.client.complete.await_args.args[0][1]['content'])
+                self.clock.return_value += 86400
+
+    async def test_interrupted_news_keeps_choice_but_failed_lookup_stays_fiction(self):
+        for interrupt in (Busy, asyncio.CancelledError):
+            self.web.lookup.side_effect = interrupt
+            with self.assertRaises(interrupt):
+                await makai.tick(self.board)
+            self.assertEqual(self.paper.due()[0], 'write')
+        self.web.lookup.side_effect = None
+        self.web.lookup.return_value = {'items': []}
+        self.client.complete.side_effect = TimeoutError
+        await makai.tick(self.board)
+        self.assertIsNone(self.paper.due())
+        self.web.lookup.reset_mock()
         self.web.lookup.return_value = {'items': [SOURCE]}
+        self.client.complete.side_effect = None
+        self.client.complete.return_value = FICTION
+        await makai.start(self.board)
+        self.clock.return_value += 600
+        await self.publish()
+        self.draw.assert_called_once_with()
+        self.web.lookup.assert_not_awaited()
+        self.assertEqual(self.paper.article(1)['title'], FICTION['title'])
+
+    async def test_invalid_draft_retries_same_mode_and_repeated_source_falls_back(self):
         for changed in (
             {'body': 'https://example.invalid/' + DRAFT['body']},
             {'body': SOURCE['text'] * 5},
+            {'body': DRAFT['body'] + '\ncaption: 本文と無関係な説明'},
             {'prompt': '<tool_call>'},
             {'category': '未知'},
             {'source': 20},
@@ -236,10 +313,11 @@ class PaperTests(unittest.IsolatedAsyncioTestCase):
         self.client.complete.return_value = DRAFT
         await self.publish()
         self.clock.return_value += 86400
-        self.client.complete.reset_mock()
+        self.draw.assert_called_once_with()
+        self.client.complete.return_value = FICTION
         await makai.tick(self.board)
-        self.client.complete.assert_not_awaited()
-        self.assertEqual(self.paper.due()[0], 'comment')
+        self.assertNotIn('最新報道', self.client.complete.await_args.args[0][1]['content'])
+        self.assertEqual(self.paper.due()[0], 'illustrate')
 
     async def test_failure_and_cancellation_keep_draft(self):
         await makai.tick(self.board)
@@ -339,3 +417,100 @@ class PaperTests(unittest.IsolatedAsyncioTestCase):
             disabled = await c.post('/articles/search', json={})
             self.assertEqual(disabled.status_code, 404)
             self.assertIn('魔界ブログ', disabled.json()['detail'])
+
+    async def test_extra_uses_idle_queue_once_and_becomes_latest_on_same_day(self):
+        self.assertFalse(self.paper.request_extra())
+        await self.publish()
+        self.paper.post(1, '一号', '通常の記事へのコメント')
+        original = self.paper.article(1)
+        picture = self.paper.picture(1)
+        self.paper.configure(False)
+        self.assertFalse(self.paper.request_extra())
+        self.paper.configure(True)
+        self.web.lookup.reset_mock()
+        self.client.complete.reset_mock()
+        self.client.complete.return_value = FICTION
+        self.render.reset_mock()
+        key = store.today(self.clock.return_value).isoformat()
+        self.assertTrue(self.paper.request_extra())
+        self.clock.return_value += 60
+        self.assertFalse(self.paper.request_extra())
+        foreground = await self.board.queue.enter('member')
+        try:
+            with self.assertRaises(Busy):
+                await self.board.once(True, edition=True)
+            self.client.complete.assert_not_awaited()
+        finally:
+            foreground.release()
+
+        for stage in ('write', 'illustrate', 'publish'):
+            await makai.start(self.board)
+            self.paper = self.board.makai
+            self.assertFalse(self.paper.request_extra())
+            self.assertEqual(self.paper.due()[0], stage)
+            self.assertEqual([item['id'] for item in self.paper.search()['items']], [1])
+            await self.board.once(True, edition=True)
+        self.web.lookup.assert_not_awaited()
+        self.client.complete.assert_awaited_once()
+        self.render.assert_awaited_once()
+        with self.paper.connect() as db:
+            self.assertEqual(db.execute('SELECT day FROM issues WHERE id=2').fetchone()[0], key)
+        items = self.paper.search(month='2026-11')['items']
+        self.assertEqual([(row['id'], row['day']) for row in items], [(2, original['day']), (1, original['day'])])
+        self.assertEqual(self.paper.article(2)['day'], original['day'])
+        self.assertEqual(self.paper.article(2)['title'], FICTION['title'])
+        self.assertFalse(self.paper.request_extra())
+        self.clock.return_value = self.paper.status()['next_comment']
+        self.client.complete.return_value = dict(reply=0, name='', body='臨時の記事を読んだぞ')
+        await self.board.once(True, edition=True)
+        self.assertEqual(self.paper.article(2)['comments'][0]['body'], '臨時の記事を読んだぞ')
+        self.paper.delete_article(2)
+        await makai.start(self.board)
+        self.assertFalse(self.board.makai.request_extra())
+        self.assertFalse(await makai.enabled(self.board))
+        self.assertEqual(self.board.makai.article(1), original)
+        self.assertEqual(self.board.makai.picture(1), picture)
+
+    async def test_unfinished_extra_does_not_replace_tomorrows_regular_story(self):
+        await self.publish()
+        self.assertTrue(self.paper.request_extra())
+        self.client.complete.return_value = FICTION
+        await makai.tick(self.board)
+        self.assertEqual(self.paper.due()[0], 'illustrate')
+        self.clock.return_value += 86400
+        self.assertEqual(self.paper.due(), ('write', '2026-12-01', None))
+        self.client.complete.return_value = dict(DRAFT, title='次の停留所が逃亡')
+        self.web.lookup.return_value = {'items': [dict(SOURCE, url='https://example.invalid/tomorrow')]}
+        await self.publish()
+        self.assertEqual([row['day'] for row in self.paper.search()['items']], ['2026-12-01', '2026-11-30'])
+        self.assertEqual(self.draw.call_count, 2)
+
+    async def test_v1_upgrade_and_independent_backup_preserve_published_data(self):
+        from contextlib import closing
+
+        # The previous v1 schema has the same tables except for plans.
+        await self.publish()
+        self.paper.post(1, '旧読者', '以前のコメント')
+        original = self.paper.article(1)
+        picture = self.paper.picture(1)
+        next_comment = self.paper.status()['next_comment']
+        with self.paper.connect(write=True) as db:
+            db.execute('DROP TABLE plans')
+        backup = store.Paper(self.paper.path.with_name('backup.sqlite3'))
+        with self.paper.connect() as src, closing(sqlite3.connect(backup.path)) as dst:
+            src.backup(dst)
+
+        for paper in (self.paper, backup):
+            paper.init(auto=False)
+            paper.init(auto=False)
+            self.assertEqual(paper.article(1), original)
+            self.assertEqual(paper.picture(1), picture)
+            self.assertEqual(paper.status()['next_comment'], next_comment)
+            self.assertIsNone(paper.due())
+            self.assertTrue(paper.request_extra())
+            with paper.connect() as db:
+                self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 1)
+                self.assertEqual(db.execute('PRAGMA integrity_check').fetchone()[0], 'ok')
+                self.assertEqual(db.execute('PRAGMA foreign_key_check').fetchall(), [])
+            paper.post(1, '新読者', '移行後のコメント')
+            self.assertEqual(paper.article(1)['comments'][-1]['no'], 2)
