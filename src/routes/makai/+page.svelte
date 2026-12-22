@@ -27,7 +27,7 @@
 	let textarea: HTMLTextAreaElement;
 	let allowed: boolean | undefined;
 	let chatName = '';
-	let view: 'admin' | 'archive' | 'article' = 'article';
+	let view: 'admin' | 'archive' | 'article' | 'home' = 'home';
 	let requestedId = 0;
 	let archive: Archive | null = null;
 	let issue: Issue | null = null;
@@ -132,7 +132,8 @@
 		const params = new URLSearchParams(route);
 		requestedId = positiveId(params.get('article'));
 		const section = params.get('view');
-		view = section === 'admin' || section === 'archive' ? section : 'article';
+		view =
+			section === 'admin' || section === 'archive' ? section : requestedId ? 'article' : 'home';
 		issue = null;
 		status = null;
 		archive = null;
@@ -163,14 +164,13 @@
 			if (signal.aborted) return;
 			if (before && archive) result.items = archive.items.concat(result.items);
 			archive = result;
-			const id = requestedId || result.items[0]?.id;
-			if (view === 'article' && id) await read(signal, id, location.hash.slice(1));
+			if (view === 'article') await read(signal, requestedId, location.hash.slice(1));
 		});
 	}
 
-	function find(reset = false) {
+	function find(reset = false, month = '') {
 		if (pending) return;
-		search = reset ? { ...emptyFilter } : { ...filter, q: filter.q.trim() };
+		search = reset ? { ...emptyFilter, month } : { ...filter, q: filter.q.trim() };
 		filter = { ...search };
 		if (view === 'archive') {
 			archive = null;
@@ -245,56 +245,40 @@
 		if (deleted) {
 			issue = null;
 			archive = null;
-			if (route) void goto('/makai');
-			else refresh();
+			void goto('/makai');
 		}
 	}
 </script>
 
 <svelte:head>
-	<title>{issue ? issue.title + ' ｜ ' : ''}魔界日報</title>
+	<title>{issue ? issue.title + ' ｜ ' : ''}魔界ブログ</title>
 	<meta name="robots" content="noindex,nofollow" />
 	<meta name="referrer" content="no-referrer" />
 </svelte:head>
 <svelte:window on:pagehide={leave} />
 
 <main id="main-content" lang="ja" dir="ltr" bind:this={main}>
-	<div class="sheet">
-		<nav aria-label="魔界日報">
-			<a href="/" data-sveltekit-reload>← {chatName || $WEBUI_NAME}</a>
-			{#if allowed}
-				<a
-					href="/makai"
-					on:click={() => {
-						if (!route && !pending && !body) refresh();
-					}}>最新号</a
-				>
-				<a href={archiveUrl}>過去記事</a>
-				<a href="/makai?view=admin" data-testid="makai-admin">管理</a>
-				{#if admin}<button disabled={!!pending} on:click={logout}>管理を終了</button>{/if}
-			{/if}
-		</nav>
+	<header>
+		<div class="wrap">
+			<h1><a href="/makai">魔界ブログ</a></h1>
+			<nav aria-label="魔界ブログ">
+				{#if allowed}
+					<a
+						href="/makai"
+						on:click={() => {
+							if (!route && !pending) refresh();
+						}}>トップ</a
+					>
+					<a href={archiveUrl}>過去記事</a>
+					<a href="/makai?view=admin" data-testid="makai-admin">管理</a>
+					{#if admin}<button disabled={!!pending} on:click={logout}>管理を終了</button>{/if}
+				{/if}
+				<a href="/" data-sveltekit-reload>{chatName || $WEBUI_NAME} に戻る</a>
+			</nav>
+		</div>
+	</header>
 
-		<header>
-			<h1>
-				<a href="/makai">
-					<svg viewBox="0 0 140 110" aria-hidden="true" fill="none" stroke="currentColor">
-						<circle cx="70" cy="55" r="43" stroke-dasharray="1 3" stroke-width="7" />
-						<circle cx="70" cy="55" r="37" />
-						<path
-							fill="currentColor"
-							d="M70 0l4 34-4 8-4-8zM70 110l4-34-4-8-4 8zM11 8Q12 39 51 40Q40 46 37 50Q5 43 11 8ZM129 8Q128 39 89 40Q100 46 103 50Q135 43 129 8Z"
-						/>
-						<path d="M0 55h31q39-42 78 0h31-31q-39 42-78 0z" stroke-width="2" />
-						<circle cx="70" cy="55" r="16" fill="var(--venom)" stroke="none" />
-						<path d="M70 40q-11 15 0 30 11-15 0-30" fill="#130b1b" stroke="none" />
-						<path d="m21 89 22-20m76 20L97 69M70 11 47 38m23-27 23 27" />
-					</svg>
-					<span>魔界日報</span>
-				</a>
-			</h1>
-			<p>魔界中央通信社発行　◆　毎日正午刊行</p>
-		</header>
+	<div class="wrap page">
 		{#if error}
 			<p id="makai-error" role="alert">
 				{error}
@@ -309,13 +293,13 @@
 		{#if !allowed}
 			{#if !pending}
 				<section class="notice">
-					{#if !error}<p>現在、魔界日報は休刊中です。</p>{/if}
+					{#if !error}<p>現在、魔界ブログは利用できません。</p>{/if}
 					<button class="primary" on:click={check}>再試行</button>
 				</section>
 			{/if}
 		{:else if view === 'admin'}
 			<section class="management">
-				<h2>魔界日報の管理</h2>
+				<h2>魔界ブログの管理</h2>
 				{#if !admin}
 					<form on:submit|preventDefault={login}>
 						<p>
@@ -336,10 +320,10 @@
 				{:else if status}
 					<form on:submit|preventDefault={() => run((signal) => getSettings(signal, true), true)}>
 						<label
-							><input type="checkbox" bind:checked={enabled} disabled={!!pending} /> 自動発行・コメントを有効にする</label
+							><input type="checkbox" bind:checked={enabled} disabled={!!pending} /> 記事とコメントの自動投稿を有効にする</label
 						>
 						<p>
-							毎日正午に1本を公開し、最新記事に約1時間おきにコメントします。チャットの利用中は処理を延期します。
+							記事は1日1本、コメントは最新記事に約1時間おきに投稿します。チャットの利用中は処理を延期します。
 						</p>
 						<dl>
 							<dt>現在の状態</dt>
@@ -383,7 +367,7 @@
 								<option value="">全分類</option>
 								{#each archive?.categories ?? [] as c}<option>{c}</option>{/each}
 							</select>
-							<select aria-label="発行月" bind:value={filter.month}>
+							<select aria-label="年月" bind:value={filter.month}>
 								<option value="">全期間</option>
 								{#each archive?.months ?? [] as month}<option value={month}
 										>{month.replace('-', '年')}月</option
@@ -409,9 +393,43 @@
 								on:click={() => refresh(archive?.next ?? 0)}>さらに読み込む</button
 							>
 						{/if}
+					{:else if view === 'home'}
+						{#each archive?.items ?? [] as article (article.id)}
+							<article class="preview">
+								<Illustration
+									article={article.id}
+									caption={article.caption}
+									href={link(article.id)}
+								/>
+								<div>
+									<h2><a href={link(article.id)}>{article.title}</a></h2>
+									<div class="byline">
+										<time datetime={article.day}>{calendar(article.day)}</time>
+										<span>{article.category}</span>
+									</div>
+									<p class="excerpt">{article.body}</p>
+									<div class="actions">
+										<a href={link(article.id)}>続きを読む</a>
+										<a href={link(article.id) + '#comments'}>コメント（{article.count}件）</a>
+									</div>
+								</div>
+							</article>
+						{:else}
+							{#if !pending && !error}
+								<p class="notice">まだ記事はありません。</p>
+							{/if}
+						{/each}
+						{#if archive?.next}
+							<button
+								class="primary"
+								disabled={!!pending}
+								on:click={() => refresh(archive?.next ?? 0)}>以前の記事を読み込む</button
+							>
+						{/if}
 					{:else if issue}
 						{@const article = issue}
-						<article>
+						<article class="post">
+							<h2><a href={link(article.id)}>{article.title}</a></h2>
 							<div class="byline">
 								<span>{article.category}</span>
 								<time datetime={article.day}>{calendar(article.day)}</time>
@@ -422,7 +440,6 @@
 										on:click={() => remove(article)}>記事を削除</button
 									>{/if}
 							</div>
-							<h2><a href={link(article.id)}>{article.title}</a></h2>
 							{#key article.id}
 								<Illustration article={article.id} caption={article.caption} />
 							{/key}
@@ -491,16 +508,11 @@
 								</div>
 							</form>
 						</section>
-					{:else if !pending && !error}
-						<section class="notice">
-							<h2>創刊準備中</h2>
-							<p>最初の一報をお待ちください。</p>
-							<button class="primary" on:click={() => refresh()}>更新</button>
-						</section>
 					{/if}
 				</div>
-				{#if view === 'article'}
+				{#if view === 'home' || view === 'article'}
 					<aside>
+						<h3>記事検索</h3>
 						<form role="search" on:submit|preventDefault={() => find()}>
 							<input
 								aria-label="記事を検索"
@@ -511,7 +523,7 @@
 							/>
 							<button class="primary" disabled={!!pending}>検索</button>
 						</form>
-						<h3>直近の紙面</h3>
+						<h3>最新記事</h3>
 						{#each archive?.items.slice(0, 6) ?? [] as recent}
 							<a
 								class="recent"
@@ -522,7 +534,14 @@
 								{recent.title}
 							</a>
 						{/each}
-						<a class="more" href={archiveUrl}>過去記事を探す →</a>
+						{#if archive?.months.length}
+							<h3>月別アーカイブ</h3>
+							{#each archive.months as month}
+								<button class="month" disabled={!!pending} on:click={() => find(true, month)}>
+									{month.replace('-', '年')}月
+								</button>
+							{/each}
+						{/if}
 					</aside>
 				{/if}
 			</div>
@@ -532,204 +551,193 @@
 
 <style>
 	main {
-		--line: #544068;
-		--muted: #bfb1ce;
-		--venom: #b4f393;
-		--ink: #f4eefa;
-		--amethyst: #d7a4ff;
-		--mincho: 'Hiragino Mincho ProN', 'Yu Mincho', 'Noto Serif CJK JP', serif;
-		background:
-			radial-gradient(ellipse at 50% -5rem, #44205c9c, transparent 28rem),
-			repeating-linear-gradient(122deg, #884bbb08 0 1px, transparent 1px 5px), #0e0a13;
-		background-attachment: local;
-		color-scheme: dark;
-		color: var(--ink);
+		--line: #e4e7ea;
+		--muted: #646d75;
+		--ink: #303439;
+		--link: #006db9;
 		height: 100dvh;
 		overflow: auto;
 		overflow-wrap: anywhere;
+		color-scheme: light;
+		background: #fff;
+		color: var(--ink);
 		font:
-			1rem/1.8 system-ui,
+			1rem/1.85 'Hiragino Kaku Gothic ProN',
+			'Yu Gothic',
+			'Noto Sans CJK JP',
 			sans-serif;
 	}
-
-	.sheet {
+	.wrap {
+		width: min(69rem, 92%);
 		margin: auto;
-		width: min(71rem, 93%);
-		padding-bottom: 5rem;
+	}
+	header {
+		background: #0577c9;
+		color: white;
+	}
+	header .wrap,
+	nav,
+	.byline,
+	.actions,
+	[role='search'] {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.5rem 1.1rem;
+	}
+	header .wrap {
+		justify-content: space-between;
+		padding: 2.45rem 0;
+	}
+	h1,
+	h2,
+	h3 {
+		line-height: 1.5;
+		font-weight: 700;
+	}
+	h1 {
+		font-size: 1.875rem;
+		letter-spacing: 0.045em;
 	}
 	nav,
 	.actions,
 	.byline,
-	.search,
-	aside form {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 0.4rem 1rem;
-		align-items: center;
-		font-size: 0.88rem;
-	}
-	nav {
-		padding: 0.85rem 0;
-		color: var(--muted);
-		border-bottom: 1px solid var(--line);
-	}
-	nav a:first-child,
-	.actions h3 {
-		margin-right: auto;
+	label {
+		font-size: 0.875rem;
 	}
 	a,
 	button {
-		color: var(--amethyst);
-		cursor: pointer;
-		text-underline-offset: 0.25em;
+		color: var(--link);
+	}
+	header a,
+	header button,
+	h2 a,
+	.recent {
+		color: inherit;
+	}
+	a:hover,
+	button:enabled:hover {
+		text-decoration: underline;
+		text-underline-offset: 0.22em;
 	}
 	button:disabled {
 		opacity: 0.55;
 		cursor: default;
 	}
-	a:hover,
-	button:enabled:hover {
-		color: var(--venom);
-		text-decoration: underline;
-	}
 	:focus-visible {
-		outline: 2px solid var(--venom);
+		outline: 2px solid currentColor;
 		outline-offset: 3px;
 	}
-
-	header {
-		position: relative;
-		text-align: center;
-		margin-bottom: 2rem;
-		padding: 1.2rem 0 1.45rem;
-		border-bottom: 4px double var(--line);
-	}
-	h1,
-	h2,
-	h3 {
-		font-family: var(--mincho);
-		font-weight: 800;
-		line-height: 1.4;
-	}
-	h1 a {
-		display: inline-flex;
-		align-items: center;
-		gap: 0.15em;
-		font-size: clamp(2.35rem, 8vw, 4.7rem);
-		letter-spacing: 0.16em;
-		color: var(--ink);
-		text-shadow:
-			0 2px #8249ad,
-			0 0 32px #aa61ed40;
-	}
-	svg {
-		width: 1.45em;
-		color: var(--amethyst);
-	}
-	header p {
-		font: 0.77rem var(--mincho);
-		letter-spacing: 0.24em;
-		color: var(--amethyst);
+	.page {
+		padding: 3rem 0 5rem;
 	}
 	.layout:has(aside) {
 		display: grid;
-		grid-template-columns: minmax(0, 1fr) 17rem;
-		gap: 2.15rem;
+		grid-template-columns: minmax(0, 1fr) 28%;
+		gap: 4%;
+		align-items: start;
 	}
 	h2 {
-		font-size: clamp(1.6rem, 3.2vw, 2.45rem);
-		margin: 0.8rem 0 1.25rem;
-		text-wrap: pretty;
-	}
-	h2 a,
-	.recent,
-	.result {
-		color: var(--ink);
+		font-size: clamp(1.3rem, 2.1vw, 1.55rem);
+		text-wrap: balance;
 	}
 	h3 {
-		font-size: 1.3rem;
-		letter-spacing: 0.05em;
+		font-size: 1.08rem;
 	}
-	article {
-		display: flow-root;
+	.preview {
+		display: grid;
+		grid-template-columns: 33% minmax(0, 1fr);
+		column-gap: 4.3%;
+		align-items: start;
+		padding-bottom: 2.6rem;
+	}
+	.preview + .preview {
+		padding-top: 2.6rem;
+		border-top: 1px solid var(--line);
 	}
 	.byline {
 		color: var(--muted);
+		margin: 0.5rem 0 1.1rem;
+		font-size: 0.82rem;
 	}
-	.byline span {
-		background: var(--venom);
-		color: #182217;
-		letter-spacing: 0.1em;
-		padding: 0 0.7em;
-		font-weight: bold;
+	.excerpt,
+	.result p {
+		display: -webkit-box;
+		-webkit-box-orient: vertical;
+		-webkit-line-clamp: 4;
+		line-clamp: 4;
+		overflow: hidden;
+		font-size: 0.95rem;
+	}
+	.preview .actions {
+		margin-top: 1rem;
+	}
+	.post h2 {
+		font-size: clamp(1.4rem, 2.4vw, 1.8rem);
 	}
 	.report {
-		font: 1.1rem/2.12 var(--mincho);
-		letter-spacing: 0.025em;
+		line-height: 2;
 		white-space: pre-line;
 	}
 	aside {
-		border-left: 1px solid var(--line);
-		padding-left: 1.5rem;
+		padding: 1.8rem;
+		background: #f6f7f8;
+		border-radius: 0.45rem;
+		font-size: 0.9rem;
 	}
 	aside h3 {
-		margin-top: 2rem;
-		padding: 0.55rem 0;
-		border-block: 1px solid var(--line);
+		margin: 2rem 0 0.75rem;
+	}
+	aside h3:first-child {
+		margin-top: 0;
 	}
 	.recent,
-	.result {
+	.month {
 		display: block;
-		padding: 1rem 0;
-		border-bottom: 1px dotted var(--line);
+		padding: 0.6rem 0;
+		line-height: 1.65;
+		text-align: left;
 	}
-	.recent[aria-current] {
-		color: var(--venom);
+	.recent + .recent,
+	.month + .month {
+		border-top: 1px solid var(--line);
 	}
-	.recent {
-		font: bold 1rem/1.65 var(--mincho);
-	}
-	.more {
-		display: block;
-		margin-top: 1rem;
-		font-size: 0.9rem;
+	.month {
+		width: 100%;
 	}
 	small {
 		display: block;
 		color: var(--muted);
-		font:
-			0.8rem/1.8 system-ui,
-			sans-serif;
+		font-size: 0.8rem;
+	}
+	.result {
+		display: block;
+		padding: 1.35rem 0;
+		border-bottom: 1px solid var(--line);
 	}
 	.result h3 {
-		margin: 0.35rem 0;
+		margin: 0.25rem 0;
 	}
 	.result p {
-		display: -webkit-box;
-		-webkit-box-orient: vertical;
 		-webkit-line-clamp: 2;
 		line-clamp: 2;
-		overflow: hidden;
-		color: var(--muted);
+		color: var(--ink);
 	}
 	.result + button {
 		margin-top: 1rem;
 	}
 	#comments {
-		border-top: 4px double var(--line);
-		padding-top: 1rem;
-		margin-top: 2rem;
+		border-top: 1px solid var(--line);
+		padding-top: 1.35rem;
+		margin-top: 2.5rem;
 	}
 	.comment,
 	.no-comments {
-		padding: 1.25rem 0;
-		border-bottom: 1px dotted var(--line);
+		padding: 1.3rem 0;
+		border-bottom: 1px solid var(--line);
 	}
 	.comment:target {
-		background: #2c1c3e;
-	}
-	.comment strong {
-		color: var(--venom);
+		background: #eff8ff;
 	}
 	.comment p {
 		margin-top: 0.5rem;
@@ -747,113 +755,123 @@
 	}
 	.management {
 		max-width: 36rem;
-		margin: 0 auto;
+		margin: auto;
 	}
 	dl {
 		display: grid;
 		grid-template-columns: auto 1fr;
 		gap: 0.7rem 1.5rem;
 	}
-	dt {
+	dt,
+	.no-comments,
+	.progress,
+	.notice p {
 		color: var(--muted);
-	}
-	label {
-		font-size: 0.9rem;
 	}
 	input:not([type='checkbox']),
 	textarea,
 	select {
 		display: block;
 		color: var(--ink);
-		background: #160f20;
-		border: 1px solid #765996;
-		padding: 0.55rem 0.65rem;
+		background: white;
+		border: 1px solid #abb6bf;
+		border-radius: 0.2rem;
+		padding: 0.5rem 0.65rem;
 		margin-top: 0.4rem;
 		width: 100%;
 		min-width: 0;
-		font:
-			1rem/1.5 system-ui,
-			sans-serif;
+		font: 1rem/1.5 sans-serif;
 	}
 	input[type='checkbox'] {
-		accent-color: var(--venom);
+		accent-color: var(--link);
 	}
 	textarea {
 		resize: vertical;
 	}
 	[role='search'] {
-		gap: 0.6rem;
+		gap: 0.5rem;
 	}
 	[role='search'] input[type='search'] {
 		margin: 0;
 		flex: 1;
+	}
+	.search {
+		margin: 1.25rem 0 0.6rem;
 	}
 	.search select {
 		width: auto;
 		margin: 0;
 	}
 	.primary {
-		color: #170c22;
-		background: var(--amethyst);
-		font:
-			bold 0.9rem/1.5 system-ui,
-			sans-serif;
-		padding: 0.7rem 1rem;
+		color: white;
+		background: var(--link);
+		border-radius: 0.2rem;
+		padding: 0.62rem 0.95rem;
+		font: 0.9rem/1.5 sans-serif;
 	}
 	.primary:enabled:hover {
-		background: var(--venom);
-		color: #182217;
+		background: #005991;
 		text-decoration: none;
 	}
 	.delete,
 	[role='alert'] {
-		color: #ff9bb0;
+		color: #ad2632;
 	}
 	[role='alert'] {
 		margin-bottom: 1rem;
 	}
-	.notice {
-		margin: 3rem 0;
+	.notice,
+	.progress {
 		text-align: center;
 	}
 	.notice p {
-		margin: 0 0 1.2rem;
-		color: var(--muted);
+		margin-bottom: 1rem;
 	}
-	.progress {
-		text-align: center;
-		color: var(--muted);
-	}
-	@media (max-width: 54rem) {
+	@media (max-width: 56rem) {
 		.layout:has(aside) {
 			display: block;
 		}
 		aside {
-			border: none;
-			padding: 0;
+			padding: 1.4rem;
 			margin-top: 2rem;
 		}
 	}
 	@media (max-width: 40rem) {
-		.sheet {
-			width: 90%;
+		header .wrap {
+			flex-direction: column;
+			align-items: start;
+			padding: 1.2rem 0;
 		}
-		header {
-			margin-bottom: 1.3rem;
-		}
-		header p {
-			font-size: 0.68rem;
-			letter-spacing: 0.13em;
+		h1 {
+			font-size: 1.5rem;
 		}
 		nav,
 		.byline,
 		.actions {
-			font-size: 0.8rem;
-			gap: 0.45rem 0.75rem;
+			font-size: 0.82rem;
+			gap: 0.4rem 0.8rem;
 		}
-		.report {
-			font-size: 1.02rem;
-			line-height: 1.95;
+		.page {
+			padding-top: 1.65rem;
+		}
+		.preview {
+			display: flow-root;
+			padding-bottom: 1.6rem;
+		}
+		.preview + .preview {
+			padding-top: 1.6rem;
+		}
+		.preview h2 {
+			font-size: 1.13rem;
+		}
+		.excerpt {
+			clear: both;
+			padding-top: 0.85rem;
+			-webkit-line-clamp: 3;
+			line-clamp: 3;
+		}
+		.preview .byline {
+			margin-bottom: 0;
 		}
 		.search input[type='search'] {
 			flex-basis: 100%;

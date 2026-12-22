@@ -91,8 +91,15 @@ class AnswerTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(guide.local_images, 'models', return_value=['flux', 'z-image']) as installed:
             for private in (False, True):
                 self.user.encrypted_storage = private
-                paper = await self.answer('魔界日報の入口はどこですか？')
-                for label in ('/makai', '平文', '最新記事', '約1時間', '元に戻せません'):
+                paper = await self.answer('魔界ブログの入口はどこですか？')
+                self.assertEqual(paper, await self.answer('魔界日報の入口はどこですか？'))
+                self.assertEqual(paper, await self.answer('/help 魔界日報'))
+                self.assertNotIn('魔界日報', paper)
+                self.assertNotIn('正午', paper)
+                for label in (
+                    '魔界ブログ', '/makai', '新着記事', 'タイトル', '続きを読む', 'コメント欄',
+                    '平文', '最新記事', '約1時間', '元に戻せません',
+                ):
                     self.assertIn(label, paper)
                 answer = await self.answer('画像生成のボタンはどこにありますか？')
                 for label in ('2000文字', 'FLUX.2 Klein 4B', 'Z-Image-Turbo', '1024', '停止'):

@@ -77,6 +77,12 @@ BBS_HELP = re.compile(
     r'(?:以前|前|過去)の(?:投稿|書き込)|利用.{0,8}ログイン)|'
     r'welcometothematrix.{0,8}(?:リンク|押|開|クリック|どこ|何ですか)'
 )
+MAKAI_HELP = re.compile(
+    r'入口|入り口|使い方|開き方|読み方|書き方|見方|どこ(?:から|で|に|[?。]|$)|どう(?:やって|使|開|読)|'
+    r'いつ(?:更新|公開)|(?:更新|公開)(?:日|頻度|間隔|はいつ)|コメント.{0,6}(?:暗号化|公開範囲|誰が|誰に)|'
+    r'(?:開|読|見|書|投稿|コメント|返信|更新|管理|ログイン).{0,10}'
+    r'(?:には|方法|手順|仕方|たい|でき|可能|どうすれ|どうしたら|けない|めない|られない|必要|許可|上限)'
+)
 AUTHORITATIVE = {'migration', 'recovery', 'privacy', 'approval', 'admin', 'lock', 'share', 'remove_file', 'bbs'}
 
 
@@ -166,9 +172,7 @@ def retrieve(question, *, has_attachments=False):
     ):
         intent = 'bbs'
     if not FOREIGN.search(q) and '://' not in q:
-        if re.search(r'魔界日報(?:の|で|は|に|を|って)?(?:入口|入り口|開|使い方|どこ|どう|読み|見た|投稿|コメント|記事を書く|更新|管理|ログイン)', q) or (
-            command and '魔界日報' in q
-        ):
+        if any(term in q for term in TERMS['makai']) and (command or MAKAI_HELP.search(q)):
             intent = 'makai'
         elif re.search(r'画像(?:を生成|生成)(?:する|の|を|は|が|って)?(?:には|使い方|手順|ボタン|アイコン|どこ|でき|したい|方法|モデル|上限|サイズ)', q) or (
             (command or LOCAL.search(q)) and re.search(r'画像(?:生成|を生成)', q) and (command or HOW.search(q))

@@ -381,6 +381,7 @@ def test_load(page, encrypted):
     expect(panel).to_be_visible()
     expect(panel.get_by_test_id('bbs-link')).to_be_visible()
     expect(panel.get_by_test_id('makai-link')).to_be_visible()
+    expect(panel.get_by_test_id('makai-link')).to_have_text('魔界ブログ')
     box = panel.bounding_box()
     assert box['x'] >= 0 and box['x'] + box['width'] <= 390
     page.keyboard.press('Escape')
@@ -616,11 +617,7 @@ def test_bbs_login_link(browser, url):
     username = page.locator('#username')
     username.fill('guest')
     link = page.get_by_test_id('bbs-login-link')
-    paper = page.get_by_test_id('makai-login-link')
-    expect(paper).to_have_text('魔界日報')
-    expect(paper).to_have_attribute('href', '/makai')
-    expect(paper).to_have_attribute('target', '_blank')
-    assert {'noopener', 'noreferrer'} <= set(paper.get_attribute('rel').split())
+    blog = page.get_by_test_id('makai-login-link')
     expect(link).to_have_text('Welcome to the Matrix')
     expect(link).to_have_attribute('href', '/bbs')
     expect(link).to_have_attribute('target', '_blank')
@@ -629,8 +626,8 @@ def test_bbs_login_link(browser, url):
         page.set_viewport_size({'width': width, 'height': height})
         expect(link).to_be_visible()
         expect(link).to_be_in_viewport(ratio=1)
-        expect(paper).to_be_in_viewport(ratio=1)
-        assert paper.bounding_box()['x'] > link.bounding_box()['x']
+        expect(blog).to_be_in_viewport(ratio=1)
+        assert blog.bounding_box()['x'] > link.bounding_box()['x']
         form = page.locator('#auth-login-card form').bounding_box()
         assert link.bounding_box()['y'] >= form['y'] + form['height']
     with page.context.expect_page() as tab:
@@ -642,59 +639,75 @@ def test_bbs_login_link(browser, url):
     expect(username).to_have_value('guest')
     assert page.evaluate('localStorage.getItem("token")') is None
     config = page.request.get(url + '/api/config').json()
-    with page.context.expect_page() as tab:
-        paper.click()
-    expect(tab.value.locator('article')).to_contain_text('月が二度寝')
-    assert tab.value.evaluate("window.opener === null && document.referrer === ''")
+    test_makai(page)
     config['features']['bbs'] = False
     page.route('**/api/config', lambda route: route.fulfill(json=config))
     page.reload(wait_until='domcontentloaded')
     expect(username).to_be_visible()
     expect(link).to_have_count(0)
-    expect(paper).to_have_count(0)
+    expect(blog).to_have_count(0)
     page.context.close()
-    print('PASS: desktop and mobile guest BBS link on sign-in, hidden when disabled', flush=True)
+    print('PASS: desktop and mobile guest BBS and blog links on sign-in, hidden when disabled', flush=True)
 
 
-def test_makai(page, encrypted):
-    link = page.get_by_test_id('makai-link').filter(visible=True)
-    expect(link).to_have_text('魔界日報')
+def test_makai(page, encrypted=None):
+    guest = encrypted is None
+    link = page.get_by_test_id('makai-login-link' if guest else 'makai-link').filter(visible=True)
+    expect(link).to_have_text('魔界ブログ')
+    expect(link).to_have_attribute('href', '/makai')
+    expect(link).to_have_attribute('target', '_blank')
+    assert {'noopener', 'noreferrer'} <= set(link.get_attribute('rel').split())
     with page.context.expect_page() as tab:
         link.click()
-    paper = tab.value
-    failures = watch_bbs(paper)
-    expect(paper.locator('article img')).to_be_visible()
-    paper.locator('article img').evaluate('img => img.decode()')
-    assert paper.evaluate("window.opener === null && document.referrer === ''")
-    assert not paper.get_by_role('button', name='記事を削除').count()
-    paper.set_viewport_size({'width': 390, 'height': 760})
-    assert paper.locator('main').evaluate('el => el.scrollWidth <= el.clientWidth')
-    body = '<img src="https://example.invalid/news"> 夕方も延期ですか'
+    blog = tab.value
+    failures = watch_bbs(blog)
+    expect(blog.locator('header h1')).to_have_text('魔界ブログ')
+    expect(blog).to_have_title('魔界ブログ')
+    expect(blog.locator('header svg, header img')).to_have_count(0)
+    expect(blog.locator('header')).not_to_contain_text('正午')
+    assert blog.evaluate("window.opener === null && document.referrer === ''")
+    headline = blog.locator('article h2 a')
+    expect(headline).to_have_text('月が二度寝')
+    expect(blog.locator('article').get_by_text('続きを読む')).to_be_visible()
+    expect(blog.locator('article img')).to_be_visible()
+    blog.locator('article img').evaluate('img => img.decode()')
+    expect(blog.locator('textarea')).to_have_count(0)
+    blog.set_viewport_size({'width': 390, 'height': 760})
+    assert blog.locator('main').evaluate('el => el.scrollWidth <= el.clientWidth')
+    headline.click()
+    expect(blog.locator('textarea')).to_be_visible()
+    expect(blog.locator('article')).to_contain_text('本日の夜は順延。')
+    expect(blog.locator('article img')).to_be_visible()
+    blog.locator('article img').evaluate('img => img.decode()')
+    assert not blog.get_by_role('button', name='記事を削除').count()
+    assert blog.locator('main').evaluate('el => el.scrollWidth <= el.clientWidth')
+    body = '夜が待ち遠しいです。' if guest else '<img src="https://example.invalid/news"> 夕方も延期ですか'
     if encrypted:
-        paper.get_by_role('button', name='返信').first.click()
-        expect(paper.locator('textarea')).to_have_value('>>1\n')
+        blog.get_by_role('button', name='返信').first.click()
+        expect(blog.locator('textarea')).to_have_value('>>1\n')
         body = '>>1\n明日の朝は定刻です。'
-    paper.locator('textarea').fill(body)
-    with paper.expect_response('**/makai/articles/*/comments') as posted:
-        paper.get_by_role('button', name='書き込む', exact=True).click()
+    blog.locator('textarea').fill(body)
+    with blog.expect_response('**/makai/articles/*/comments') as posted:
+        blog.get_by_role('button', name='書き込む', exact=True).click()
     assert posted.value.ok and posted.value.request.post_data_json['plaintext'] is True
-    expect(paper.locator('.comment').last).to_contain_text(body)
-    expect(paper.locator('.comment img')).to_have_count(0)
+    expect(blog.locator('.comment').last).to_contain_text(body)
+    expect(blog.locator('.comment img')).to_have_count(0)
     if encrypted:
-        expect(paper.locator('#c2 a')).to_have_attribute('href', '#c1')
-    paper.get_by_role('link', name='過去記事', exact=True).click()
-    paper.get_by_label('分類').select_option('社会')
-    paper.get_by_label('発行月').select_option('2026-01')
-    paper.get_by_label('記事を検索').fill('二度寝')
-    with paper.expect_response('**/makai/articles/search') as found:
-        paper.get_by_role('button', name='検索').click()
+        expect(blog.locator('#c2 a')).to_have_attribute('href', '#c1')
+    blog.get_by_role('link', name='過去記事', exact=True).click()
+    blog.get_by_label('分類').select_option('社会')
+    blog.get_by_label('年月').select_option('2026-01')
+    blog.get_by_label('記事を検索').fill('二度寝')
+    with blog.expect_response('**/makai/articles/search') as found:
+        blog.get_by_role('button', name='検索').click()
     assert found.value.request.post_data_json['q'] == '二度寝'
-    expect(paper.locator('.result')).to_contain_text('月が二度寝')
-    paper.locator('.result').click()
-    expect(paper.locator('article')).to_contain_text('本日の夜は順延。')
+    expect(blog.locator('.result')).to_contain_text('月が二度寝')
+    blog.locator('.result').click()
+    expect(blog.locator('article')).to_contain_text('本日の夜は順延。')
     assert not failures, failures
-    paper.close()
-    print('PASS: public newspaper, archive, image, comments and reply', encrypted, flush=True)
+    blog.close()
+    account = 'guest' if guest else 'encrypted' if encrypted else 'normal'
+    print('PASS: public blog, article list and detail, archive, image and comments', account, flush=True)
 
 
 def test_bbs_admin_entry(browser, url, credentials):

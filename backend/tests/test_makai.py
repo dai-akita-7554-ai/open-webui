@@ -92,6 +92,7 @@ class PaperTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(LookupError):
                 self.board.makai.post(1, '幽霊', '未公開記事へのコメント')
         self.assertTrue(self.paper.status()['pending'])
+        self.assertNotIn('正午', self.paper.status()['status'])
         self.assertFalse(await makai.enabled(self.board))
         self.clock.return_value += 21600
         self.assertTrue(await makai.tick(self.board))
@@ -105,6 +106,8 @@ class PaperTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(image.format, 'WEBP')
         self.client.complete.assert_awaited_once()
         messages = self.client.complete.await_args.args[0]
+        self.assertIn('魔界ブログ', messages[0]['content'])
+        self.assertIn('魔界ブログ', messages[1]['content'])
         self.assertNotIn('<|im_start|>', messages[1]['content'])
         self.assertNotIn('example.invalid', messages[1]['content'])
         self.render.assert_awaited_once()
@@ -188,6 +191,7 @@ class PaperTests(unittest.IsolatedAsyncioTestCase):
         self.paper.post(2, '二号', '今日の住人')
         self.client.complete.return_value = dict(reply=1, name='', body='うちの駅も今帰りました')
         await makai.tick(self.board)
+        self.assertIn('魔界ブログ', self.client.complete.await_args.args[0][0]['content'])
         inputs = self.client.complete.await_args.args[0][1]['content']
         self.assertIn('今日の住人', inputs)
         self.assertNotIn('昨日の住人', inputs)
@@ -326,10 +330,12 @@ class PaperTests(unittest.IsolatedAsyncioTestCase):
             with patch.object(self.paper, 'search', side_effect=OSError('private storage path')):
                 error = await c.post('/articles/search', json={})
                 self.assertEqual(error.status_code, 503)
-                self.assertIn('魔界日報', error.json()['detail'])
+                self.assertIn('魔界ブログ', error.json()['detail'])
                 self.assertNotIn('private', error.text)
             auth.session_stamp = 'changed'
             self.assertEqual((await c.get('/admin')).status_code, 401)
             self.board.makai = None
             self.assertFalse((await c.get('/status')).json()['enabled'])
-            self.assertEqual((await c.post('/articles/search', json={})).status_code, 404)
+            disabled = await c.post('/articles/search', json={})
+            self.assertEqual(disabled.status_code, 404)
+            self.assertIn('魔界ブログ', disabled.json()['detail'])

@@ -29,7 +29,7 @@ async def start(board):
         await asyncio.to_thread(paper.init, auto)
         board.makai = paper
     except Exception:
-        log.error('魔界日報を開始できません。保存先とモデルの設定を確認してください。')
+        log.error('魔界ブログを開始できません。保存先とモデルの設定を確認してください。')
 
 
 async def web_allowed(board):

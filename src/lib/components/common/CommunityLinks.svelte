@@ -21,7 +21,7 @@
 			target="_blank"
 			rel="noopener noreferrer"
 			data-testid={login ? 'makai-login-link' : 'makai-link'}
-			class="whitespace-nowrap hover:text-purple-700 dark:hover:text-purple-300">魔界日報</a
+			class="whitespace-nowrap hover:text-sky-700 dark:hover:text-sky-300">魔界ブログ</a
 		>
 	{/if}
 </div>

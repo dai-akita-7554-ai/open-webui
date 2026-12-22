@@ -308,5 +308,14 @@
   {"id": 307, "question": "魔界日報の入口はどこですか？", "topic": "makai", "mode": "direct"},
   {"id": 308, "question": "魔界日報にコメントするには？", "topic": "makai", "mode": "direct"},
   {"id": 309, "question": "魔界日報の記事を要約して", "topic": null, "mode": "normal"},
-  {"id": 310, "question": "魔界日報のコメントを英訳して", "topic": null, "mode": "normal"}
+  {"id": 310, "question": "魔界日報のコメントを英訳して", "topic": null, "mode": "normal"},
+  {"id": 311, "question": "魔界ブログはどこから開けますか？", "topic": "makai", "mode": "direct"},
+  {"id": 312, "question": "魔界ブログの記事にコメントするには？", "topic": "makai", "mode": "direct"},
+  {"id": 313, "question": "魔界ブログの新着記事の続きを読むには？", "topic": "makai", "mode": "direct"},
+  {"id": 314, "question": "魔界ブログの新着記事を要約して", "topic": null, "mode": "normal"},
+  {"id": 315, "question": "魔界ブログのコメントを考えて", "topic": null, "mode": "normal"},
+  {"id": 316, "question": "魔界ブログの記事にコメントして", "topic": null, "mode": "normal"},
+  {"id": 317, "question": "魔界日報はいつ更新されますか？", "topic": "makai", "mode": "direct"},
+  {"id": 318, "question": "魔界ブログのコメントは暗号化されますか？", "topic": "makai", "mode": "direct"},
+  {"id": 319, "question": "魔界ブログの記事のどこが面白い？", "topic": null, "mode": "normal"}
 ]

@@ -12,7 +12,7 @@ from pydantic import Field, model_validator
 class PaperRoute(bbs.BoardRoute):
     invalid = '記事の指定、検索条件、コメントの入力内容を確認してください。'
     missing = '指定した記事またはコメントがありません。'
-    unavailable = '魔界日報を利用できません。しばらくして再度お試しください。'
+    unavailable = '魔界ブログを利用できません。しばらくして再度お試しください。'
 
 
 router = APIRouter(route_class=PaperRoute)
@@ -28,7 +28,7 @@ async def availability(request: Request, response: Response):
 async def public(board=Depends(bbs.public_board)):
     paper = getattr(board, 'makai', None)
     if paper is None:
-        raise HTTPException(404, '魔界日報は現在利用できません。')
+        raise HTTPException(404, '魔界ブログは現在利用できません。')
     return paper
 
 

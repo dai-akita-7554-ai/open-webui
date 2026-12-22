@@ -4,7 +4,7 @@
 
 - 「おまかせ」は利用できるZ-Image-Turbo（写真向け）とFLUX.2 Klein 4B（汎用）から選びます。
 - Anima Turboは管理者本人が趣味・個人的な試用のために明示的に選んだ場合だけ使用します。第三者へのサービス提供や業務には使いません。[ライセンス](https://huggingface.co/circlestone-labs/Anima/blob/main/LICENSE.md)を確認し、配布元のライセンスとNOTICEをモデルに添えて保管してください。
-- [魔界日報](makai.md)の挿絵にはZ-Image-Turboを使います。チャットや添付の内容を新聞には渡しません。
+- [魔界ブログ](makai.md)の挿絵にはZ-Image-Turboを使います。チャットや添付の内容をブログには渡しません。
 
 ## 権限・処理・保存
 
