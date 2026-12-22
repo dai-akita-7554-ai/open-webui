@@ -299,10 +299,17 @@ def staging_server(stage):
                     # An isolated fixture bypasses the scheduled writer. No human publication endpoint.
                     paper = Path(scratch) / 'data/matrix/makai.sqlite3'
                     with closing(sqlite3.connect(paper.as_uri() + '?mode=rw', uri=True)) as db, db:
+                        picture = (stage / 'static/assets/welcome.webp').read_bytes()
+                        # One more entry than a full page, so omission of the cursor repeats the first page.
+                        db.executemany(
+                            "INSERT INTO issues(day,state,title,category,body,caption,picture) "
+                            "VALUES (?, 'public', ?, '文化', '過去の記事です。', '空の様子', ?)",
+                            [(f'2025-12-{day:02}', f'夜空の観察記録 第{day}回', picture) for day in range(1, 13)],
+                        )
                         db.execute(
                             "INSERT INTO issues(day,state,title,category,body,caption,picture) "
                             "VALUES ('2026-01-02','public','月が二度寝','社会','本日の夜は順延。','月の様子',?)",
-                            ((stage / 'static/assets/welcome.webp').read_bytes(),),
+                            (picture,),
                         )
                     assert client.get('/api/v1/answer-queue').status_code in (401, 403)
                 yield url
@@ -666,11 +673,18 @@ def test_makai(page, encrypted=None):
     expect(blog.locator('header svg, header img')).to_have_count(0)
     expect(blog.locator('header')).not_to_contain_text('正午')
     assert blog.evaluate("window.opener === null && document.referrer === ''")
-    headline = blog.locator('article h2 a')
+    previews = blog.locator('article.preview')
+    expect(previews).to_have_count(12)
+    headline = previews.first.locator('h2 a')
     expect(headline).to_have_text('月が二度寝')
-    expect(blog.locator('article').get_by_text('続きを読む')).to_be_visible()
-    expect(blog.locator('article img')).to_be_visible()
-    blog.locator('article img').evaluate('img => img.decode()')
+    expect(previews.first.get_by_text('続きを読む')).to_be_visible()
+    expect(previews.first.locator('img')).to_be_visible()
+    previews.first.locator('img').evaluate('img => img.decode()')
+    older = blog.get_by_role('button', name='以前の記事を読み込む')
+    older.click()
+    expect(previews).to_have_count(13)
+    expect(previews.last.locator('h2')).to_have_text('夜空の観察記録 第1回')
+    expect(older).to_have_count(0)
     expect(blog.locator('textarea')).to_have_count(0)
     blog.set_viewport_size({'width': 390, 'height': 760})
     assert blog.locator('main').evaluate('el => el.scrollWidth <= el.clientWidth')

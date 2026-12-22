@@ -159,7 +159,7 @@
 				if (admin) await getSettings(signal);
 				return;
 			}
-			const params = view === 'archive' ? { ...search, before } : {};
+			const params = view === 'archive' ? { ...search, before } : { before };
 			const result = await newsRequest<Archive>('', '/articles/search', signal, params);
 			if (signal.aborted) return;
 			if (before && archive) result.items = archive.items.concat(result.items);
