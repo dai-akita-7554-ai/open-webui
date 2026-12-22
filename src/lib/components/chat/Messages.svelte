@@ -37,6 +37,7 @@
 	export let sendMessage: Function;
 	export let continueResponse: Function;
 	export let regenerateResponse: Function;
+	export let editLocalImage: ((id: string, content: string) => void) | undefined = undefined;
 	export let mergeResponses: Function;
 
 	export let chatActionHandler: Function;
@@ -361,15 +362,20 @@
 			toast.error($i18n.t('Model not selected'));
 			return;
 		}
-		if (history.messages[messageId].role === 'user') {
+		const edited = history.messages[messageId];
+		if (edited.role === 'user') {
 			if (submit) {
+				if (edited.localImage) {
+					editLocalImage?.(messageId, content);
+					return;
+				}
 				// New user message
 				let userPrompt = content;
 				let userMessageId = uuidv4();
 
 				let userMessage = {
 					id: userMessageId,
-					parentId: history.messages[messageId].parentId,
+					parentId: edited.parentId,
 					childrenIds: [],
 					role: 'user',
 					user_id: $_user?.id,
@@ -380,7 +386,7 @@
 					timestamp: Math.floor(Date.now() / 1000) // Unix epoch
 				};
 
-				let messageParentId = history.messages[messageId].parentId;
+				let messageParentId = edited.parentId;
 
 				if (messageParentId !== null) {
 					history.messages[messageParentId].childrenIds = [
@@ -412,7 +418,7 @@
 					id: responseMessageId,
 					parentId: parentId,
 					childrenIds: [],
-					files: undefined,
+					files: message.localImage ? message.files : undefined,
 					annotation: undefined,
 					feedbackId: undefined,
 					content: output !== undefined ? getOutputText(output) : content,

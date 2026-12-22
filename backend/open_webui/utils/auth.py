@@ -489,7 +489,7 @@ async def get_current_user(
                         )
 
                 # Do not correlate board posts with account spans or public activity timestamps.
-                board_request = request.scope['path'].startswith('/api/v1/bbs/')
+                board_request = request.scope['path'].startswith(('/api/v1/bbs/', '/api/v1/makai/'))
                 if ENABLE_OTEL and not board_request:
                     from opentelemetry import trace
 

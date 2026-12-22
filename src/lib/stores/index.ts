@@ -475,6 +475,7 @@ type Config = {
 		enable_api_keys: boolean;
 		enable_system_load?: boolean;
 		bbs?: boolean;
+		makai?: boolean;
 		enable_signup: boolean;
 		enable_signup_password_confirmation: boolean;
 		enable_login_form: boolean;
@@ -485,6 +486,7 @@ type Config = {
 		enable_google_drive_integration: boolean;
 		enable_onedrive_integration: boolean;
 		enable_image_generation: boolean;
+		local_images?: boolean;
 		enable_video_generation: boolean;
 		enable_code_interpreter: boolean;
 		enable_admin_export: boolean;

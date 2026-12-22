@@ -5,18 +5,21 @@ import os
 import re
 import secrets
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import httpx
 from playwright.sync_api import expect, sync_playwright
+
+from check_local_images import mock_local_images
 
 # Hold two streams past their response headers, then admit the third.
 started = [threading.Event() for _ in range(3)]
@@ -228,6 +231,8 @@ def staging_server(stage):
                 LAN_CHAT_LOCAL_GPU='true',
                 LAN_CHAT_BBS_MODEL_PORT=str(model.server_port),
                 LAN_CHAT_BBS_EMBED_PORT=str(model.server_port),
+                LAN_CHAT_MAKAI_AUTO='false',
+                LAN_CHAT_IMAGE_DIR=scratch + '/local-models',
                 LAN_CHAT_SERVICE_NAME='Sample Assistant',
                 LAN_CHAT_MACHINE='FIXTURE_MACHINE',
                 ESA_ENABLED='true',
@@ -289,6 +294,16 @@ def staging_server(stage):
                     assert client.get('/api/config').raise_for_status().json()['features']['bbs']
                     assert not client.get('/api/v1/bbs/threads').raise_for_status().json()['items']
                     assert client.get('/api/v1/bbs/admin').status_code in (401, 403)
+                    assert client.get('/api/v1/makai/admin').status_code in (401, 403)
+                    assert client.get('/api/v1/makai/status').raise_for_status().json()['enabled']
+                    # An isolated fixture bypasses the scheduled writer. No human publication endpoint.
+                    paper = Path(scratch) / 'data/matrix/makai.sqlite3'
+                    with closing(sqlite3.connect(paper.as_uri() + '?mode=rw', uri=True)) as db, db:
+                        db.execute(
+                            "INSERT INTO issues(day,state,title,category,body,caption,picture) "
+                            "VALUES ('2026-01-02','public','月が二度寝','社会','本日の夜は順延。','月の様子',?)",
+                            ((stage / 'static/assets/welcome.webp').read_bytes(),),
+                        )
                     assert client.get('/api/v1/answer-queue').status_code in (401, 403)
                 yield url
             finally:
@@ -365,6 +380,7 @@ def test_load(page, encrypted):
     button.click()
     expect(panel).to_be_visible()
     expect(panel.get_by_test_id('bbs-link')).to_be_visible()
+    expect(panel.get_by_test_id('makai-link')).to_be_visible()
     box = panel.bounding_box()
     assert box['x'] >= 0 and box['x'] + box['width'] <= 390
     page.keyboard.press('Escape')
@@ -402,9 +418,9 @@ def watch_bbs(board, *, moderation=False):
             failures.append('automatic external link request')
         if any(path in req.url for path in ('/api/v1/auths/', '/api/v1/users/user/settings', '/ws/socket.io')):
             failures.append('chat session bootstrap')
-        if '/api/v1/bbs/' not in req.url and not req.url.endswith('/api/config'):
+        path = re.split('/api/v1/(?:bbs|makai)/', req.url)[-1]
+        if path == req.url and not req.url.endswith('/api/config'):
             return
-        path = req.url.split('/api/v1/bbs/', 1)[-1]
         headers = req.all_headers()
         if 'authorization' in headers or 'cookie' in headers:
             failures.append('chat credentials')
@@ -600,6 +616,11 @@ def test_bbs_login_link(browser, url):
     username = page.locator('#username')
     username.fill('guest')
     link = page.get_by_test_id('bbs-login-link')
+    paper = page.get_by_test_id('makai-login-link')
+    expect(paper).to_have_text('魔界日報')
+    expect(paper).to_have_attribute('href', '/makai')
+    expect(paper).to_have_attribute('target', '_blank')
+    assert {'noopener', 'noreferrer'} <= set(paper.get_attribute('rel').split())
     expect(link).to_have_text('Welcome to the Matrix')
     expect(link).to_have_attribute('href', '/bbs')
     expect(link).to_have_attribute('target', '_blank')
@@ -608,6 +629,8 @@ def test_bbs_login_link(browser, url):
         page.set_viewport_size({'width': width, 'height': height})
         expect(link).to_be_visible()
         expect(link).to_be_in_viewport(ratio=1)
+        expect(paper).to_be_in_viewport(ratio=1)
+        assert paper.bounding_box()['x'] > link.bounding_box()['x']
         form = page.locator('#auth-login-card form').bounding_box()
         assert link.bounding_box()['y'] >= form['y'] + form['height']
     with page.context.expect_page() as tab:
@@ -619,13 +642,59 @@ def test_bbs_login_link(browser, url):
     expect(username).to_have_value('guest')
     assert page.evaluate('localStorage.getItem("token")') is None
     config = page.request.get(url + '/api/config').json()
+    with page.context.expect_page() as tab:
+        paper.click()
+    expect(tab.value.locator('article')).to_contain_text('月が二度寝')
+    assert tab.value.evaluate("window.opener === null && document.referrer === ''")
     config['features']['bbs'] = False
     page.route('**/api/config', lambda route: route.fulfill(json=config))
     page.reload(wait_until='domcontentloaded')
     expect(username).to_be_visible()
     expect(link).to_have_count(0)
+    expect(paper).to_have_count(0)
     page.context.close()
     print('PASS: desktop and mobile guest BBS link on sign-in, hidden when disabled', flush=True)
+
+
+def test_makai(page, encrypted):
+    link = page.get_by_test_id('makai-link').filter(visible=True)
+    expect(link).to_have_text('魔界日報')
+    with page.context.expect_page() as tab:
+        link.click()
+    paper = tab.value
+    failures = watch_bbs(paper)
+    expect(paper.locator('article img')).to_be_visible()
+    paper.locator('article img').evaluate('img => img.decode()')
+    assert paper.evaluate("window.opener === null && document.referrer === ''")
+    assert not paper.get_by_role('button', name='記事を削除').count()
+    paper.set_viewport_size({'width': 390, 'height': 760})
+    assert paper.locator('main').evaluate('el => el.scrollWidth <= el.clientWidth')
+    body = '<img src="https://example.invalid/news"> 夕方も延期ですか'
+    if encrypted:
+        paper.get_by_role('button', name='返信').first.click()
+        expect(paper.locator('textarea')).to_have_value('>>1\n')
+        body = '>>1\n明日の朝は定刻です。'
+    paper.locator('textarea').fill(body)
+    with paper.expect_response('**/makai/articles/*/comments') as posted:
+        paper.get_by_role('button', name='書き込む', exact=True).click()
+    assert posted.value.ok and posted.value.request.post_data_json['plaintext'] is True
+    expect(paper.locator('.comment').last).to_contain_text(body)
+    expect(paper.locator('.comment img')).to_have_count(0)
+    if encrypted:
+        expect(paper.locator('#c2 a')).to_have_attribute('href', '#c1')
+    paper.get_by_role('link', name='過去記事', exact=True).click()
+    paper.get_by_label('分類').select_option('社会')
+    paper.get_by_label('発行月').select_option('2026-01')
+    paper.get_by_label('記事を検索').fill('二度寝')
+    with paper.expect_response('**/makai/articles/search') as found:
+        paper.get_by_role('button', name='検索').click()
+    assert found.value.request.post_data_json['q'] == '二度寝'
+    expect(paper.locator('.result')).to_contain_text('月が二度寝')
+    paper.locator('.result').click()
+    expect(paper.locator('article')).to_contain_text('本日の夜は順延。')
+    assert not failures, failures
+    paper.close()
+    print('PASS: public newspaper, archive, image, comments and reply', encrypted, flush=True)
 
 
 def test_bbs_admin_entry(browser, url, credentials):
@@ -1070,6 +1139,7 @@ def exercise(browser, url, admin, bbs_admin, encrypted):
             assert json.loads(result['choices'][0]['message']['content']) == {'title': long_prompt[:30]}
     page = browser.new_page(locale='ja-JP', viewport={'width': 1360, 'height': 900}, service_workers='block')
     page.route('**/*', lambda route: route.continue_() if route.request.url.startswith(url + '/') else route.abort())
+    check_images = mock_local_images(page, url, encrypted)
     page.add_init_script(
         'if(window===top){localStorage.token ||= '
         + json.dumps(user['token'])
@@ -1113,7 +1183,9 @@ def exercise(browser, url, admin, bbs_admin, encrypted):
         raise RuntimeError('Unexpected tab icon dimensions')
 
     test_load(page, encrypted)
+    test_makai(page, encrypted)
     test_bbs(page, url, bbs_admin, user, encrypted)
+    check_images()
     if not encrypted:
         # The empty chat renders a different composer from an existing thread.
         first_toggle = page.get_by_test_id('esa-control').filter(visible=True).first.get_by_role('checkbox')

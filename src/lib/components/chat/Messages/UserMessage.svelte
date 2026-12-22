@@ -103,6 +103,10 @@
 	};
 
 	const editMessageHandler = async () => {
+		if (message.localImage) {
+			editMessage(message.id, { content: message.content });
+			return;
+		}
 		edit = true;
 		editedContent = message?.content ?? '';
 		editedFiles = [...(message.files ?? [])];

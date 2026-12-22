@@ -165,6 +165,8 @@
 
 	import Banner from '../common/Banner.svelte';
 	import MessageInput from '$lib/components/chat/MessageInput.svelte';
+	import LocalImageDialog from './LocalImageDialog.svelte';
+	import { imageTurn, type ImageResult } from '$lib/apis/localImages';
 	import Messages from '$lib/components/chat/Messages.svelte';
 	import Navbar from '$lib/components/chat/Navbar.svelte';
 	import ChatStatus from './ChatStatus.svelte';
@@ -318,6 +320,8 @@
 
 	export let messageInput: MessageInput | undefined = undefined;
 	let messagesRef: Messages | undefined;
+	let imageDialog: LocalImageDialog;
+	let localImages = false;
 
 	let autoScroll = true;
 	let processing = '';
@@ -748,6 +752,9 @@
 			Object.values(history.messages).some(
 				(message) => message.role === 'assistant' && message.done === false
 			));
+
+	$: imageDisabled = !!(loading || streaming || processing || isShared || taskIds?.length || !selectedModels[0]);
+	$: openLocalImage = localImages && !isShared ? () => imageDialog.open() : undefined;
 
 	$: if (loading || !history.currentId) {
 		liveStatus = '';
@@ -5800,11 +5807,68 @@
 		await sendMessage(history, userMessageId);
 	};
 
+	// The generated PNG never enters a completion or triggers another tool. Persist a
+	// single branch only after success, and keep temporary chats entirely in memory.
+	async function saveLocalImage(result: ImageResult) {
+		if (imageDisabled) throw Error();
+		const { file } = result;
+		const source = history;
+		const token = localStorage.token;
+		const signal = chatLoadController.signal;
+		const temporary = $temporaryChat;
+		let id: string | undefined;
+		let url: string;
+		if (temporary) {
+			url = await new Promise<string>((resolve, reject) => {
+				const reader = new FileReader();
+				reader.onload = () => resolve(reader.result as string);
+				reader.onerror = () => reject(reader.error);
+				reader.readAsDataURL(file);
+			});
+		} else {
+			const saved = await uploadFile(token, file, null, false, false);
+			if (!saved?.id) throw Error();
+			id = saved.id;
+			url = `${WEBUI_API_BASE_URL}/files/${id}/content`;
+		}
+		signal.throwIfAborted();
+		if (history !== source || token !== localStorage.token || temporary !== $temporaryChat) throw Error();
+		const target = await getChatId(source, []);
+		if (target === null || imageDisabled || token !== localStorage.token) throw Error();
+		const next = imageTurn(
+			source, result, { id, name: file.name, type: 'image', content_type: file.type, url },
+			selectedModels[0], $user?.id
+		);
+		if (target) {
+			await saveChatHandler(target, next);
+			if (signal.aborted || history !== source || target !== $chatId) return;
+			history = next;
+		} else {
+			history = next;
+			try {
+				await initChatHandler(next, result.prompt.slice(0, 50));
+			} catch (error) {
+				if (history === next && !$chatId) history = source;
+				throw error;
+			}
+		}
+		await tick();
+		scrollToBottom();
+	}
+
 	const regenerateResponse = async (message, suggestionPrompt = null) => {
 		console.log('regenerateResponse');
 
 		if (history.currentId) {
 			let userMessage = history.messages[message.parentId];
+
+			if (userMessage?.localImage) {
+				await imageDialog.open({
+					...userMessage,
+					localImage: message.localImage ?? userMessage.localImage
+				});
+				return;
+			}
 
 			if (!userMessage) {
 				toast.error($i18n.t('Parent message not found'));
@@ -5838,6 +5902,7 @@
 	};
 
 	const continueResponse = async (message) => {
+		if (history.messages[message.parentId]?.localImage) return regenerateResponse(message);
 		console.log('continueResponse');
 		const _chatId = JSON.parse(JSON.stringify($chatId));
 
@@ -5920,7 +5985,7 @@
 		}
 	};
 
-	const initChatHandler = async (_history: typeof history) => {
+	const initChatHandler = async (_history: typeof history, imageTitle = '') => {
 		let _chatId = $chatId;
 		const selectedFolderId = $selectedFolder?.id ?? draftFolderId;
 		const context = machineContext;
@@ -5931,7 +5996,7 @@
 				{
 					id: _chatId,
 					esaEnabled,
-					title: draftTitle || $i18n.t('New Chat'),
+					title: draftTitle || imageTitle || $i18n.t('New Chat'),
 					...(parentChatId && { originalChatId: parentChatId, branchPointMessageId }),
 					models: selectedModels,
 					machine_id: $selectedMachineId,
@@ -6219,6 +6284,14 @@
 		}
 	};
 </script>
+
+<LocalImageDialog
+	bind:this={imageDialog}
+	bind:available={localImages}
+	context={JSON.stringify([$user?.id, $chatId, history.currentId, $temporaryChat])}
+	disabled={imageDisabled}
+	save={saveLocalImage}
+/>
 
 {#snippet renderChatMenu()}
 	<ChatMenu
@@ -6681,6 +6754,7 @@
 										{submitMessage}
 										{continueResponse}
 										{regenerateResponse}
+										editLocalImage={(id, text) => imageDialog.open(history.messages[id], text)}
 										{mergeResponses}
 										{chatActionHandler}
 										{addMessages}
@@ -6745,6 +6819,7 @@
 										bind:selectedToolIds
 										bind:selectedSkillIds
 										bind:selectedFilterIds
+										{openLocalImage}
 										bind:imageGenerationEnabled
 										bind:selectedImageModelId
 										bind:videoGenerationEnabled
@@ -6884,6 +6959,7 @@
 										bind:selectedToolIds
 										bind:selectedSkillIds
 										bind:selectedFilterIds
+										{openLocalImage}
 										bind:imageGenerationEnabled
 										bind:selectedImageModelId
 										bind:videoGenerationEnabled
@@ -6973,6 +7049,7 @@
 									bind:selectedToolIds
 									bind:selectedSkillIds
 									bind:selectedFilterIds
+									{openLocalImage}
 									bind:imageGenerationEnabled
 									bind:selectedImageModelId
 									bind:videoGenerationEnabled

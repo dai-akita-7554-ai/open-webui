@@ -51,20 +51,21 @@ export function requiresBoardAdmin(path: string) {
 }
 
 // Never put a search term or post in a URL, logs, or client-side storage.
-export async function boardRequest<T>(
+export async function boardFetch(
+	site: 'bbs' | 'makai',
 	adminToken: string,
 	path: string,
 	signal: AbortSignal,
 	data?: unknown,
 	method: 'GET' | 'POST' | 'PUT' = data === undefined ? 'GET' : 'POST'
-): Promise<T> {
+): Promise<Response> {
 	const headers: Record<string, string> = {};
 	if (method !== 'GET') headers['Content-Type'] = 'application/json';
 	if (requiresBoardAdmin(path)) {
 		if (!adminToken) throw new LostSession();
 		headers['X-BBS-Admin'] = adminToken;
 	}
-	const response = await fetch(WEBUI_API_BASE_URL + '/bbs' + path, {
+	const response = await fetch(WEBUI_API_BASE_URL + '/' + site + path, {
 		method,
 		headers,
 		credentials: 'omit',
@@ -87,5 +88,16 @@ export async function boardRequest<T>(
 				: '処理できませんでした。入力内容と接続状況を確認してください。'
 		);
 	}
+	return response;
+}
+
+export async function boardRequest<T>(
+	adminToken: string,
+	path: string,
+	signal: AbortSignal,
+	data?: unknown,
+	method?: 'GET' | 'POST' | 'PUT'
+): Promise<T> {
+	const response = await boardFetch('bbs', adminToken, path, signal, data, method);
 	return response.json();
 }

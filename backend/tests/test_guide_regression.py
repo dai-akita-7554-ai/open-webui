@@ -85,6 +85,26 @@ class AnswerTests(unittest.IsolatedAsyncioTestCase):
             for fragment in ('承認済み', '60秒', 'メモリだけ', '全利用者の合計', '会話には影響しません'):
                 self.assertIn(fragment, text)
 
+    async def test_makai_and_local_images(self):
+        self.permissions['chat']['file_upload'] = True
+        self.permissions['features']['image_generation'] = True
+        with patch.object(guide.local_images, 'models', return_value=['flux', 'z-image']) as installed:
+            for private in (False, True):
+                self.user.encrypted_storage = private
+                paper = await self.answer('魔界日報の入口はどこですか？')
+                for label in ('/makai', '平文', '最新記事', '約1時間', '元に戻せません'):
+                    self.assertIn(label, paper)
+                answer = await self.answer('画像生成のボタンはどこにありますか？')
+                for label in ('2000文字', 'FLUX.2 Klein 4B', 'Z-Image-Turbo', '1024', '停止'):
+                    self.assertIn(label, answer)
+                self.assertNotIn('Anima Turbo', answer)
+                self.assertEqual('ブラウザーで暗号化' in answer, private)
+                self.permissions['features']['image_generation'] = False
+                self.assertIn('利用できません', await self.answer('画像生成の使い方は？'))
+                self.permissions['features']['image_generation'] = True
+            installed.return_value = []
+            self.assertIn('利用できません', await self.answer('画像生成の使い方は？'))
+
     async def test_bbs_help(self):
         question = 'この掲示板への投稿は誰が見られますか？'
         self.permissions['features']['web_search'] = False

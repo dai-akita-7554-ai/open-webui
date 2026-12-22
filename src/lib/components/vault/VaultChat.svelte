@@ -70,6 +70,11 @@
 	import EsaControl from '../chat/EsaControl.svelte';
 	let esaEnabled = false;
 	import ImagePicker from '../chat/ImagePicker.svelte';
+	import LocalImageButton from '../chat/LocalImageButton.svelte';
+	import LocalImageDialog from '../chat/LocalImageDialog.svelte';
+	import { imageTurn, type ImageResult } from '$lib/apis/localImages';
+	let imageDialog: LocalImageDialog;
+	let localImages = false;
 	import PrivateImage from './PrivateImage.svelte';
 	import {
 		checkImage,
@@ -403,7 +408,7 @@
 			timestamp: Math.floor(Date.now() / 1000),
 			parentId,
 			...(role === 'user' ? { pythonMode, urls: webUrls } : {}),
-			...(original ? { model: original.model } : {}),
+			...(original ? { model: original.model, localImage: original.localImage } : {}),
 			childrenIds: [],
 			files: original?.files ?? references.map((e) => ({ id: e.id, name: e.label }))
 		};
@@ -457,6 +462,22 @@
 			limits,
 			(label) => (progress = label)
 		);
+	}
+
+	async function saveLocalImage(result: ImageResult) {
+		if (busy || !limits || editing || result.file.size > limits.imageMB * 1e6) throw Error();
+		const source = current;
+		const token = localStorage.token;
+		const entry = await storeFile(result.file, true);
+		if (source !== current || token !== localStorage.token) throw Error();
+		const data = { ...documentData, chat: { ...documentData.chat } };
+		data.chat.history = imageTurn(
+			history, result, { id: entry.id, name: entry.label }, model
+		);
+		data.chat.models = [model];
+		data.title = data.chat.title = current.label || result.prompt.slice(0, 70);
+		await persist(data);
+		await scroll();
 	}
 
 	async function savePython(code: string, text: string, outputs: File[]) {
@@ -521,6 +542,7 @@
 	}
 
 	async function send(retry?: ChatMessage) {
+		if (retry?.localImage) return;
 		let question = retry?.content ?? draft;
 		if (typeof question !== 'string') throw Error($i18n.t('vault.invalid'));
 		if (!model) return;
@@ -800,6 +822,14 @@
 			showList = false;
 		}
 	}}
+/>
+<LocalImageDialog
+	bind:this={imageDialog}
+	bind:available={localImages}
+	context={JSON.stringify([session.owner, current?.id, history?.currentId])}
+	disabled={busy || !!editing || !limits || !model}
+	proof={session.proof}
+	save={saveLocalImage}
 />
 <WebOffer bind:this={offer} proof={session.proof} />
 {#if limits}<Python
@@ -1153,7 +1183,7 @@
 						{/if}
 						{#each message.files ?? [] as file}
 							{@const entry = files.find((e) => e.id === (file.id ?? file.file?.id))}
-							{#if entry && message.role === 'user' && imageName(entry.label)}
+							{#if entry && (message.role === 'user' || message.localImage) && imageName(entry.label)}
 								{#key entry.id}<PrivateImage {entry} {loadFile} proof={session.proof} />{/key}
 							{:else if entry && message.python && /\.png$/i.test(entry.label)}
 								{#key entry.id}<Plot {entry} {loadFile} />{/key}
@@ -1239,6 +1269,10 @@
 								title={$i18n.t('Edit')}
 								aria-label={$i18n.t('Edit')}
 								on:click={() => {
+									if (mine && message.localImage) {
+										void imageDialog.open(message);
+										return;
+									}
 									editing = message;
 									editText = text;
 								}}><Pencil /></button
@@ -1250,7 +1284,15 @@
 								disabled={busy || !model || !!editing}
 								title={$i18n.t('Regenerate')}
 								aria-label={$i18n.t('Regenerate')}
-								on:click={() => run(() => send(mine ? message : messages[mi - 1]))}
+								on:click={() => {
+									const question = mine ? message : messages[mi - 1];
+									if (question.localImage) {
+										void imageDialog.open({
+											...question,
+											localImage: message.localImage ?? question.localImage
+										});
+									} else void run(() => send(question));
+								}}
 								><ArrowPath /></button
 							>
 						{/if}
@@ -1453,6 +1495,9 @@
 						on:click={() => filePicker.click()}><Plus className="size-5" /></button
 					>
 					<ImagePicker disabled={busy} pick={attachMany} />
+					{#if localImages}
+						<LocalImageButton disabled={busy || !!editing || !limits || !model} open={() => imageDialog.open()} />
+					{/if}
 					<button
 						type="button"
 						disabled={busy}

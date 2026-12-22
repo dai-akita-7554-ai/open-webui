@@ -1523,7 +1523,7 @@
 										</Tooltip>
 									{/if}
 
-									{#if canBranch && isLastMessage && ($user?.role === 'admin' || ($user?.permissions?.chat?.continue_response ?? true))}
+									{#if !parentMessage?.localImage && canBranch && isLastMessage && ($user?.role === 'admin' || ($user?.permissions?.chat?.continue_response ?? true))}
 										<Tooltip content={$i18n.t('Continue Response')} placement="bottom">
 											<button
 												aria-label={$i18n.t('Continue Response')}
@@ -1558,7 +1558,7 @@
 
 								{#if (!readOnly && (!message.user_id || message.user_id === $user?.id)) || writeAccess}
 									{#if $user?.role === 'admin' || ($user?.permissions?.chat?.regenerate_response ?? true)}
-										{#if $settings?.regenerateMenu ?? true}
+										{#if !parentMessage?.localImage && ($settings?.regenerateMenu ?? true)}
 											<button
 												type="button"
 												class="hidden regenerate-response-button"
@@ -1663,6 +1663,7 @@
 													on:click={() => {
 														showRateComment = false;
 														regenerateResponse(message);
+														if (parentMessage?.localImage) return;
 
 														(model?.actions ?? []).forEach((action) => {
 															dispatch('action', {

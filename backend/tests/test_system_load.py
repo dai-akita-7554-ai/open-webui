@@ -21,6 +21,8 @@ class LoadTests(unittest.IsolatedAsyncioTestCase):
             await self.sampler.snapshot()
             self.assertEqual(read.call_count, 2)
             read.assert_called_with(False)
+            await self.sampler.snapshot(fresh=True)
+            self.assertEqual(read.call_count, 3)
 
     async def test_driver_failure_does_not_hide_host_counters(self):
         with patch.object(self.sampler, 'gpu', side_effect=OSError()), patch(

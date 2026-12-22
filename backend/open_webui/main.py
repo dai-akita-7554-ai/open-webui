@@ -264,7 +264,7 @@ from open_webui.utils.middleware import (
     publish_chat_failed_event,
 )
 from open_webui.utils.misc import get_response_error_detail, merge_model_params
-from open_webui.utils import system_guide
+from open_webui.utils import local_images, system_guide
 from open_webui.utils.answer_queue import answering, answers
 from open_webui.utils.system_load import sampler
 from open_webui.utils.model_ids import strip_provider_model_prefix
@@ -843,7 +843,7 @@ app.include_router(retrieval.router, prefix='/api/v1/retrieval', tags=['retrieva
 app.include_router(configs.router, prefix='/api/v1/configs', tags=['configs'])
 
 from open_webui.env import UVICORN_WORKERS, REDIS_URL
-from open_webui.routers import bbs, tether, vault
+from open_webui.routers import bbs, makai, tether, vault
 
 app.include_router(tether.router, prefix='/api/v1/tether', tags=['tether'])
 app.include_router(auths.router, prefix='/api/v1/auths', tags=['auths'])
@@ -854,6 +854,7 @@ app.include_router(users.router, prefix='/api/v1/users', tags=['users'])
 app.include_router(apps.router, prefix='/api/v1/apps', tags=['apps'])
 app.include_router(channels.router, prefix='/api/v1/channels', tags=['channels'])
 app.include_router(bbs.router, prefix='/api/v1/bbs', tags=['bbs'])
+app.include_router(makai.router, prefix='/api/v1/makai', tags=['makai'])
 app.include_router(vault.router, prefix='/api/v1/vault', tags=['vault'])
 app.include_router(chats.router, prefix='/api/v1/chats', tags=['chats'])
 app.include_router(comments.router, prefix='/api/v1/comments', tags=['comments'])
@@ -2581,6 +2582,7 @@ async def get_app_config(request: Request):
             # Public: required by login/signup page pre-auth
             'auth': WEBUI_AUTH,
             'bbs': getattr(app.state, 'bbs', None) is not None,
+            'makai': getattr(getattr(app.state, 'bbs', None), 'makai', None) is not None,
             'auth_trusted_header': bool(WEBUI_AUTH_TRUSTED_EMAIL_HEADER),
             'enable_signup_password_confirmation': ENABLE_SIGNUP_PASSWORD_CONFIRMATION,
             'enable_ldap': config.get('ldap.enable'),
@@ -2631,6 +2633,7 @@ async def get_app_config(request: Request):
                     'enable_code_execution': config.get('code_execution.enable'),
                     'enable_code_interpreter': config.get('code_interpreter.enable'),
                     'enable_image_generation': config.get('image_generation.enable'),
+                    'local_images': bool(local_images.models()),
                     'enable_video_generation': config.get('video_generation.enable'),
                     'enable_autocomplete_generation': config.get('task.autocomplete.enable'),
                     'enable_title_generation': config.get('task.title.enable'),

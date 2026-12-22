@@ -32,7 +32,7 @@ from open_webui.utils.access_control import has_permission
 from open_webui.utils.auth import get_admin_user, get_human_user
 from open_webui.utils.chat import dispatch_chat_completion
 from open_webui.utils.answer_queue import answering
-from open_webui.utils import local_service, system_guide, web_advice
+from open_webui.utils import local_images, local_service, system_guide, web_advice
 from open_webui.utils.models import check_model_access, get_all_models
 from open_webui.utils.vault_embedding import embed
 from open_webui.utils.vault_fetch import read_pages
@@ -128,6 +128,65 @@ async def commit(db):
     except IntegrityError:
         await db.rollback()
         conflict()
+
+
+class LocalImageForm(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    proof: str | None = Field(default=None, max_length=64)
+    prompt: str = Field(min_length=1, max_length=2000)
+    model: Literal['auto', 'z-image', 'flux', 'anima']
+    size: Literal[512, 768, 1024]
+
+
+async def image_access(user):
+    if user.role == 'admin':
+        return True
+    permissions = await Config.get('user.permissions')
+    return await has_permission(user.id, 'features.image_generation', permissions) and await has_permission(
+        user.id, 'chat.file_upload', permissions
+    )
+
+
+@router.get('/local-images')
+async def image_options(user=Depends(owner)):
+    models = local_images.available_to(user) if await image_access(user) else []
+    return {'models': models, 'sizes': local_images.SIZES if models else []}
+
+
+@router.post('/local-images')
+async def generate_local_image(
+    form: LocalImageForm, request: Request, user=Depends(owner), db: AsyncSession = Depends(get_async_session)
+):
+    if not await image_access(user):
+        raise HTTPException(403, '画像生成が許可されていません。')
+    if user.encrypted_storage:
+        try:
+            proof = Proof(proof=form.proof)
+        except ValueError:
+            raise HTTPException(403) from None
+        await authorize(db, user.id, proof, migrating=False)
+        await db.rollback()
+    choices = local_images.available_to(user)
+    if form.model == 'anima' and user.role != 'admin':
+        raise HTTPException(403, 'このモデルは管理者本人の試用専用です。')
+    if not choices or (form.model != 'auto' and form.model not in choices):
+        raise HTTPException(503, '指定の画像生成モデルは利用できません。')
+    if not form.prompt.strip() or '\x00' in form.prompt:
+        raise HTTPException(400, '画像の説明を入力してください。')
+    try:
+        selected, data = await local_images.generate(
+            user.id, form.prompt.strip(), form.model, form.size, request.is_disconnected
+        )
+    except TimeoutError:
+        raise HTTPException(504, '画像生成が時間切れになりました。') from None
+    except ConnectionAbortedError:
+        raise HTTPException(499, '画像生成を中断しました。') from None
+    except Exception:
+        raise HTTPException(503, '画像生成に失敗しました。時間をおくか、小さいサイズでお試しください。') from None
+    return Response(
+        data, media_type='image/png',
+        headers={'Cache-Control': 'no-store', 'X-Image-Model': selected, 'X-Content-Type-Options': 'nosniff'},
+    )
 
 
 @router.post('/ocr')

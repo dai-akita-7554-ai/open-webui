@@ -1,3 +1,4 @@
+import type { ImageOptions } from '$lib/apis/localImages';
 import type { Source } from './web';
 
 export type ChatMessage = {
@@ -11,6 +12,7 @@ export type ChatMessage = {
 	timestamp?: number;
 	python?: string;
 	pythonMode?: boolean;
+	localImage?: ImageOptions;
 	urls?: string;
 	research?: { queries: string[]; sources: Source[]; esaAnswer?: string; esaSummary?: string };
 };

@@ -97,6 +97,7 @@
 	import VoiceRecording from './MessageInput/VoiceRecording.svelte';
 	import ImageTokenTip from './ImageTokenTip.svelte';
 	import ImagePicker from './ImagePicker.svelte';
+	import LocalImageButton from './LocalImageButton.svelte';
 	import { checkImage, inlineImage, maxImages, visionModel } from '$lib/utils/lanVision';
 	import ModelSelector from './ModelSelector.svelte';
 	import ModelControls from './MessageInput/ModelControls.svelte';
@@ -268,6 +269,7 @@
 	export let selectedSkillIds: string[] = [];
 	export let selectedFilterIds: string[] = [];
 
+	export let openLocalImage: (() => void) | undefined = undefined;
 	export let imageGenerationEnabled = false;
 	export let selectedImageModelId = '';
 	export let videoGenerationEnabled = false;
@@ -2805,6 +2807,9 @@
 									</InputMenu>
 									{#if fileUploadEnabled && visionCapableModels.includes(visionModel)}
 										<ImagePicker pick={(list) => inputFilesHandler(Array.from(list))} />
+									{/if}
+									{#if openLocalImage}
+										<LocalImageButton open={openLocalImage} disabled={disabled || generating} />
 									{/if}
 
 									<div

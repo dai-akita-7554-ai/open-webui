@@ -42,7 +42,7 @@ async def start(authenticated):
         store = Store(DATA_DIR / 'matrix' / 'bbs.sqlite3')
         local = Local(os.getenv('LAN_CHAT_BBS_MODEL_PORT', '18081'), os.getenv('LAN_CHAT_BBS_EMBED_PORT', '18082'))
         board = Board(store, answers, local, web)
-        await board.start()
+        await board.start(newspaper=True)
         return board
     except Exception:
         if local:
@@ -73,6 +73,10 @@ async def check_request(request: Request):
 
 
 class BoardRoute(APIRoute):
+    invalid = '入力内容、返信先またはスレッドの状態を確認してください。'
+    missing = '指定した投稿またはスレッドがありません。'
+    unavailable = '掲示板を利用できません。しばらくして再度お試しください。'
+
     def get_route_handler(self):
         handler = super().get_route_handler()
 
@@ -83,11 +87,11 @@ class BoardRoute(APIRoute):
             except HTTPException:
                 raise
             except (RequestValidationError, ValueError):
-                raise HTTPException(422, '入力内容、返信先またはスレッドの状態を確認してください。') from None
+                raise HTTPException(422, self.invalid) from None
             except LookupError:
-                raise HTTPException(404, '指定した投稿またはスレッドがありません。') from None
+                raise HTTPException(404, self.missing) from None
             except Exception:
-                raise HTTPException(503, '掲示板を利用できません。しばらくして再度お試しください。') from None
+                raise HTTPException(503, self.unavailable) from None
 
         return handle
 

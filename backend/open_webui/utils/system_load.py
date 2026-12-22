@@ -70,11 +70,11 @@ class LoadSampler:
             pass
         return result
 
-    async def snapshot(self):
+    async def snapshot(self, *, fresh=False):
         # All requests run on the same event loop. Join an in-flight sample even
         # after a client times out, so a stuck driver cannot queue more work.
         now = time.monotonic()
-        if self.pending is None or (self.pending.done() and now - self.started >= 2):
+        if self.pending is None or (self.pending.done() and (fresh or now - self.started >= 2)):
             prime = self.started is None or now - self.started > 5
             self.started = now
             self.pending = asyncio.get_running_loop().run_in_executor(self.worker, self.sample, prime)

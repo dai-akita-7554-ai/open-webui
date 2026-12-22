@@ -20,9 +20,10 @@ def answering(message_id):
 
 
 class Ticket:
-    def __init__(self, queue, key):
+    def __init__(self, queue, key, exclusive=False):
         self.queue = queue
         self.key = key
+        self.exclusive = exclusive
         self.ready = asyncio.Event()
 
     def release(self):
@@ -57,6 +58,9 @@ class AnswerQueue:
         # Reserve before waking the waiter. A new arrival cannot jump the line.
         while self.waiting and len(self.active) < self.slots:
             ticket = next(iter(self.waiting))
+            # A renderer owns the whole GPU until its child process has exited.
+            if self.active and (ticket.exclusive or any(t.exclusive for t in self.active)):
+                break
             del self.waiting[ticket]
             self.active.add(ticket)
             ticket.ready.set()
@@ -78,13 +82,13 @@ class AnswerQueue:
                 count += 1
         return None
 
-    async def enter(self, user_id, disconnected=None):
+    async def enter(self, user_id, disconnected=None, *, exclusive=False):
         self.idle.clear()
         if self.background is not None:
             self.background.interrupt()
         message_id = _answer_id.get()
         key = (user_id, message_id) if message_id else None
-        ticket = Ticket(self, key)
+        ticket = Ticket(self, key, exclusive)
         self.waiting[ticket] = None
         self.admit()
         try:

@@ -28,6 +28,7 @@
 
 	import { generateInitialsImage, canvasPixelTest, getUserTimezone } from '$lib/utils';
 
+	import CommunityLinks from '$lib/components/common/CommunityLinks.svelte';
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import OnBoarding from '$lib/components/OnBoarding.svelte';
 	import SensitiveInput from '$lib/components/common/SensitiveInput.svelte';
@@ -774,14 +775,7 @@
 						{/if}
 					</div>
 					{#if $config?.features?.bbs && mode !== 'signup'}
-						<a
-							href="/bbs"
-							target="_blank"
-							rel="noopener noreferrer"
-							data-testid="bbs-login-link"
-							class="mt-4 self-center py-2 font-mono text-[11px] leading-4 text-base-500 dark:text-base-400 hover:text-emerald-700 dark:hover:text-emerald-300"
-							>Welcome to the Matrix</a
-						>
+						<CommunityLinks login placement="flex mt-4 self-center py-2 leading-4" />
 					{/if}
 				{/if}
 			</div>

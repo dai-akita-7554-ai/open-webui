@@ -72,6 +72,7 @@
 
 	export let showCommands = false;
 
+	export let openLocalImage: (() => void) | undefined = undefined;
 	export let imageGenerationEnabled = false;
 	export let selectedImageModelId = '';
 	export let videoGenerationEnabled = false;
@@ -179,6 +180,7 @@
 		bind:selectedToolIds
 		bind:selectedSkillIds
 		bind:selectedFilterIds
+		{openLocalImage}
 		bind:imageGenerationEnabled
 		bind:selectedImageModelId
 		bind:videoGenerationEnabled

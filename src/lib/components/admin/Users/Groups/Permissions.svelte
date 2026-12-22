@@ -1122,7 +1122,7 @@
 			</div>
 		{/if}
 
-		{#if $config?.features?.enable_image_generation}
+		{#if $config?.features?.enable_image_generation || $config?.features?.local_images}
 			<div class="flex flex-col w-full">
 				<div class="flex w-full justify-between my-1">
 					<div class=" self-center text-xs font-normal">

@@ -8,7 +8,7 @@ from open_webui.config import ENABLE_ADMIN_CHAT_ACCESS, ENABLE_ADMIN_EXPORT
 from open_webui.esa import search as esa_search, store as esa_store
 from open_webui.models.config import Config
 from open_webui.models.vault_limits import vault_limits
-from open_webui.utils import guide_privacy
+from open_webui.utils import guide_privacy, local_images
 from open_webui.utils.access_control import get_permissions
 from open_webui.utils.guide_manual import MANUAL, WEB_OFFER_GUIDANCE
 from open_webui.utils.misc import (
@@ -113,7 +113,7 @@ def best_article(q):
     # Prefer the longest matching label, never append an unrelated second article.
     scores = {}
     for key, terms in TERMS.items():
-        if key in ('overview', 'lock', 'bbs'):
+        if key in ('overview', 'lock', 'bbs', 'makai', 'local_image'):
             continue
         matches = [term for term in terms if term in q]
         if matches:
@@ -165,6 +165,15 @@ def retrieve(question, *, has_attachments=False):
         (LOCAL.search(q) or SCREEN.search(q)) and re.search(r'welcometothematrix|(?:^|[のもでにら「])(?:掲示板|bbs)', q)
     ):
         intent = 'bbs'
+    if not FOREIGN.search(q) and '://' not in q:
+        if re.search(r'魔界日報(?:の|で|は|に|を|って)?(?:入口|入り口|開|使い方|どこ|どう|読み|見た|投稿|コメント|記事を書く|更新|管理|ログイン)', q) or (
+            command and '魔界日報' in q
+        ):
+            intent = 'makai'
+        elif re.search(r'画像(?:を生成|生成)(?:する|の|を|は|が|って)?(?:には|使い方|手順|ボタン|アイコン|どこ|でき|したい|方法|モデル|上限|サイズ)', q) or (
+            (command or LOCAL.search(q)) and re.search(r'画像(?:生成|を生成)', q) and (command or HOW.search(q))
+        ):
+            intent = 'local_image'
     local = bool(intent or LOCAL.search(q))
     screen = bool(SCREEN.search(q))
     file_help = FILE_HELP.search(q)
@@ -231,7 +240,9 @@ async def articles(user, topics):
     web = bool(cfg['web.search.enable'] and allowed('features', 'web_search'))
     search = web and (not vault or cfg['web.search.engine'] == 'duckduckgo')
     files = allowed('chat', 'file_upload')
+    installed = local_images.available_to(user) if 'local_image' in topics else []
     features = {
+        'local_image': bool(installed) and files and allowed('features', 'image_generation'),
         'esa': esa_store.enabled(),
         'files': files,
         'web': web,
@@ -240,6 +251,7 @@ async def articles(user, topics):
         'knowledge': files if vault else allowed('workspace', 'knowledge'),
     }
     names = {
+        'local_image': '画像生成',
         'esa': 'esa検索',
         'files': 'ファイル添付',
         'python': 'Python実行',
@@ -252,6 +264,16 @@ async def articles(user, topics):
     values.update(
         mode=mode,
         role=role,
+        image_choices='、'.join(
+            label for key, label in (
+                ('z-image', '写真向けのZ-Image-Turbo'), ('flux', '汎用のFLUX.2 Klein 4B'),
+                ('anima', 'イラスト向けのAnima Turbo（管理者本人の趣味・試用専用、手動選択のみ）'),
+            ) if key in installed
+        ) + 'が使えます。',
+        image_storage=(
+            '生成時は説明と画像をサーバーで平文で処理し、ブラウザーで暗号化して保存します。'
+            if vault else '通常チャットと同じ保存方式で説明と画像を保存します。'
+        ),
         bbs_admin=(
             '多要素認証が有効な場合、パスワード認証が無効な場合、または信頼ヘッダー認証を使う場合は、BBSの管理にログインできません。\n\n'
             '管理者は投稿の「削除」とスレッドの「受付終了」ができます。どちらも取り消せません。'
@@ -407,7 +429,7 @@ async def chat_guide(user, form, metadata):
     # Match account help before requesting any shared documents, as in vault chat.
     if query := listing_question(form, metadata):
         topics, direct = retrieve(question, has_attachments=bool(files))
-        if direct and topics in (('privacy',), ('bbs',)):
+        if direct and topics in (('privacy',), ('bbs',), ('makai',), ('local_image',)):
             return await articles(user, topics), ''
         result = await esa_search.lookup(user, query, details=True)
         if result.answer:

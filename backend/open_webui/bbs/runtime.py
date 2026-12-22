@@ -27,9 +27,15 @@ class Board:
         self.lock = asyncio.Lock()
         self.cancelled = threading.Event()
         self.pause_file = store.path.parent / 'pause'
+        self.makai = None
+        self.edition = False
 
-    async def start(self):
+    async def start(self, *, newspaper=False):
         await asyncio.to_thread(self.store.init, minds.profiles())
+        if newspaper:
+            from open_webui import makai
+
+            await makai.start(self)
         self.worker = asyncio.create_task(self.run(), name='bbs')
 
     def interrupt(self):
@@ -63,7 +69,7 @@ class Board:
         return {
             **await asyncio.to_thread(self.store.stats),
             **await asyncio.to_thread(self.store.settings),
-            'active': self.current is not None and not self.cancelled.is_set(),
+            'active': self.current is not None and not self.edition and not self.cancelled.is_set(),
             'last_error': self.last_error,
         }
 
@@ -170,7 +176,7 @@ class Board:
             if self.pause_file.exists() or (not free and generating == self.generating):
                 raise Busy
 
-    async def once(self, web):
+    async def once(self, web, *, edition=False):
         if not self.queue.idle.is_set() or not await self.local.idle() or self.changed.is_set() or self.lock.locked():
             raise Busy
         # No await between the final queue check, claim and installation of the cancellation hook.
@@ -179,7 +185,15 @@ class Board:
             raise Busy
         self.cancelled = threading.Event()
         self.generating = False
-        self.current = asyncio.create_task(self.turn(web, self.cancelled))
+        if edition:
+            from open_webui import makai
+
+            ticket.exclusive = True
+            job = makai.tick(self)
+        else:
+            job = self.turn(web, self.cancelled)
+        self.edition = edition
+        self.current = asyncio.create_task(job)
         watchdog = asyncio.create_task(self.watch())
         try:
             async with asyncio.timeout(180):
@@ -201,27 +215,36 @@ class Board:
                 ticket.release()
 
     async def run(self):
+        from open_webui import makai
+
+        loop = asyncio.get_running_loop()
+        next_visit = 0
         delay = None
         while True:
+            if self.changed.is_set():
+                next_visit = 0
             self.changed.clear()
             try:
                 settings = await asyncio.to_thread(self.store.settings)
-                if not settings['enabled']:
-                    await self.changed.wait()
-                    continue
-                await self.queue.idle.wait()
-                if self.changed.is_set():
-                    continue
-                if not await asyncio.to_thread(self.available):
+                # An hourly edition job must not inherit a long resident cooldown.
+                edition = await makai.enabled(self)
+                if not edition and (not settings['enabled'] or loop.time() < next_visit):
+                    delay = min(30, max(0.01, next_visit - loop.time())) if settings['enabled'] else 30
+                elif not await asyncio.to_thread(self.available):
                     self.last_error = '保守中または空き容量不足のため休止中です。'
                     delay = 10
                 elif not await self.local.matches(self.queue.slots):
                     self.last_error = '推論モデルまたは並列数を確認してください。'
                     delay = 10
                 elif not self.changed.is_set():
-                    await self.once(settings['web'])
+                    if not self.queue.idle.is_set():
+                        await self.queue.idle.wait()
+                        continue  # Re-evaluate publication deadlines after a foreground request.
+                    await self.once(settings['web'], edition=edition)
                     self.last_error = ''
-                    delay = settings['interval']
+                    if not edition:
+                        next_visit = loop.time() + settings['interval']
+                    delay = 0
             except Busy:
                 # Wait for foreground release or recheck out-of-band inference.
                 delay = 0 if self.queue.active else 0.5

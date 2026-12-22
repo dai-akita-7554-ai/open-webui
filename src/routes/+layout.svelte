@@ -96,10 +96,13 @@
 		return false;
 	};
 
+	/** @param {string | null} id */
+	const publicPage = (id) => id === '/bbs' || id === '/makai';
+
 	// handle frontend updates (https://svelte.dev/docs/kit/configuration#version)
 	beforeNavigate(async ({ willUnload, from, to, cancel }) => {
-		// BBS and chat bootstrap independently, including on browser history navigation.
-		if (!willUnload && from && to && (from.route.id === '/bbs') !== (to.route.id === '/bbs')) {
+		// Public pages and chat bootstrap independently, including on browser history navigation.
+		if (!willUnload && from && to && publicPage(from.route.id) !== publicPage(to.route.id)) {
 			cancel();
 			location.href = to.url.href;
 			return;
@@ -919,7 +922,7 @@
 
 	onMount(async () => {
 		// Public board tabs never restore a chat session, open its socket or fetch account settings.
-		if ($page.route.id === '/bbs') {
+		if (publicPage($page.route.id)) {
 			await initI18n();
 			document.getElementById('splash-screen')?.remove();
 			loaded = true;
@@ -1325,7 +1328,7 @@
 				<slot />
 			{/if}
 		</div>
-		{#if $page.route.id !== '/bbs'}
+		{#if !publicPage($page.route.id)}
 			<CommentsHost />
 		{/if}
 	</div>
