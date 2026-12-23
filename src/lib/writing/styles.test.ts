@@ -12,6 +12,16 @@ describe('writing profiles', () => {
 			validateProfiles([{ ...p, samples: Array(100).fill('字'.repeat(8000)) }])
 		).toThrow();
 	});
+	it('allows legacy profiles and only boolean sample preferences', () => {
+		const saved = { id: '1', name: '文体', description: '', samples: ['見本'], rules: '' };
+		validateProfiles([saved]);
+		validateProfiles([{ ...saved, useSamples: true, analysisPending: false }]);
+		for (const invalid of [{ useSamples: 'true' }, { useSamples: 1 }, { analysisPending: null }]) {
+			expect(() =>
+				validateProfiles([JSON.parse(JSON.stringify({ ...saved, ...invalid }))])
+			).toThrow();
+		}
+	});
 	it('ranks Japanese samples from the selected collection, with bounded excerpts', () => {
 		const samples = [
 			'出張のご連絡です．',

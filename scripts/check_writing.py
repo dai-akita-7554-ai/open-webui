@@ -8,6 +8,7 @@ from playwright.sync_api import expect
 
 NAME = '検証用の手紙'
 SAMPLE = '星祭りの会議の延期について，承知しました．次の候補日をお知らせください．'
+USE_SAMPLES = '回答の仕上げに文章サンプルも使う'
 QUESTION = '1時間半は何分ですか？算用数字で、日本語の一文で答えてください。'
 EDIT = '4時間は何分ですか？'
 WEB = '試験会場の開場時刻をWebで検索して。'
@@ -99,6 +100,23 @@ def check_writing(page, url, field, encrypted, replay):
         field.press('Control+Enter')
 
     selector = button('文体を選択')
+    editor = page.get_by_role('dialog', name='文体プロファイル')
+    use_samples = editor.get_by_role('checkbox', name=USE_SAMPLES, exact=True)
+    pending = editor.get_by_role('status').filter(has_text='文章サンプルを変更しました')
+    body = page.locator('body')
+
+    def edit_profile():
+        selector.click()
+        button(NAME + 'を編集').click()
+
+    def save_profile():
+        button('保存').click()
+        expect(editor).to_have_count(0)
+        expect(selector).to_have_attribute('title', '文体：' + NAME)
+
+    def expected_samples(answer):
+        return [SAMPLE] if answer in (REGENERATED, EDITED) else []
+
     new_chat()
     expect(selector).to_have_attribute('title', '文体：標準')
     violations = []
@@ -114,7 +132,7 @@ def check_writing(page, url, field, encrypted, replay):
             if bool(data.get('proof')) != encrypted:
                 violations.append('proof')
             if request.url.endswith('/restyle'):
-                restyled.append(data['answer'])
+                restyled.append((data['answer'], data['samples']))
             return
         if request.url.endswith(('/vault/web', '/vault/standard-web')):
             searches.append(request.post_data_json['queries'])
@@ -128,27 +146,45 @@ def check_writing(page, url, field, encrypted, replay):
     button('新しい文体を作成').click()
     page.get_by_label('文体名', exact=True).fill(NAME)
     sample = page.get_by_label('文章サンプル 1', exact=True)
-    sample.fill('下書き')
-    button('保存').click()
-    expect(page.get_by_role('dialog', name='文体プロファイル')).to_have_count(0)
-    expect(selector).to_have_attribute('title', '文体：' + NAME)
-    selector.click()
-    button(NAME + 'を編集').click()
-    expect(sample).to_have_value('下書き')
+    expect(use_samples).not_to_be_checked()
+    expect(pending).to_be_hidden()
+    sample.fill(SAMPLE)
+    expect(pending).to_be_visible()
+    expect(editor).to_contain_text('文体の特徴が空のため')
+    save_profile()
+
+    # Saving samples alone must not send them to the model or trigger a failed rewrite.
+    send(STANDARD)
+    expect(body).to_contain_text(UNCHANGED, timeout=15000)
+    expect(selector).to_be_enabled()
+    expect(body).not_to_contain_text(ORIGINAL)
+    assert [stage for stage, _ in calls] == [UNCHANGED] and not restyled
+    new_chat()
+    edit_profile()
+    expect(sample).to_have_value(SAMPLE)
+    expect(pending).to_be_visible()
     button('文章を追加').click()
     page.get_by_label('文章サンプル 2', exact=True).fill('削除する見本')
     button('文章サンプル 2を削除').click()
-    sample.fill(SAMPLE)
     button('AIで文体を分析').click()
     rules = page.get_by_label('文体の特徴', exact=True)
     expect(rules).to_have_value(ANALYSIS, timeout=12000)
+    expect(pending).to_be_hidden()
+    expect(use_samples).not_to_be_checked()
+    button('分析前に戻す').click()
+    expect(rules).to_have_value('')
+    expect(pending).to_be_visible()
+    button('AIで文体を分析').click()
+    expect(rules).to_have_value(ANALYSIS, timeout=12000)
+    expect(pending).to_be_hidden()
+    sample.fill(SAMPLE + '追記')
+    expect(pending).to_be_visible()
+    sample.fill(SAMPLE)
+    expect(pending).to_be_hidden()
     rules.fill(RULES)
-    button('保存').click()
-    expect(page.get_by_role('dialog', name='文体プロファイル')).to_have_count(0)
-    expect(selector).to_have_attribute('title', '文体：' + NAME)
+    save_profile()
 
     send(QUESTION)
-    body = page.locator('body')
     expect(body).to_contain_text(STYLED[RAW], timeout=15000)
     expect(body).not_to_contain_text(SAMPLE)
     expect(button('文体に追加')).to_have_count(0)
@@ -165,6 +201,10 @@ def check_writing(page, url, field, encrypted, replay):
         page.goto(thread, wait_until='domcontentloaded')
     expect(body).to_contain_text(STYLED[RAW])
     expect(selector).to_have_attribute('title', '文体：' + NAME)
+    edit_profile()
+    expect(pending).to_be_hidden()
+    use_samples.check()
+    save_profile()
     button('再生成').click()
     if not encrypted:
         page.get_by_text('再試行', exact=True).click()
@@ -183,6 +223,10 @@ def check_writing(page, url, field, encrypted, replay):
     expect(body).to_contain_text(STYLED[EDITED], timeout=15000)
     expect(selector).to_be_enabled()
 
+    edit_profile()
+    expect(use_samples).to_be_checked()
+    use_samples.uncheck()
+    save_profile()
     send(WEB)
     button('今回だけ検索する').click()
     terms = page.locator('dialog[open] #search-consent')
@@ -236,8 +280,8 @@ def check_writing(page, url, field, encrypted, replay):
     expect(reply.locator(citations)).to_have_count(3)
     expect(selector).to_be_enabled()
 
-    selector.click()
-    button(NAME + 'を編集').click()
+    edit_profile()
+    expect(use_samples).not_to_be_checked()
     expect(sample).to_have_value(SAMPLE)
     expect(rules).to_have_value(RULES)
     expect(page.get_by_label('文章サンプル 2', exact=True)).to_have_count(0)
@@ -252,10 +296,10 @@ def check_writing(page, url, field, encrypted, replay):
     assert not violations, violations
     # The ordinary manual search runs on the backend, outside the browser's vault endpoints.
     assert searches == [['public fixture']] * (2 if encrypted else 1)
-    assert restyled == (list(STYLED) if encrypted else [])
+    assert restyled == ([(answer, expected_samples(answer)) for answer in STYLED] if encrypted else [])
     native = [] if encrypted else ['search_web', 'fetch_url']
     assert [stage for stage, _ in calls] == [
-        'analysis', RAW, 'style', REGENERATED, 'style', EDITED, 'style',
+        UNCHANGED, 'analysis', 'analysis', RAW, 'style', REGENERATED, 'style', EDITED, 'style',
         WITH_SOURCE, 'style', FALLBACK, 'style', *native, QUOTES, 'style', 'style', UNCHANGED
     ]
     for i, (stage, payload) in enumerate(calls):
@@ -267,22 +311,30 @@ def check_writing(page, url, field, encrypted, replay):
                 assert 'PUBLIC_SAMPLE_42' in str(messages)
             continue
         assert messages[0]['role'] == 'system' and not payload.get('tools')
-        assert SAMPLE in str(messages) and '削除する見本' not in str(messages)
+        assert '削除する見本' not in str(messages)
         assert all(marker not in str(messages) for marker in (
             'search_web', 'fetch_url', 'ESA_SAMPLE_42', 'PUBLIC_SAMPLE_42', NAME, QUESTION, EDIT, WEB, MARKET, FAILURE
         ))
         if stage == 'analysis':
+            assert json.loads(messages[-1]['content']) == {'samples': [SAMPLE]}
             assert RULES not in str(messages)
         else:
-            assert RULES in str(messages)
             previous = calls[i - 1][0]
-            assert json.loads(messages[-1]['content']) == {'answer': DETAILS if previous == 'style' else previous}
+            answer = DETAILS if previous == 'style' else previous
+            samples = expected_samples(answer)
+            assert json.loads(messages[1]['content']) == {'rules': RULES, 'samples': samples}
+            assert (SAMPLE in str(messages)) == bool(samples)
+            assert json.loads(messages[-1]['content']) == {'answer': answer}
+    print('PASS: sample analysis reminder and opt-in for answer styling', encrypted, flush=True)
     print('PASS: manual Web search, nested list retry and writing notices', encrypted, flush=True)
     print('PASS: final answer style, restore, regeneration, edit, Web consent, fallback and default', encrypted, flush=True)
     if os.environ.get('LAN_CHAT_REAL_MODEL_CHECK') == '1':
-        analysis = replay(calls[0][1]['messages'])
-        answer = replay(calls[1][1]['messages'])
-        messages = calls[2][1]['messages']
+        def first_messages(stage):
+            return next(payload['messages'] for name, payload in calls if name == stage)
+
+        analysis = replay(first_messages('analysis'))
+        answer = replay(first_messages(RAW))
+        messages = first_messages('style')
         final = dict(messages[-1], content=json.dumps({'answer': answer}, ensure_ascii=False))
         styled = replay([*messages[:-1], final])
         assert '星祭り' not in analysis + answer + styled and '90' in answer and '90' in styled and '．' in styled
@@ -321,4 +373,8 @@ def check_writing_migration(page, url, owner):
     page.get_by_role('button', name=NAME + 'を編集', exact=True).click()
     expect(page.get_by_label('文章サンプル 1', exact=True)).to_have_value(SAMPLE)
     expect(page.get_by_label('文体の特徴', exact=True)).to_have_value(RULES)
+    expect(page.get_by_role('checkbox', name=USE_SAMPLES, exact=True)).not_to_be_checked()
+    editor = page.get_by_role('dialog', name='文体プロファイル')
+    editor.get_by_role('button', name='キャンセル', exact=True).click()
+    expect(editor).to_have_count(0)
     print('PASS: ordinary writing profile migrates and reopens after unlocking', flush=True)

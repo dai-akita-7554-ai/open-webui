@@ -89,10 +89,28 @@ class WritingOutputTests(IsolatedAsyncioTestCase):
         self.target.assert_awaited_once_with(self.request, 'local', self.user)
         form = self.rewrite.call_args.args[-1]
         self.assertEqual(form.answer, '90分です [1]。')
-        self.assertEqual(form.samples, ['見本です．'])
+        self.assertEqual(form.samples, [])
+        self.assertFalse(form.use_samples)
         self.assertEqual(form.rules, '丁寧に')
         self.assertTrue(self.rewrite.call_args.kwargs['background'])
         self.assertNotIn('見本', str(self.ctx))
+
+    async def test_sample_only_profile_requires_explicit_opt_in(self):
+        profile = {'id': 'letter', 'rules': '  ', 'samples': ['見本です．']}
+        with patch.object(writing_output, 'examples') as rank:
+            for flag in ({}, {'useSamples': False}, {'useSamples': 'true'}, {'useSamples': 1}):
+                self.read.return_value = {'payload': json.dumps([profile | flag])}
+                self.assertFalse(await writing_output.style_output(self.ctx, self.output, 'stop'))
+                self.assertNotIn('writing_fallback', self.ctx)
+            rank.assert_not_called()
+            self.target.assert_not_awaited()
+            self.rewrite.assert_not_awaited()
+
+        self.read.return_value = {'payload': json.dumps([profile | {'useSamples': True}])}
+        self.assertTrue(await writing_output.style_output(self.ctx, self.output, 'stop'))
+        form = self.rewrite.call_args.args[-1]
+        self.assertTrue(form.use_samples)
+        self.assertEqual(form.samples, profile['samples'])
 
     async def test_do_not_style_partial_or_non_answers(self):
         for ctx, output, reason in [

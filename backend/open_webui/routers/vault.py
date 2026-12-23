@@ -145,6 +145,8 @@ class StyleProfile(BaseModel):
     description: str = Field(max_length=300)
     rules: str = Field(max_length=3000)
     samples: list[Annotated[str, Field(min_length=1, max_length=8000)]] = Field(max_length=150)
+    use_samples: bool = Field(default=False, alias='useSamples')
+    analysis_pending: bool = Field(default=False, alias='analysisPending')
 
 
 class StyleRead(BaseModel):

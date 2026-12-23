@@ -65,6 +65,9 @@ export async function styleAnswer(
 		signal.throwIfAborted();
 		const profile = profiles.find((p) => p.id === selected);
 		if (!current() || owner !== context.owner || !profile) return original;
+		const useSamples = profile.useSamples === true;
+		const samples = useSamples ? examples(profile.samples, answer) : [];
+		if (!profile.rules.trim() && !samples.length) return { content: answer };
 		const result = await infer(
 			context,
 			'restyle',
@@ -72,7 +75,8 @@ export async function styleAnswer(
 				answer,
 				answer_id: answerId,
 				rules: profile.rules,
-				samples: examples(profile.samples, answer)
+				use_samples: useSamples,
+				samples
 			},
 			signal
 		);

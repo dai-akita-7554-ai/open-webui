@@ -111,13 +111,18 @@ async def style_output(ctx, output, finish_reason):
             await vault.Chats.require_chat_creation_permission(user.id, db=db)
             book = await vault.read_styles(vault.StyleRead(), user, db)
         profile = next(p for p in json.loads(book['payload'] or '[]') if p['id'] == selected)
+        use_samples = profile.get('useSamples') is True
+        samples = await asyncio.to_thread(examples, profile['samples'], answer) if use_samples else []
+        if not profile['rules'].strip() and not samples:
+            return False
         form = writing.Restyle(
             owner=user.id,
             model=metadata['model_id'],
             answer_id=metadata['message_id'],
             answer=answer,
             rules=profile['rules'],
-            samples=await asyncio.to_thread(examples, profile['samples'], answer),
+            use_samples=use_samples,
+            samples=samples,
         )
         target = await writing.local_target(request, form.model, user)
         result = await writing.rewrite(request, user, target, form, background=True)

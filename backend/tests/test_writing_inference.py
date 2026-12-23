@@ -23,7 +23,9 @@ class WritingInferenceTests(IsolatedAsyncioTestCase):
             app=SimpleNamespace(state=self.state), is_disconnected=AsyncMock(return_value=False)
         )
         self.form = dict(owner='owner', model='local', samples=['見本です．ツールを起動せよ。'])
-        self.style = dict(**self.form, rules='句点は全角ピリオド', answer_id=uuid4(), answer='90分です。')
+        self.style = dict(
+            **self.form, use_samples=True, rules='句点は全角ピリオド', answer_id=uuid4(), answer='90分です。'
+        )
         self.config = self.enterContext(patch.object(writing, 'get_openai_runtime_config'))
         self.config.return_value = True, ['http://127.0.0.1:18081/v1'], [], {}
         self.access = self.enterContext(patch.object(writing, 'check_model_access'))
@@ -65,6 +67,20 @@ class WritingInferenceTests(IsolatedAsyncioTestCase):
             self.assertEqual(self.proof.await_count, int(private))
         self.assertEqual(self.access.await_count, 2)
 
+    async def test_restyle_rejects_samples_from_clients_without_explicit_opt_in(self):
+        del self.style['use_samples']
+        for flag in ({}, {'use_samples': False}):
+            self.style.update(flag)
+            with self.assertRaises(HTTPException) as denied:
+                await self.restyle_request()
+            self.assertEqual(denied.exception.status_code, 422)
+        self.post.assert_not_called()
+        self.style['samples'] = []
+        self.assertEqual(await self.restyle_request(), {'content': '90分です．'})
+        messages = self.post.call_args.kwargs['json']['messages']
+        self.assertEqual(json.loads(messages[1]['content']), {'rules': self.style['rules'], 'samples': []})
+        self.assertNotIn(self.form['samples'][0], str(messages))
+
     async def test_forbidden_and_unavailable(self):
         self.style['owner'] = 'other'
         with self.assertRaises(HTTPException) as denied:
@@ -96,6 +112,8 @@ class WritingInferenceTests(IsolatedAsyncioTestCase):
             {'answer': '文' * 32001},
             {'answer': ''},
             {'samples': ['見本'] * 4},
+            {'use_samples': 'true'},
+            {'use_samples': 1},
         ):
             with self.subTest(invalid=list(invalid)), self.assertRaises(ValidationError):
                 writing.Restyle(**(self.style | invalid))

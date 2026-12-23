@@ -8,7 +8,13 @@ vi.mock('$lib/apis/vault', () => ({ vaultRequest: vi.fn() }));
 vi.mock('$lib/stores/session', () => ({ captureSession: () => () => true }));
 vi.mock('./storage', () => ({ loadProfiles: vi.fn() }));
 
-const profile = { id: 'one', name: '文体', description: '', rules: '丁寧に', samples: ['例文です．'] };
+const profile = {
+	id: 'one',
+	name: '文体',
+	description: '',
+	rules: '丁寧に',
+	samples: ['例文です．']
+};
 const session = { owner: 'test', proof: 'synthetic' } as Unlock;
 const context = { owner: session.owner, model: 'local', session };
 const answer = '90分です。';
@@ -18,10 +24,14 @@ const run = (signal = new AbortController().signal) =>
 
 beforeEach(() => {
 	vi.resetAllMocks();
-	vi.mocked(loadProfiles).mockResolvedValue({ owner: session.owner, profiles: [profile], revision: 1 });
+	vi.mocked(loadProfiles).mockResolvedValue({
+		owner: session.owner,
+		profiles: [profile],
+		revision: 1
+	});
 });
 
-it('sends the completed answer and references without conversation history', async () => {
+it('sends only the completed answer and rules for existing profiles by default', async () => {
 	vi.mocked(vaultRequest).mockResolvedValue({ content: '90分です．' });
 	expect(await run()).toEqual({ content: '90分です．' });
 	expect(vaultRequest).toHaveBeenCalledWith(
@@ -34,10 +44,35 @@ it('sends the completed answer and references without conversation history', asy
 			answer_id: 'reply',
 			answer,
 			rules: profile.rules,
-			samples: profile.samples
+			use_samples: false,
+			samples: []
 		},
 		expect.any(AbortSignal)
 	);
+});
+
+it('supports saving samples before analysis and only uses them with explicit consent', async () => {
+	const saved = { ...profile, rules: ' ', analysisPending: true };
+	for (const flag of [{}, { useSamples: false }]) {
+		vi.mocked(loadProfiles).mockResolvedValueOnce({
+			owner: session.owner,
+			profiles: [{ ...saved, ...flag }],
+			revision: 2
+		});
+		expect(await run()).toEqual({ content: answer });
+	}
+	expect(vaultRequest).not.toHaveBeenCalled();
+	vi.mocked(loadProfiles).mockResolvedValueOnce({
+		owner: session.owner,
+		profiles: [{ ...saved, useSamples: true }],
+		revision: 3
+	});
+	vi.mocked(vaultRequest).mockResolvedValue({ content: '90分です．' });
+	expect(await run()).toEqual({ content: '90分です．' });
+	expect(vi.mocked(vaultRequest).mock.calls[0][2]).toMatchObject({
+		use_samples: true,
+		samples: profile.samples
+	});
 });
 
 it('distinguishes an unchanged answer from a partial rewrite without modifying the text', async () => {
@@ -59,9 +94,17 @@ it('skips standard, internal markup, overlong replies, missing profiles and chan
 		});
 	}
 	expect(loadProfiles).not.toHaveBeenCalled();
-	vi.mocked(loadProfiles).mockResolvedValueOnce({ owner: 'other', profiles: [profile], revision: 1 });
+	vi.mocked(loadProfiles).mockResolvedValueOnce({
+		owner: 'other',
+		profiles: [profile],
+		revision: 1
+	});
 	expect(await run()).toEqual(original);
-	vi.mocked(loadProfiles).mockResolvedValueOnce({ owner: session.owner, profiles: [], revision: 2 });
+	vi.mocked(loadProfiles).mockResolvedValueOnce({
+		owner: session.owner,
+		profiles: [],
+		revision: 2
+	});
 	expect(await run()).toEqual(original);
 	expect(vaultRequest).not.toHaveBeenCalled();
 });

@@ -82,6 +82,7 @@ class Restyle(Input):
     answer: str = Field(min_length=1, max_length=32000)
     rules: str = Field(max_length=3000)
     samples: list[Annotated[str, Field(min_length=1, max_length=1600)]] = Field(max_length=3)
+    use_samples: bool = Field(default=False, strict=True)
 
 
 async def local_target(request, model_id, user):
@@ -215,6 +216,9 @@ def copied_reference(form: Restyle, text: str) -> bool:
 
 async def rewrite(request, user, target, form: Restyle, *, background=False):
     """Run only after checking account ownership, permissions and the local destination."""
+    # Older encrypted clients always included excerpts, even without consent.
+    if form.samples and not form.use_samples:
+        raise HTTPException(422)
     if not form.answer.strip() or not (form.rules.strip() or form.samples):
         raise HTTPException(422)
     if CONTROL.search(form.answer) or form.answer.strip() in (OFF, UNAVAILABLE):

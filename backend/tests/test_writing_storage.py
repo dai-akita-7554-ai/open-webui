@@ -75,6 +75,9 @@ class StyleStorageTests(IsolatedAsyncioTestCase):
             json.dumps([{**SAMPLE, 'samples': ['x' * 8001]}]),
             json.dumps([{**SAMPLE, 'samples': [], 'rules': '　'}]),
             json.dumps([{**SAMPLE, 'samples': [' ']}]),
+            json.dumps([{**SAMPLE, 'useSamples': 'true'}]),
+            json.dumps([{**SAMPLE, 'useSamples': 1}]),
+            json.dumps([{**SAMPLE, 'analysisPending': None}]),
             json.dumps([{**SAMPLE, 'name': 'Ａ'}, {**SAMPLE, 'id': 'two', 'name': 'a'}]),
             json.dumps([{**SAMPLE, 'name': '標準'}]),
         ]:
@@ -89,6 +92,11 @@ class StyleStorageTests(IsolatedAsyncioTestCase):
         await self.denied(403, self.write(1, PLAIN))
         self.assertEqual((await self.write(1, None))['revision'], 2)
         self.assertEqual((await self.read())['payload'], '[]')
+
+    async def test_plain_profile_preserves_sample_preferences_without_analyzing(self):
+        payload = json.dumps([dict(SAMPLE, useSamples=True, analysisPending=True)])
+        await self.write(0, payload)
+        self.assertEqual((await self.read())['payload'], payload)
 
     async def test_encrypted_requires_proof_and_ciphertext(self):
         await self.setup_vault()

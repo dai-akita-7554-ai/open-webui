@@ -333,5 +333,9 @@
   {"id": 332, "question": "文体プロファイルの作り方を教えて", "topic": "writing", "mode": "direct"},
   {"id": 333, "question": "このチャットで文章サンプルを追加するには？", "topic": "writing", "mode": "direct"},
   {"id": 334, "question": "文体プロファイルに合うメールを書いて", "topic": null, "mode": "normal"},
-  {"id": 335, "question": "文章サンプルの追加料金について問い合わせる文を作って", "topic": null, "mode": "normal"}
+  {"id": 335, "question": "文章サンプルの追加料金について問い合わせる文を作って", "topic": null, "mode": "normal"},
+  {"id": 336, "question": "このチャットで文章サンプルを変更したら、もう一度分析が必要ですか？", "topic": "writing", "mode": "direct"},
+  {"id": 337, "question": "文体プロファイルの文章サンプルを回答の仕上げに使うには？", "topic": "writing", "mode": "direct"},
+  {"id": 338, "question": "「文章サンプルを変更しました。もう一度分析しますか？」を英訳して", "topic": null, "mode": "normal"},
+  {"id": 339, "question": "文体プロファイルの文章サンプルを回答に使う設定の説明文を書いて", "topic": null, "mode": "normal"}
 ]

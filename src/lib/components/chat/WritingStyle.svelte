@@ -39,19 +39,27 @@
 		name: '',
 		description: '',
 		samples: [''],
-		rules: ''
+		rules: '',
+		useSamples: false
 	});
 	let draft = empty();
 	let editing = false;
 	let existing = false;
 	let original = '';
-	let before: string | undefined;
+	// A saved reminder doesn't require keeping a second copy of the original samples.
+	let analyzed: string[] | undefined;
+	let before: { rules: string; analyzed: string[] | undefined } | undefined;
 	let issue = '';
 	let busy = false;
 	let controller: AbortController | undefined;
 	$: active = profiles.find((profile) => profile.id === selected);
 	$: label = active?.name ?? (selected ? '文体を再選択' : '標準');
 	$: samples = editing ? draft.samples.filter((text) => text.trim()) : [];
+	$: pending =
+		editing &&
+		(analyzed === undefined ||
+			samples.length !== analyzed.length ||
+			samples.some((text, i) => text !== analyzed?.[i]));
 	$: tooLong = draft.samples.findIndex((text) => text.length > LIMITS.sample);
 
 	// Keep Enter, pasted files and drag events away from both chat composers' forms.
@@ -65,6 +73,7 @@
 		controller?.abort();
 		draft = empty();
 		editing = false;
+		analyzed = undefined;
 		before = undefined;
 		original = issue = '';
 		dialog.close();
@@ -81,6 +90,7 @@
 		if (busy || disabled || !sameSession()) return;
 		existing = !!profile;
 		draft = profile ? structuredClone(profile) : { ...empty(), id: uuid() };
+		analyzed = draft.analysisPending ? undefined : draft.samples.filter((text) => text.trim());
 		original = JSON.stringify(draft);
 		before = undefined;
 		issue = '';
@@ -115,7 +125,12 @@
 			if (remove) {
 				next.splice(index, 1);
 			} else {
-				const profile = { ...draft, name: draft.name.trim(), samples };
+				const profile = {
+					...draft,
+					name: draft.name.trim(),
+					samples,
+					analysisPending: samples.length > 0 && pending
+				};
 				if (index < 0) next.push(profile);
 				else next[index] = profile;
 			}
@@ -155,8 +170,9 @@
 			if (!sameSession()) return;
 			if (!result.trim() || result.length > LIMITS.rules)
 				throw Error('分析結果を反映できません。文章を調整して再試行してください。');
-			before = draft.rules;
+			before = { rules: draft.rules, analyzed };
 			draft.rules = result;
+			analyzed = samples;
 			await tick();
 			rulesField?.scrollIntoView({ block: 'nearest' });
 		} catch (e) {
@@ -315,14 +331,41 @@
 								class="my-1 text-xs underline"
 								type="button"
 								on:click={() => {
-									draft.rules = before ?? '';
+									if (!before) return;
+									draft.rules = before.rules;
+									analyzed = before.analyzed;
 									before = undefined;
 								}}>分析前に戻す</button
 							>
 						{/if}
 						<p class="{hint} mt-1">
-							分析結果は編集できます。個人名や不要な指示を除いてから保存してください。サンプルを変更しても特徴は自動で更新されません。
+							分析結果は編集できます。個人名や不要な指示を除いてから保存してください。
 						</p>
+					</section>
+					<section class="space-y-1 border-t border-base-200 pt-3 dark:border-base-700">
+						<label class="flex items-center gap-2 font-medium">
+							<input
+								type="checkbox"
+								class="rounded"
+								checked={draft.useSamples === true}
+								on:change={(event) => (draft.useSamples = event.currentTarget.checked)}
+							/>
+							回答の仕上げに文章サンプルも使う
+						</label>
+						{#if draft.useSamples}
+							<p class="text-xs leading-relaxed text-amber-800 dark:text-amber-300">
+								分析の有無にかかわらず、原文を最大3件（各1600文字まで）参照します。個人名や案件名などが回答に混ざる可能性があります。
+							</p>
+						{:else}
+							<p class={hint}>
+								オフ（推奨）では「文体の特徴」だけで回答を整えます。文章サンプルは分析に使えます。
+							</p>
+							{#if samples.length && !draft.rules.trim()}
+								<p class="text-xs leading-relaxed text-amber-800 dark:text-amber-300">
+									文体の特徴が空のため、このまま保存すると元の回答を表示します。分析するか、特徴を手入力してください。
+								</p>
+							{/if}
+						{/if}
 					</section>
 					<p class={hint}>
 						{encrypted
@@ -368,8 +411,12 @@
 							<span class="min-w-0">
 								<span class="block break-all">{profile.name}</span>
 								<span class="block truncate font-normal {hint}"
-									>{profile.description ? profile.description + ' · ' : ''}{profile.samples
-										.length}件</span
+									>{profile.useSamples && profile.samples.length
+										? 'サンプルも使用'
+										: profile.rules.trim()
+											? '特徴のみ'
+											: '特徴が空のため元の回答を表示'} · {profile.samples
+										.length}件{profile.description ? ' · ' + profile.description : ''}</span
 								>
 							</span>
 						</button>
@@ -411,6 +458,16 @@
 				<button type="button" class={action} on:click={() => controller?.abort()}>分析を停止</button
 				>
 			{:else if editing}
+				{#if pending}
+					<p
+						role="status"
+						class="w-full rounded-lg bg-sky-50 px-3 py-2 text-xs leading-relaxed text-sky-800 dark:bg-sky-400/10 dark:text-sky-200"
+					>
+						文章サンプルを変更しました。{samples.length
+							? '「AIで文体を分析」を押し、結果を確認してから保存すると、変更を特徴に反映できます。'
+							: 'すべて削除しても「文体の特徴」は残ります。内容を確認してください。'}
+					</p>
+				{/if}
 				{#if existing}
 					<button
 						type="button"

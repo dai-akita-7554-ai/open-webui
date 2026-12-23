@@ -6,6 +6,8 @@ export type StyleProfile = {
 	description: string;
 	samples: string[];
 	rules: string;
+	useSamples?: boolean;
+	analysisPending?: boolean;
 };
 
 export const LIMITS = {
@@ -23,7 +25,7 @@ export function validateProfiles(profiles: StyleProfile[]) {
 		throw Error('文体は30件まで保存できます。');
 	const ids = new Set<string>();
 	const names = new Set(['標準']);
-	for (const { id, name, description, samples, rules } of profiles) {
+	for (const { id, name, description, samples, rules, useSamples, analysisPending } of profiles) {
 		if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(id) || ids.has(id))
 			throw Error('文体の識別子が不正です。');
 		ids.add(id);
@@ -36,6 +38,11 @@ export function validateProfiles(profiles: StyleProfile[]) {
 			throw Error('説明は300文字以内で入力してください。');
 		if (typeof rules !== 'string' || rules.length > LIMITS.rules)
 			throw Error('文体の特徴は3000文字以内で入力してください。');
+		if (
+			(useSamples !== undefined && typeof useSamples !== 'boolean') ||
+			(analysisPending !== undefined && typeof analysisPending !== 'boolean')
+		)
+			throw Error('文章サンプルの設定が不正です。');
 		if (
 			!Array.isArray(samples) ||
 			samples.length > LIMITS.samples ||
