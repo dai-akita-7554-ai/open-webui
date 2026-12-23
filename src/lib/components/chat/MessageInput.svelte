@@ -1,6 +1,8 @@
 <script lang="ts">
+	import WritingControls from './WritingControls.svelte';
 	import EsaControl from './EsaControl.svelte';
 	export let esaEnabled = false;
+	export let writing: { selected: string; disabled: boolean; choose: (id: string) => void } | undefined = undefined;
 	import SendButton from './MessageInput/SendButton.svelte';
 	import { getAccessToken } from '$lib/stores/session';
 	import { resolveMachineTarget } from '$lib/apis/machines';
@@ -230,7 +232,7 @@
 	$: isActive =
 		!askUser?.show &&
 		((runIds && runIds.length > 0) ||
-			(history.currentId && history.messages[history.currentId]?.done != true) ||
+			(history.currentId && history.messages[history.currentId]?.role === 'assistant' && history.messages[history.currentId]?.done != true) ||
 			generating);
 	const isActiveStore = writable(false);
 	$: isActiveStore.set(streaming);
@@ -1194,7 +1196,14 @@
 	const isAttachedImage = (file: { type: string; content_type?: string; pendingImage?: boolean }) =>
 		file.pendingImage || file.type === 'image' || isRasterImageContentType(file.content_type);
 
+	function blockStyleAttachment() {
+		if (!writing?.selected) return false;
+		toast.error('添付を使うには文体を「標準」に戻してください。');
+		return true;
+	}
+
 	const uploadFileHandler = async (file, process = true, itemData = {}) => {
+		if (blockStyleAttachment()) return null;
 		if ($_user?.role !== 'admin' && !($_user?.permissions?.chat?.file_upload ?? true)) {
 			toast.error($i18n.t('You do not have permission to upload files.'));
 			return null;
@@ -1395,6 +1404,7 @@
 	};
 
 	const inputFilesHandler = async (inputFiles) => {
+		if (blockStyleAttachment()) return;
 		if (selectedModelIds.includes(visionModel)) {
 			try {
 				inputFiles = await Promise.all(Array.from(inputFiles as File[]).map(normalizeImageFile));
@@ -1595,6 +1605,11 @@
 	const onDrop = async (e: DragEvent) => {
 		if (!isAttachmentDrop(e)) return;
 		e.preventDefault();
+		if (blockStyleAttachment()) {
+			e.stopPropagation();
+			dragged = false;
+			return;
+		}
 		const machineFiles = e.dataTransfer?.getData('application/x-machine-file');
 		if (machineFiles) {
 			e.stopPropagation();
@@ -2572,8 +2587,8 @@
 															navigator.msMaxTouchPoints > 0
 														)}
 													placeholder={placeholder ? placeholder : $i18n.t('Send a Message')}
-													largeTextAsFile={($settings?.largeTextAsFile ?? false) && !shiftKey}
-													autocomplete={$config?.features?.enable_autocomplete_generation &&
+													largeTextAsFile={!writing?.selected && ($settings?.largeTextAsFile ?? false) && !shiftKey}
+													autocomplete={!writing?.selected && $config?.features?.enable_autocomplete_generation &&
 														($settings?.promptAutocomplete ?? false)}
 													generateAutoCompletion={async (text) => {
 														if (selectedModelIds.length === 0 || !selectedModelIds.at(0)) {
@@ -2683,7 +2698,7 @@
 														if (clipboardData && clipboardData.items) {
 															for (const item of clipboardData.items) {
 																if (item.type === 'text/plain') {
-																	if (($settings?.largeTextAsFile ?? false) && !shiftKey) {
+																	if (!writing?.selected && ($settings?.largeTextAsFile ?? false) && !shiftKey) {
 																		const text = clipboardData.getData('text/plain');
 
 																		if (text.length > PASTED_TEXT_CHARACTER_LIMIT) {
@@ -2717,9 +2732,13 @@
 								</div>
 							</div>
 
-							<EsaControl checked={esaEnabled} change={(value) => (esaEnabled = value)} />
+							{#if writing?.selected}
+								<p class="mx-3 text-xs text-base-500">文体指定中は会話の文章だけを使います。検索・ツール・添付は「標準」で使えます。</p>
+							{:else}
+								<EsaControl checked={esaEnabled} change={(value) => (esaEnabled = value)} />
+							{/if}
 							<div class=" flex justify-between mt-0.5 mb-2 mx-0.5 max-w-full" dir="ltr">
-								<div class="ms-1 self-end flex items-center">
+								<div class="ms-1 self-end flex items-center" class:hidden={!!writing?.selected}>
 									<InputMenu
 										bind:show={showInputMenu}
 										bind:tab={inputMenuTab}
@@ -2900,6 +2919,7 @@
 
 								<div
 									use:fitControlLabels
+									class:hidden={!!writing?.selected}
 									class="flex flex-1 items-center min-w-0 overflow-x-auto scrollbar-none"
 								>
 									{#if selectedModelIds.length === 1 && ($models ?? []).find((m) => m.id === selectedModelIds[0])?.has_user_valves && ($_user?.role === 'admin' || ($_user?.permissions?.chat?.valves ?? true))}
@@ -3153,7 +3173,12 @@
 									</div>
 								</div>
 
-								<div class="self-end flex space-x-1 me-1 min-w-0 gap-[0.03125rem]">
+								<div class="self-end flex space-x-1 me-1 min-w-0 gap-[0.03125rem]" class:ms-auto={!!writing?.selected}>
+									{#if writing && $_user}
+										{#key $_user.id}
+											<WritingControls {...writing} context={{owner: $_user.id, model: selectedModelIds.length === 1 ? selectedModelIds[0] : ''}} />
+										{/key}
+									{/if}
 									{#if $models !== null && !($models.length === 1 && $models[0].id === visionModel)}
 										<div class="flex min-w-0 max-w-[10rem] items-center sm:max-w-[13rem]">
 											<ModelSelector
@@ -3179,6 +3204,7 @@
 										<div class=" flex items-center">
 											<Tooltip content={$i18n.t('Stop')}>
 												<button
+													type="button"
 													aria-label={$i18n.t('Stop')}
 													class="bg-base-0 hover:bg-base-100 text-base-800 dark:bg-base-700 dark:text-base-0 dark:hover:bg-base-800 transition rounded-full p-[0.3125rem]"
 													on:click={(e) => {

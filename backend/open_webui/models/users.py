@@ -961,8 +961,9 @@ class UsersTable:
             from open_webui.models.access_grants import AccessGrant
 
             await session.execute(delete(AccessGrant).filter_by(principal_type='user', principal_id=id))
-            from open_webui.models.vault import VaultKey, VaultRecord
+            from open_webui.models.vault import VaultKey, VaultRecord, WritingStyles
 
+            await session.execute(delete(WritingStyles).where(WritingStyles.user_id == id))
             await session.execute(delete(VaultRecord).where(VaultRecord.user_id == id))
             await session.execute(delete(VaultKey).where(VaultKey.user_id == id))
             from open_webui.models.tasks import Task

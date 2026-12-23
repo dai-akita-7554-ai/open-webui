@@ -1,4 +1,6 @@
 <script lang="ts">
+	import WritingControls from '../chat/WritingControls.svelte';
+	import { writeDraft } from '$lib/writing/inference';
 	import ServerStatus from '../common/ServerStatus.svelte';
 	import { createEventDispatcher, getContext, onMount, onDestroy, tick } from 'svelte';
 	import { getModels } from '$lib/apis';
@@ -116,7 +118,7 @@
 		esaEnabled?: boolean;
 		vaultDocuments?: string[];
 		title?: string;
-		chat: { history: History; title?: string; models?: string[] };
+		chat: { writingId?: string; history: History; title?: string; models?: string[] };
 	};
 	let draft = '';
 	let editing: ChatMessage | undefined;
@@ -145,6 +147,10 @@
 	}
 
 	function addEntry(entry: Entry) {
+		if (documentData?.chat.writingId) {
+			toast.error('添付を使うには文体を「標準」に戻してください。');
+			return;
+		}
 		checkCount([...attached, entry].filter((e) => imageName(e.label)).length);
 		attached = [...attached, entry];
 	}
@@ -173,6 +179,10 @@
 		document.getElementById('search-input')?.focus();
 	}
 	function attachMany(list: FileList | null) {
+		if (documentData?.chat.writingId) {
+			toast.error('添付を使うには文体を「標準」に戻してください。');
+			return;
+		}
 		const items = Array.from(list ?? []);
 		if (items.length)
 			void run(async () => {
@@ -408,7 +418,9 @@
 			python: pythonCode,
 			timestamp: Math.floor(Date.now() / 1000),
 			parentId,
-			...(role === 'user' ? { pythonMode, urls: webUrls } : {}),
+			...(role === 'user' && !data.chat.writingId ? { pythonMode, urls: webUrls } : {}),
+			...(role === 'assistant' && (original ? original.writingDraft : data.chat.writingId && !pythonCode)
+				? { writingDraft: true } : {}),
 			...(original ? { model: original.model, localImage: original.localImage } : {}),
 			childrenIds: [],
 			files: original?.files ?? references.map((e) => ({ id: e.id, name: e.label }))
@@ -440,6 +452,20 @@
 		};
 		entries = [current, ...entries.filter((e) => e.id !== current.id || e.kind !== 'chat')];
 	}
+	function chooseWriting(id: string) {
+		if (id && (webUrls.trim() || attached.length)) {
+			toast.error('文体を選ぶ前に、添付と取得するURLを外してください。');
+			return;
+		}
+		void run(async () => {
+			toolsOpen = false;
+			const data = structuredClone(documentData);
+			data.chat.writingId = id;
+			if (current.revision) await persist(data);
+			else documentData = data;
+		});
+	}
+
 	async function webSetting(enabled: boolean) {
 		web = { enabled, remember: false };
 		if (current.revision) await persist(structuredClone(documentData));
@@ -568,6 +594,23 @@
 			editParent = undefined;
 			webUrls = draft = '';
 			attached = [];
+		}
+		const style = documentData.chat.writingId;
+		if (style) {
+			if (inputs.length || webUrls.trim() || question.length > 32000)
+				throw Error('文体指定では添付とURL取得を外し、文章を32000文字以内で送信してください。');
+			await saveQuestion();
+			const target = retry?.id ?? documentData.chat.history.currentId;
+			answerId = crypto.randomUUID();
+			generating = canStop = true;
+			await scroll();
+			const result = await writeDraft(
+				{ owner: session.owner, model, session }, style,
+				[...previous, { role: 'user', content: question }], answerId, task.signal
+			);
+			task.signal.throwIfAborted();
+			await saveAnswer(result, target);
+			return;
 		}
 		// Only signal presence. Keep names and file contents out of guide classification.
 		const hasAttachments = inputs.length > 0;
@@ -787,6 +830,10 @@
 			stopped = true;
 			return;
 		}
+		await saveAnswer(answer, target);
+	}
+
+	async function saveAnswer(answer: string, target: string | null) {
 		canStop = generating = false;
 		try {
 			await append('assistant', answer, [], undefined, undefined, target);
@@ -1231,7 +1278,7 @@
 								<button class="text-xs underline" on:click={() => (focusId = '')}
 									>{$i18n.t('Close')}</button
 								>
-							{:else if !mine}
+							{:else if !mine && !message.writingDraft}
 								<Answer
 									id={message.id}
 									content={text}
@@ -1469,68 +1516,78 @@
 						}}
 					/>
 				{/key}
-				<EsaControl
-					checked={esaEnabled}
-					disabled={busy}
-					change={(value) =>
-						run(async () => {
-							esaEnabled = value;
-							if (current.revision) await persist(structuredClone(documentData));
-						})}
-				/>
-				<div class="flex items-center gap-1.5">
-					<input
-						class="hidden"
-						type="file"
-						multiple
-						bind:this={filePicker}
+				{#if documentData?.chat.writingId}
+					<p class="mx-2 text-xs text-base-500">会話の文章だけを使います。検索・ツール・添付は「標準」で使えます。</p>
+				{:else}
+					<EsaControl
+						checked={esaEnabled}
 						disabled={busy}
-						on:change={(event) => {
-							attachMany(event.currentTarget.files);
-							event.currentTarget.value = '';
-						}}
+						change={(value) =>
+							run(async () => {
+								esaEnabled = value;
+								if (current.revision) await persist(structuredClone(documentData));
+							})}
 					/>
-					<button
-						type="button"
-						class={icon}
-						aria-label={$i18n.t('vault.attach')}
-						title={$i18n.t('vault.attach')}
-						disabled={busy}
-						on:click={() => filePicker.click()}><Plus className="size-5" /></button
-					>
-					<ImagePicker disabled={busy} pick={attachMany} />
-					{#if localImages}
-						<LocalImageButton disabled={busy || !!editing || !limits || !model} open={() => imageDialog.open()} />
-					{/if}
-					<button
-						type="button"
-						disabled={busy}
-						class="flex items-center gap-1.5 rounded-full p-1.5 text-xs {web.enabled
-							? 'text-blue-600 dark:text-blue-300 bg-blue-50 dark:bg-blue-900/40'
-							: 'text-base-500'}"
-						aria-label={$i18n.t('vault.webWithPages')}
-						title={$i18n.t('vault.webWithPages')}
-						aria-pressed={web.enabled}
-						on:click={() => run(() => webSetting(!web.enabled))}
-					>
-						<GlobeAlt className="size-4" />{#if web.enabled}<span class="hidden sm:inline"
-								>{$i18n.t('vault.web')}</span
-							>{/if}
-					</button>
-					{#if pythonMode || selection.length || webUrls.trim()}
+				{/if}
+				<div class="flex items-center gap-1.5">
+					{#if !documentData?.chat.writingId}
+						<input
+							class="hidden"
+							type="file"
+							multiple
+							bind:this={filePicker}
+							disabled={busy}
+							on:change={(event) => {
+								attachMany(event.currentTarget.files);
+								event.currentTarget.value = '';
+							}}
+						/>
 						<button
-							class="min-w-0 truncate text-xs text-blue-600 dark:text-blue-300"
 							type="button"
-							on:click={() => (toolsOpen = true)}
+							class={icon}
+							aria-label={$i18n.t('vault.attach')}
+							title={$i18n.t('vault.attach')}
+							disabled={busy}
+							on:click={() => filePicker.click()}><Plus className="size-5" /></button
 						>
-							{[
-								pythonMode ? 'Python' : '',
-								selection.length ? $i18n.t('vault.knowledge') + ' ' + selection.length : '',
-								webUrls.trim() ? 'URL' : ''
-							]
-								.filter(Boolean)
-								.join(' · ')}
+						<ImagePicker disabled={busy} pick={attachMany} />
+						{#if localImages}
+							<LocalImageButton disabled={busy || !!editing || !limits || !model} open={() => imageDialog.open()} />
+						{/if}
+						<button
+							type="button"
+							disabled={busy}
+							class="flex items-center gap-1.5 rounded-full p-1.5 text-xs {web.enabled
+								? 'text-blue-600 dark:text-blue-300 bg-blue-50 dark:bg-blue-900/40'
+								: 'text-base-500'}"
+							aria-label={$i18n.t('vault.webWithPages')}
+							title={$i18n.t('vault.webWithPages')}
+							aria-pressed={web.enabled}
+							on:click={() => run(() => webSetting(!web.enabled))}
+						>
+							<GlobeAlt className="size-4" />{#if web.enabled}<span class="hidden sm:inline"
+									>{$i18n.t('vault.web')}</span
+								>{/if}
 						</button>
+						{#if pythonMode || selection.length || webUrls.trim()}
+							<button
+								class="min-w-0 truncate text-xs text-blue-600 dark:text-blue-300"
+								type="button"
+								on:click={() => (toolsOpen = true)}
+							>
+								{[
+									pythonMode ? 'Python' : '',
+									selection.length ? $i18n.t('vault.knowledge') + ' ' + selection.length : '',
+									webUrls.trim() ? 'URL' : ''
+								]
+									.filter(Boolean)
+									.join(' · ')}
+							</button>
+						{/if}
+					{/if}
+					{#if documentData && !($user?.role !== 'admin' && $user?.permissions?.chat?.temporary && $user?.permissions?.chat?.temporary_enforced)}
+						<WritingControls context={{owner: session.owner, model, session}}
+							selected={documentData.chat.writingId ?? ''} choose={chooseWriting} disabled={busy} />
 					{/if}
 					{#if models.length > 1}
 						<fieldset
@@ -1552,7 +1609,7 @@
 						aria-label={$i18n.t('Tools')}
 						aria-expanded={toolsOpen}
 						aria-controls="vault-tools"
-						disabled={busy}
+						disabled={busy || !!documentData?.chat.writingId}
 						on:click={() => (toolsOpen = !toolsOpen)}
 						><AdjustmentsHorizontal className="size-5" /></button
 					>

@@ -27,6 +27,14 @@ from sqlalchemy import JSON, BigInteger, Boolean, Column, ForeignKey, Integer, S
 from sqlalchemy.ext.asyncio import AsyncSession
 
 
+class WritingStyles(Base):
+    # Keep samples out of user settings, shared chats and all search indexes.
+    __tablename__ = 'writing_styles'
+    user_id = Column(String, ForeignKey('user.id', ondelete='CASCADE'), primary_key=True)
+    revision = Column(Integer, nullable=False)
+    payload = Column(Text, nullable=False)
+
+
 class VaultKey(Base):
     __tablename__ = 'vault_key'
     user_id = Column(String, ForeignKey('user.id', ondelete='CASCADE'), primary_key=True)
@@ -111,15 +119,22 @@ async def legacy_list(db, uid):
     for kind, table in [('chat', Chat), ('file', File)]:
         ids = await db.scalars(select(table.id).filter_by(user_id=uid).order_by(table.id))
         items.extend({'kind': kind, 'id': key} for key in ids)
+    if await db.scalar(select(WritingStyles.revision).filter_by(user_id=uid)):
+        items.append({'kind': 'styles', 'id': 'book'})
     return items
 
 
 async def legacy_snapshot(db, uid, kind, item_id):
-    table = Chat if kind == 'chat' else File
-    row = await db.scalar(select(table).filter_by(id=item_id, user_id=uid).with_for_update())
+    if kind == 'styles':
+        row = await db.get(WritingStyles, uid, with_for_update=True) if item_id == 'book' else None
+    else:
+        table = Chat if kind == 'chat' else File
+        row = await db.scalar(select(table).filter_by(id=item_id, user_id=uid).with_for_update())
     if not row:
         raise HTTPException(404, 'Source missing')
-    if kind == 'chat':
+    if kind == 'styles':
+        value = json.loads(row.payload)
+    elif kind == 'chat':
         hydrated = await Chats._with_history(row, db)
         Chats._repair_chat_current_id(hydrated.chat)
         value = hydrated.model_dump()

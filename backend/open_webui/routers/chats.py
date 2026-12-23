@@ -203,7 +203,7 @@ async def shared_chat_response(chat, user=None, db=None):
     data = (await chat_response(chat, db=db)).model_dump()
     if user is None or chat.user_id != user.id:
         data['variables'] = {}
-        for key in ('params', 'tool_servers', 'tool_ids', 'filter_ids', 'variables'):
+        for key in ('params', 'tool_servers', 'tool_ids', 'filter_ids', 'variables', 'writingId'):
             data['chat'].pop(key, None)
         if data['chat'].get('files'):
             # The owner set these, but replies open them with the replier's access.

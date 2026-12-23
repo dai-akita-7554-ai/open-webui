@@ -20,6 +20,7 @@ import httpx
 from playwright.sync_api import expect, sync_playwright
 
 from check_local_images import mock_local_images
+from check_writing import check_writing, check_writing_migration, setup_vault, writing_response
 
 # Hold two streams past their response headers, then admit the third.
 started = [threading.Event() for _ in range(3)]
@@ -158,6 +159,7 @@ class ModelHandler(BaseHTTPRequestHandler):
                 text = '{"action":"search_web","query":"should_never_send"}'
         elif 'Decide whether this request needs fresh public web evidence' in prompt:
             text = 'YES'
+        text = writing_response(payload) or text
         result = {'model': MODEL, 'id': 'test', 'created': int(time.time())}
         self.send_response(200)
         if payload.get('stream'):
@@ -290,6 +292,7 @@ def staging_server(stage):
                         raise RuntimeError('Staging version mismatch')
                     check_assets(client, stage)
                     assert client.get('/api/v1/vault/esa/status').status_code in (401, 403)
+                    assert client.post('/api/v1/vault/styles', json={}).status_code in (401, 403)
                     assert client.get('/api/v1/system-load').status_code in (401, 403)
                     features = client.get('/api/config').raise_for_status().json()['features']
                     assert features['bbs'] and features['browser_session_idle_timeout'] == -1
@@ -1034,7 +1037,7 @@ def test_esa(page, field, encrypted):
     print('PASS: esa, Web consent and citations', encrypted, flush=True)
 
 
-def check_local_answer(messages, encrypted):
+def replay_local_answer(messages):
     """Replay the synthetic offline turn only. No production WebUI, proxy or tool execution."""
     with httpx.Client(base_url='http://127.0.0.1:18081', trust_env=False, timeout=90) as client:
         metrics = client.get('/metrics').raise_for_status().text
@@ -1057,7 +1060,7 @@ def check_local_answer(messages, encrypted):
         or re.search(r'search_web|fetch_url|<tool_call>|^(```|\{)', answer, re.I)
     ):
         raise AssertionError('Expected a complete Japanese answer without a search command')
-    print('PASS: real local model, search declined, encrypted =', encrypted, flush=True)
+    return answer
 
 
 def check_consent_rounds(page, terms, calls):
@@ -1136,7 +1139,8 @@ def test_web_offer(page, field, encrypted, url):
     messages = check_web_answer('Web検索がオフ')
     assert calls == []
     if os.environ.get('LAN_CHAT_REAL_MODEL_CHECK') == '1':
-        check_local_answer(messages, encrypted)
+        replay_local_answer(messages)
+        print('PASS: real local model, search declined, encrypted =', encrypted, flush=True)
     send('このお店の営業時間は？ DEMO_ONCE')
     choose('今回だけ検索する')
     expect(terms).to_contain_text('public fixture')
@@ -1213,6 +1217,11 @@ def exercise(browser, url, admin, bbs_admin, encrypted):
     user, credentials = create_user(url, admin, name, encrypted)
     with httpx.Client(base_url=url, trust_env=False, headers={'Authorization': 'Bearer ' + user['token']}) as client:
         assert client.get('/api/v1/vault/limits/schema').status_code in (401, 403)
+        styles = '/api/v1/vault/styles'
+        assert client.put(styles, json=dict(owner='other', revision=0, payload=None)).status_code == 403
+        assert client.post(styles, json=dict(proof='0' * 64)).status_code == 403
+        request = dict(model=MODEL, owner='other', samples=['見本'])
+        assert client.post('/api/v1/vault/writing/analyze', json=request).status_code == 403
         assert client.post('/api/v1/vault/esa/sync').status_code == 403
         assert client.post('/api/v1/vault/esa/search', json=dict(proof='0' * 64, question='test')).status_code == 403
         assert 'error' not in client.get('/api/v1/vault/esa/status').raise_for_status().json()
@@ -1230,13 +1239,7 @@ def exercise(browser, url, admin, bbs_admin, encrypted):
     page.add_init_script("if(window===top){localStorage.locale='ja-JP';localStorage.sidebar='true';}")
     browser_login(page, url, credentials)
     if encrypted:
-        secret = secrets.token_urlsafe(25)
-        for i in range(2):
-            page.locator('form input[type=password]').nth(i).fill(secret)
-        page.locator('form button[type=submit]').click()
-        page.get_by_test_id('recovery-key').wait_for()
-        page.locator('form input[type=checkbox]').check()
-        page.locator('form button[type=submit]').click()
+        secret = setup_vault(page)
     field = page.locator('main #chat-input:enabled' if encrypted else '#chat-input').first
     field.wait_for()
     page.wait_for_timeout(1200)
@@ -1351,6 +1354,7 @@ def exercise(browser, url, admin, bbs_admin, encrypted):
         expect(page.locator('[data-role=assistant]').last).to_contain_text(MARKER)
     test_esa(page, field, encrypted)
     test_web_offer(page, field, encrypted, url)
+    check_writing(page, url, field, encrypted, replay_local_answer)
     if encrypted:
         page.get_by_role('button', name='ロック', exact=True).click()
         page.locator('form input[type=password]').fill(secret)
@@ -1406,6 +1410,15 @@ if __name__ == '__main__':
                     for encrypted in (False, True):
                         exercise(browser, url, admin, bbs_admin, encrypted)
                     bbs_admin.post(root + '/logout', json={}).raise_for_status()
+                migration, login = create_user(url, admin, 'profilemigration', False)
+                page = browser.new_page(locale='ja-JP', service_workers='block')
+                page.route(
+                    '**/*', lambda route: route.continue_() if route.request.url.startswith(url + '/') else route.abort()
+                )
+                page.add_init_script("if(window===top){localStorage.locale='ja-JP';}")
+                browser_login(page, url, login)
+                check_writing_migration(page, url, migration['id'])
+                page.context.close()
                 test_bbs_login_link(browser, url)
                 test_makai_admin(browser, url, credentials)
                 test_bbs_admin_entry(browser, url, credentials)

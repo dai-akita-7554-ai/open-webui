@@ -12,6 +12,7 @@ export type ChatMessage = {
 	timestamp?: number;
 	python?: string;
 	pythonMode?: boolean;
+	writingDraft?: boolean;
 	localImage?: ImageOptions;
 	urls?: string;
 	research?: { queries: string[]; sources: Source[]; esaAnswer?: string; esaSummary?: string };

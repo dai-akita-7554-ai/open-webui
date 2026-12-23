@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { writeDraft } from '$lib/writing/inference';
 	import { maxImages, visionModel } from '$lib/utils/lanVision';
 	import { captureSession, getAccessToken, clearAccessToken } from '$lib/stores/session';
 	import { getMachines } from '$lib/apis/machines';
@@ -594,6 +595,21 @@
 		return { sources };
 	}
 	let esaEnabled = false;
+	let writingId = '';
+	let writingTask: AbortController | undefined;
+
+	function chooseWriting(id: string) {
+		if (isShared || writingTask) return;
+		if (id && files.length) {
+			toast.error('文体を選ぶ前に添付を外してください。');
+			return;
+		}
+		writingId = id;
+	}
+
+	$: writing = $user && !isShared && !isTemporaryEnforced() && !($selectedFolder && !$chatId)
+		? { selected: writingId, choose: chooseWriting, disabled: !!(loading || streaming || processing || writingTask) }
+		: undefined;
 	let codeInterpreterEnabled = false;
 	let webSearchActive = false;
 	let showWebSearchConfirm = false;
@@ -1237,7 +1253,7 @@
 	}
 
 	let saveControlsTimer;
-	$: if (!loading && !$temporaryChat && $chatId && (chatFiles || esaEnabled)) {
+	$: if (!loading && !$temporaryChat && $chatId && (chatFiles || esaEnabled || writingId)) {
 		clearTimeout(saveControlsTimer);
 		saveControlsTimer = setTimeout(saveControls, 400);
 	}
@@ -1250,7 +1266,7 @@
 	};
 	onDestroy(() => chatLoadController.abort());
 	const cacheOpenChat = () => {
-		if (loading || generating || runIds?.length || $temporaryChat || chat?.id !== $chatId) return;
+		if (loading || generating || writingTask || runIds?.length || $temporaryChat || chat?.id !== $chatId) return;
 		cacheChat({
 			...chat,
 			variables: chatVariables,
@@ -1261,6 +1277,7 @@
 			current_message_id: history.currentId,
 			chat: {
 				...chat.chat,
+				writingId,
 				title: $chatTitle,
 				history,
 				params,
@@ -1304,6 +1321,7 @@
 		selectedToolIds = [];
 		selectedSkillIds = [];
 		selectedFilterIds = [];
+		writingId = '';
 		esaEnabled = false;
 		resetGuided();
 		webSearchEnabled = false;
@@ -1352,6 +1370,7 @@
 		selectedToolIds = [];
 		selectedSkillIds = [];
 		selectedFilterIds = [];
+		writingId = '';
 		esaEnabled = false;
 		resetGuided();
 		webSearchEnabled = false;
@@ -3559,6 +3578,7 @@
 		bridge?.end();
 		console.log('initNewChat');
 		resetGuided();
+		writingId = '';
 		esaEnabled = false;
 		resetWebSearchConfirmation();
 
@@ -3922,6 +3942,8 @@
 
 			const chatContent = chat.chat;
 			esaEnabled = chatContent?.esaEnabled === true;
+			writingId = chat.user_id === $user?.id && typeof chatContent?.writingId === 'string'
+				? chatContent.writingId : '';
 			chatVariables = chat?.variables ?? {};
 
 			if (chatContent) {
@@ -4277,6 +4299,7 @@
 	// The backend queues messages sent to your own saved chat while a reply runs; the reply ends at its next
 	// step and they are answered next. Files on a machine stay in this browser's queue.
 	const usesBackendQueue = (messageFiles: any[] = []) =>
+		!writingId &&
 		($settings?.enableMessageQueue ?? true) &&
 		!$temporaryChat &&
 		!!$chatId &&
@@ -5314,6 +5337,10 @@
 				return { status: 'rejected' };
 			}
 		}
+		if (writingId && (writingTask || streaming || bridgeRequest || files.length || selectedModelIds.length !== 1 || userPrompt.length > 32000)) {
+			toast.error('文体指定ではローカルモデルを1つ選び、添付なしの文章を32000文字以内で1件ずつ送信してください。');
+			return { status: 'rejected' };
+		}
 		if (processing === 'uploading') return { status: 'deferred' };
 		if ($models === null) return { status: 'deferred' };
 		emitTyping(false);
@@ -5429,6 +5456,7 @@
 			$selectedFolder && !$chatId && !bridgeRequest && !($voiceCall && callMode === 'current');
 		if (
 			!openingFolderTab &&
+			!writingId &&
 			$config?.features?.enable_web_search_confirmation &&
 			searchIntent(userPrompt ?? '') !== 'never' &&
 			webSearchActive &&
@@ -5529,6 +5557,65 @@
 		($models ?? []).find((model) => model.id === id) ??
 		(id.startsWith('agent:') ? { id, name: modelNameFromId(id) } : undefined);
 
+	// A style turn never enters the search planner, agent queue or background title tasks.
+	async function sendWriting(parentId: string, modelIds: string[], turns: any[], prefix = '') {
+		const parent = history.messages[parentId];
+		const model = getModel(modelIds[0]);
+		if (!$user || !model || modelIds.length !== 1 || parent?.files?.length || isShared || writingTask) {
+			toast.error('文体指定では添付を外し、ローカルモデルを1つ選んでください。');
+			return { status: 'rejected' as const };
+		}
+		const context = { model: model.id, owner: $user.id };
+		const style = writingId;
+		const source = history;
+		const previous = history.currentId;
+		const id = uuidv4();
+		const sameSession = captureSession();
+		const task = new AbortController();
+		writingTask = task;
+		const signal = AbortSignal.any([chatLoadController.signal, task.signal]);
+		let target = $chatId;
+		const active = () => !signal.aborted && sameSession() && source === history && target === $chatId;
+		try {
+			if (!target) target = await initChatHandler(source, parent.content.slice(0, 50));
+			else if (!$temporaryChat) {
+				await updateChatById(getAccessToken(), target, { history: source, writingId: style });
+			}
+			if (!target || !active()) return { status: 'rejected' as const };
+			const reply = {
+				id, parentId, role: 'assistant', childrenIds: [], content: '', done: false, writingDraft: true,
+				user_id: context.owner, model: model.id, modelName: model.name ?? model.id,
+				modelIdx: 0, timestamp: Math.floor(Date.now() / 1000)
+			};
+			parent.childrenIds = [...(parent.childrenIds ?? []), id];
+			history.messages[id] = reply;
+			history.currentId = id;
+			getMessageStream(target, id);
+			await tick();
+			scrollToBottom();
+			const content = await writeDraft(context, style, turns, id, signal);
+			if (!active()) return { status: 'rejected' as const };
+			history.messages[id] = { ...reply, content: prefix + content, done: true };
+			if (!$temporaryChat) {
+				const saved = await updateChatById(getAccessToken(), target, { history, writingId: style });
+				if (active()) chat = saved;
+			}
+			scrollToBottom();
+			return { status: 'submitted' as const, chatId: target, userMessageId: parentId, assistantMessageId: id, runIds: [] };
+		} catch (e) {
+			if (!signal.aborted && sameSession()) toast.error(e instanceof Error ? e.message : '文体指定の回答を保存できませんでした。');
+			return { status: 'rejected' as const };
+		} finally {
+			if (writingTask === task) writingTask = undefined;
+			delete messageStreams[id];
+			if (history === source && history.messages[id]?.done === false) {
+				parent.childrenIds = parent.childrenIds.filter((child: string) => child !== id);
+				delete history.messages[id];
+				if (history.currentId === id) history.currentId = previous;
+			}
+		}
+	}
+
 	const sendMessage = async (
 		_history,
 		parentId: string,
@@ -5579,6 +5666,11 @@
 		}
 		const selectedModelIds = modelId ? [modelId] : selectedModels;
 		const signal = chatLoadController.signal;
+		if (writingId) {
+			const turns = messages?.length ? [...messages] : createMessagesList(_history, parentId);
+			if (regenerationPrompt) turns.push({ role: 'user', content: regenerationPrompt });
+			return sendWriting(parentId, selectedModelIds, turns);
+		}
 		let webTurn: WebDecision | null = {};
 		try {
 			processing = 'uploading';
@@ -6163,6 +6255,10 @@
 	};
 
 	const stopResponse = async (processQueue = true, messageId = history.currentId) => {
+		if (writingTask) {
+			writingTask.abort();
+			return;
+		}
 		const responseMessage = messageId ? history.messages[messageId] : null;
 		if (responseMessage && (responseMessage.user_id ?? chat?.user_id ?? $user?.id) !== $user?.id)
 			return;
@@ -6307,7 +6403,7 @@
 		scrollToBottom();
 	}
 
-	const regenerateResponse = async (message, suggestionPrompt = null) => {
+	const regenerateResponse = async (message, suggestionPrompt: string | null = null) => {
 		console.log('regenerateResponse');
 
 		if (history.currentId) {
@@ -6353,6 +6449,11 @@
 	};
 
 	const continueResponse = async (message) => {
+		if (writingId) {
+			const turns = createMessagesList(history, message.id);
+			turns.push({ role: 'user', content: '直前の文章の続きを書いてください。続きの部分だけを返してください。' });
+			return sendWriting(message.parentId, selectedModels, turns, message.content + '\n');
+		}
 		if (history.messages[message.parentId]?.localImage) return regenerateResponse(message);
 		console.log('continueResponse');
 		const _chatId = JSON.parse(JSON.stringify($chatId));
@@ -6464,6 +6565,7 @@
 					params: params,
 					history: history,
 					files: chatFiles,
+					writingId,
 					esaEnabled,
 					messages: messages,
 					timestamp: Date.now()
@@ -6524,6 +6626,7 @@
 				getAccessToken(),
 				{
 					id: _chatId,
+					writingId,
 					esaEnabled,
 					title: draftTitle || imageTitle || $i18n.t('New Chat'),
 					...(parentChatId && { originalChatId: parentChatId, branchPointMessageId }),
@@ -6616,13 +6719,14 @@
 		if (
 			!models &&
 			esaEnabled === (chat.chat?.esaEnabled === true) &&
+			writingId === (chat.chat?.writingId ?? '') &&
 			equal(chatFiles, chat.chat?.files ?? [])
 		)
 			return;
 		const id = $chatId;
 
 		const res = await updateChatById(getAccessToken(), id, {
-			...(!isShared ? { files: chatFiles, esaEnabled } : {}),
+			...(!isShared ? { files: chatFiles, esaEnabled, writingId } : {}),
 			...(models ? { models } : {})
 		}).catch((err) => {
 			console.error('[controls autosave]', err);
@@ -7362,6 +7466,7 @@
 										bind:codeInterpreterEnabled
 										{pendingOAuthTools}
 										{oauthRedirectHandler}
+										{writing}
 										bind:esaEnabled
 										bind:webSearchEnabled
 										bind:atSelectedModel
@@ -7497,6 +7602,7 @@
 										bind:codeInterpreterEnabled
 										{pendingOAuthTools}
 										{oauthRedirectHandler}
+										{writing}
 										bind:esaEnabled
 										bind:webSearchEnabled
 										bind:atSelectedModel
@@ -7589,6 +7695,7 @@
 									bind:videoGenerationEnabled
 									bind:selectedVideoModelId
 									bind:codeInterpreterEnabled
+									{writing}
 									bind:esaEnabled
 									bind:webSearchEnabled
 									bind:atSelectedModel

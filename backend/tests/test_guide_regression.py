@@ -90,6 +90,16 @@ class AnswerTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn('「環境設定」→「入力」', await self.answer('このチャットで改行するには？'))
             self.assertIn('「設定」→「プロフィール」', await self.answer('操作ガイド プロフィールとログインパスワード'))
 
+    async def test_writing_profiles(self):
+        for encrypted in (False, True):
+            self.user.encrypted_storage = encrypted
+            text = await self.answer('文体プロファイルの作り方を教えて')
+            for word in ('文章を追加', 'ファイルから追加', '手動', '最大3件', '2 MB', '標準', '元に戻せません'):
+                self.assertIn(word, text)
+            self.assertIn('ブラウザーで暗号化' if encrypted else '通常保存', text)
+        self.permissions['chat'].update(temporary=True, temporary_enforced=True)
+        self.assertIn('利用できません', await self.answer('文体を選ぶには？'))
+
     async def test_system_load(self):
         for self.user.encrypted_storage in (False, True):
             text = await self.answer('このチャットのサーバー負荷の見方を教えて')

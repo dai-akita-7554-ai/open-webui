@@ -158,7 +158,8 @@ export async function migrate(session: Unlock, progress: (done: number, total: n
 				proof
 			});
 			const { value, source_hash } = source;
-			const label = ref.kind === 'chat' ? value.title : value.filename;
+			const label =
+				ref.kind === 'styles' ? 'styles' : ref.kind === 'chat' ? value.title : value.filename;
 			if (staged?.source_hash !== source_hash) {
 				revision = (await saveRecord(session, ref, revision, label, value, source_hash)).revision;
 			}

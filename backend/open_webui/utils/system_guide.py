@@ -59,7 +59,7 @@ SHORT = re.compile(
     r'^(?:ロックすると(?:会話|チャット|履歴)|改行(?:方法|するには)|送信キー|誤送信|チャット(?:履歴|の検索|を削除)|新しいチャット|'
     r'右上の鍵|ユーザー(?:を|の)承認|新規登録|承認待ち|ログインできない|暗号化パスフレーズ|'
     r'復旧キー|パスフレーズを忘|添付(?:ファイル)?の(?:上限|サイズ|扱い|形式)|'
-    r'ナレッジの登録|web検索の(?:方法|設定)|ctrl\+?enter|encryptmyaccount)'
+    r'文体プロファイル|文体を選|文体を登録|文章サンプルの追加|ナレッジの登録|web検索の(?:方法|設定)|ctrl\+?enter|encryptmyaccount)'
 )
 LOCK = re.compile(r'(?<![ァ-ヶ])ロック|鍵(?:の)?(?:マーク|アイコン)|南京錠|右上の鍵')
 CONTROL = re.compile(
@@ -246,6 +246,7 @@ async def articles(user, topics):
     files = allowed('chat', 'file_upload')
     installed = local_images.available_to(user) if 'local_image' in topics else []
     features = {
+        'writing': admin or not (allowed('chat', 'temporary') and allowed('chat', 'temporary_enforced')),
         'local_image': bool(installed) and files and allowed('features', 'image_generation'),
         'esa': esa_store.enabled(),
         'files': files,
@@ -255,6 +256,7 @@ async def articles(user, topics):
         'knowledge': files if vault else allowed('workspace', 'knowledge'),
     }
     names = {
+        'writing': '文体プロファイル',
         'local_image': '画像生成',
         'esa': 'esa検索',
         'files': 'ファイル添付',
@@ -266,6 +268,10 @@ async def articles(user, topics):
     default_keys = (cfg['ui.default_interface_settings'] or {}).get('ctrlEnterToSend', False)
     keys = (getattr(user.settings, 'ui', None) or {}).get('ctrlEnterToSend')
     values.update(
+        writing_storage=(
+            '見本と特徴はブラウザーで暗号化して保存します。'
+            if vault else '見本と特徴は通常保存です。保存データにアクセスできる管理者は読めます。'
+        ),
         mode=mode,
         role=role,
         image_choices='、'.join(

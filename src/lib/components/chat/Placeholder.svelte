@@ -67,7 +67,7 @@
 	export let placeholder = '';
 	export let selectedMachineId: Pick<Writable<string | null>, 'subscribe' | 'set'>;
 	export let machineSkills: Writable<any[]>;
-	export let messageInput = null;
+	export let messageInput: MessageInput | undefined = undefined;
 	export let autofocus = true;
 
 	export let selectedToolIds = [];
@@ -84,6 +84,7 @@
 	export let selectedVideoModelId = '';
 	export let codeInterpreterEnabled = false;
 	export let esaEnabled = false;
+	export let writing: { selected: string; disabled: boolean; choose: (id: string) => void } | undefined = undefined;
 	export let webSearchEnabled = false;
 	export let toolApprovalMode = 'full';
 	export let onToolApprovalModeChange: Function = () => {};
@@ -204,6 +205,7 @@
 		bind:videoGenerationEnabled
 		bind:selectedVideoModelId
 		bind:codeInterpreterEnabled
+		{writing}
 		bind:esaEnabled
 		bind:webSearchEnabled
 		bind:atSelectedModel

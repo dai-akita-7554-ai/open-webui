@@ -7,7 +7,8 @@ import hashlib
 import json
 import secrets
 import time
-from typing import Literal
+import unicodedata
+from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
@@ -15,10 +16,11 @@ from open_webui.esa import search as esa_search, store as esa_store
 from open_webui.internal.db import get_async_session
 from open_webui.models.chats import Chats
 from open_webui.models.config import Config
-from open_webui.models.users import User
+from open_webui.models.users import User, require_plain_storage
 from open_webui.models.vault import (
     VaultKey,
     VaultRecord,
+    WritingStyles,
     check_migration,
     check_setup,
     legacy_list,
@@ -39,7 +41,7 @@ from open_webui.utils.vault_fetch import read_pages
 from open_webui.utils.vault_stream import answer_stream
 from open_webui.utils.vault_web import WebRound, page_key, search_queries
 from starlette.responses import StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator
 from sqlalchemy import delete, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -54,6 +56,7 @@ async def owner(response: Response, user=Depends(get_human_user)):
 
 router = APIRouter()
 Kind = Literal['chat', 'file']
+LegacyKind = Literal['chat', 'file', 'styles']
 
 
 def decoded_size(value):
@@ -128,6 +131,105 @@ async def commit(db):
     except IntegrityError:
         await db.rollback()
         conflict()
+
+
+# Normal profiles and encrypted profiles use the same optimistic revision contract.
+# An empty collection retains the revision, so a stale tab cannot restore deleted samples.
+STYLE_BYTES = 2_000_000
+
+
+class StyleProfile(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    id: str = Field(pattern=r'^[a-zA-Z0-9_-]{1,64}$')
+    name: str = Field(min_length=1, max_length=48)
+    description: str = Field(max_length=300)
+    rules: str = Field(max_length=3000)
+    samples: list[Annotated[str, Field(min_length=1, max_length=8000)]] = Field(max_length=150)
+
+
+class StyleRead(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    proof: str | None = Field(default=None, pattern=r'^[0-9a-f]{64}$')
+
+
+class StyleWrite(StyleRead):
+    owner: str
+    revision: int = Field(ge=0, lt=2**31 - 1)
+    payload: str | None = Field(max_length=((STYLE_BYTES + 30) // 3) * 4)
+
+
+async def style_account(db, user, form):
+    if form.proof is None:
+        await require_plain_storage(db, user.id)
+    else:
+        await authorize(db, user.id, Proof(proof=form.proof), migrating=False)
+
+
+@router.post('/styles')
+async def read_styles(form: StyleRead, user=Depends(owner), db: AsyncSession = Depends(get_async_session)):
+    await style_account(db, user, form)
+    if form.proof:
+        row = await db.get(VaultRecord, (user.id, 'styles', 'book'))
+    else:
+        row = await db.get(WritingStyles, user.id)
+    if row is None:
+        return {'owner': user.id, 'revision': 0, 'payload': None}
+    return {'owner': user.id, 'revision': row.revision, 'payload': row.payload or None}
+
+
+def check_styles(payload, encrypted):
+    try:
+        if encrypted:
+            if not 30 <= decoded_size(payload) <= STYLE_BYTES + 28:
+                raise ValueError
+        else:
+            if len(payload.encode()) > STYLE_BYTES:
+                raise HTTPException(413, '文体データの合計は2 MB以内にしてください。')
+            profiles = TypeAdapter(list[StyleProfile]).validate_json(payload)
+            if len(profiles) > 30 or len({p.id for p in profiles}) != len(profiles):
+                raise ValueError
+            names = {'標準'}
+            for profile in profiles:
+                name = unicodedata.normalize('NFKC', profile.name.strip()).lower()
+                if not name or name in names or not (profile.samples or profile.rules.strip()):
+                    raise ValueError
+                if any(not sample.strip() for sample in profile.samples):
+                    raise ValueError
+                names.add(name)
+    except ValueError:
+        raise HTTPException(422, '文体データを確認してください。') from None
+
+
+@router.put('/styles')
+async def write_styles(form: StyleWrite, user=Depends(owner), db: AsyncSession = Depends(get_async_session)):
+    if form.owner != user.id:
+        raise HTTPException(403)
+    await style_account(db, user, form)
+    if form.payload is not None:
+        await Chats.require_chat_creation_permission(user.id, db=db)
+        check_styles(form.payload, bool(form.proof))
+    target = WritingStyles
+    key = dict(user_id=user.id)
+    values = dict(revision=form.revision + 1, payload=form.payload or '[]')
+    if form.proof:
+        target = VaultRecord
+        key.update(kind='styles', id='book')
+        values.update(label='', payload=form.payload or '', updated_at=time.time_ns() // 1000000)
+    if form.revision == 0:
+        db.add(target(**key, **values))
+    else:
+        changed = await db.execute(update(target).filter_by(**key, revision=form.revision).values(**values))
+        if not changed.rowcount:
+            conflict()
+    if not form.proof:
+        # Flush and recheck under the write transaction, including on SQLite.
+        try:
+            await require_plain_storage(db, user.id)
+        except IntegrityError:
+            await db.rollback()
+            conflict()
+    await commit(db)
+    return {'revision': form.revision + 1}
 
 
 class LocalImageForm(BaseModel):
@@ -279,16 +381,21 @@ async def records(user=Depends(owner), db: AsyncSession = Depends(get_async_sess
     )
     result = await db.execute(
         query.filter_by(user_id=user.id)
-        .where(VaultRecord.kind.in_(['chat', 'file']))
+        .where(
+            or_(
+                VaultRecord.kind.in_(['chat', 'file']),
+                (VaultRecord.kind == 'styles') & VaultRecord.source_hash.is_not(None),
+            )
+        )
         .order_by(VaultRecord.updated_at.desc())
     )
     return result.mappings().all()
 
 
 @router.get('/records/{kind}/{item_id}')
-async def read_record(kind: Kind, item_id: str, user=Depends(owner), db: AsyncSession = Depends(get_async_session)):
+async def read_record(kind: LegacyKind, item_id: str, user=Depends(owner), db: AsyncSession = Depends(get_async_session)):
     record = await db.get(VaultRecord, (user.id, kind, item_id))
-    if not record:
+    if not record or (kind == 'styles' and not record.source_hash):
         raise HTTPException(404)
     return {'payload': record.payload, 'label': record.label, 'revision': record.revision}
 
@@ -422,8 +529,12 @@ async def abandon_upload(
 
 @router.put('/records/{kind}/{item_id}')
 async def save_record(
-    kind: Kind, item_id: str, form: RecordForm, user=Depends(owner), db: AsyncSession = Depends(get_async_session)
+    kind: LegacyKind, item_id: str, form: RecordForm, user=Depends(owner), db: AsyncSession = Depends(get_async_session)
 ):
+    if kind == 'styles':
+        if not form.source_hash or item_id != 'book':
+            raise HTTPException(403)
+        check_styles(form.payload, encrypted=True)
     if not form.source_hash:
         await Chats.require_chat_creation_permission(user.id)
         if kind == 'file':
@@ -486,7 +597,7 @@ async def pending(user=Depends(owner), db: AsyncSession = Depends(get_async_sess
 
 @router.post('/legacy/{kind}/{item_id}')
 async def source(
-    kind: Kind, item_id: str, form: Proof, user=Depends(owner), db: AsyncSession = Depends(get_async_session)
+    kind: LegacyKind, item_id: str, form: Proof, user=Depends(owner), db: AsyncSession = Depends(get_async_session)
 ):
     await authorize(db, user.id, form, migrating=True)
     return await legacy_snapshot(db, user.id, kind, item_id)
@@ -495,7 +606,7 @@ async def source(
 @router.post('/legacy/{kind}/{item_id}/confirm')
 async def confirm(
     request: Request,
-    kind: Kind,
+    kind: LegacyKind,
     item_id: str,
     form: Revision,
     user=Depends(owner),
@@ -513,7 +624,9 @@ async def confirm(
             conflict()
     if db.get_bind().dialect.name == 'sqlite':
         await db.execute(text('PRAGMA secure_delete=ON'))
-    if kind == 'chat':
+    if kind == 'styles':
+        await db.execute(delete(WritingStyles).filter_by(user_id=user.id))
+    elif kind == 'chat':
         if await has_active_runs(getattr(request.app.state, 'redis', None), item_id):
             raise HTTPException(409, 'Wait for the active reply to finish.')
         await retire_chat(db, item_id)
