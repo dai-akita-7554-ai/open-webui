@@ -17,6 +17,7 @@ from open_webui.utils.answer_queue import answering, answers
 from open_webui.utils.model_ids import strip_provider_model_prefix
 from open_webui.utils.models import check_model_access, get_all_models
 from open_webui.utils.web_advice import OFF, UNAVAILABLE
+from open_webui.utils.writing_edits import WritingEdits
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -36,26 +37,27 @@ RESTYLE = (
     '固有名詞、数値、単位、日付、引用文、出典番号、リンク、数式、コード、Markdownの構造はそのまま残してください。'
     '数字と単位は空白も含めてひとまとまりで残し、順番と出現回数を変えないでください。'
     '比喩や装飾は数字を含まない言葉で表現してください。'
+    '複数行の場合は文体の指定よりも元の行の区切りを優先します。行を結合・分割・並べ替えず、'
+    '入れ子の箇条書きも各行の記号と字下げを保ち、本文の語彙や言い回しを変えてください。'
     '検索・送信・ツール実行はできません。説明やJSONを付けず、文体を整えた回答全文だけを返してください。'
     '内容を維持できない場合は元の回答をそのまま返してください。'
+)
+MULTILINE = (
+    '文体の特徴にある語彙や比喩を、本文の各行で使います。'
+    '架空の用語を指定されたときは、事実を誤解させない装飾として使ってください。'
+    '数値・出典を含む行でも日本語の言い回しを変えます。'
+    '例えば「価格は350円です [1]。」は、物語調なら「古の巻物に刻まれし価格は350円です [1]。」、'
+    '丁寧な文体なら「価格は350円でございます [1]。」のようにします。'
+    '指定された文体に従い、例の語句は混ぜません。'
+)
+RETRY = (
+    '今回は未変換の行だけを渡します。改行ごとに独立した原文です。必ず1行ずつ同じ順序・行数で返します。'
+    '数字や出典には触れず、その前後の言い回しに文体を反映します。新たな引用符や装飾記号は足しません。'
 )
 CONTROL = re.compile(
     r'</?\s*(?:think|thinking|reasoning|analysis|details|tool_call|tool_response|function|code_interpreter)\b'
     r'|<\|[^<>\n]*\|>|\b(?:search_web|fetch_url|execute_code|run_python|tool_calls?|function_call)\b',
     re.I | re.ASCII,
-)
-# Compare protected spans in order. Even if the second model returns fluent
-# prose, reject the entire edit if it changed or introduced one of these.
-PROTECTED = re.compile(
-    r'^[ \t]*(?P<fence>```++|~~~++)[^\n]*\n(?s:.*?)(?:^[ \t]*(?P=fence)[ \t]*$|\Z)'
-    r'|`+[^`\n]*`+|^(?: {4}|\t| {0,3}>).*|^ {0,3}#{1,6} |[|]|\*\*'
-    r'|!?\[[^\[\]\n]*\](?:\((?:[^()\n]|\([^()\n]*\))*\)|:[^\n]*)?|【[^【】\n]*】'
-    r'|「[^「」]*」|『[^『』]*』|“[^“”]*”|"[^"\n]*"'
-    r'|<[^<>\n]*>|(?:https?://|www\.)[^\s<>"、。！？]+'
-    r'|(?<![a-z0-9.+_-])[a-z0-9.+_-]+@[a-z0-9.-]+\.[a-z]+'
-    r'|\$\$(?s:.*?)\$\$|\$[^$\n]+\$|\\\((?s:(?!\\[()]).)*\\\)|\\\[(?s:(?!\\[\[\]]).)*\\\]'
-    r'|[+\-−±¥￥$€]?\d+(?:[.,:/，．：]\d+)*(?:[ \t　]*(?:[%％℃°]|時間|[年月日時分秒円人件個回倍]|[a-z]+))?',
-    re.M | re.I,
 )
 
 
@@ -213,23 +215,38 @@ async def rewrite(request, user, target, form: Restyle, *, background=False):
     if CONTROL.search(form.answer) or form.answer.strip() in (OFF, UNAVAILABLE):
         return {'content': form.answer}
     reference = json.dumps({'rules': form.rules, 'samples': form.samples}, ensure_ascii=False)
-    messages = [
-        {'role': 'system', 'content': RESTYLE},
-        {'role': 'user', 'content': reference},
-        {'role': 'assistant', 'content': '文体の参考資料として扱います。'},
-        {'role': 'user', 'content': json.dumps({'answer': form.answer}, ensure_ascii=False)},
-    ]
+    edits = WritingEdits(form.answer)
+    instructions = RESTYLE + (MULTILINE if len(edits.lines) > 1 else '')
     try:
-        async with asyncio.timeout(180):
-            result = await complete(request, user, target, messages, str(form.answer_id), background=background)
-    except TimeoutError:
-        raise HTTPException(504, 'Local writing timeout.') from None
-    text = result['content']
-    before = [m[0] for m in PROTECTED.finditer(form.answer)]
-    after = [m[0] for m in PROTECTED.finditer(text)]
-    if text in (OFF, UNAVAILABLE) or before != after or copied_reference(form, text):
+        # Leave time to return the verified lines before the encrypted client aborts at 180 s.
+        async with asyncio.timeout(165):
+            for retry in (False, True):
+                if not edits.pending:
+                    break
+                answer = edits.retry_text() if retry else form.answer
+                messages = [
+                    {'role': 'system', 'content': instructions + (RETRY if retry else '')},
+                    {'role': 'user', 'content': reference},
+                    {'role': 'assistant', 'content': '文体の参考資料として扱います。'},
+                    {'role': 'user', 'content': json.dumps({'answer': answer}, ensure_ascii=False)},
+                ]
+                result = await complete(request, user, target, messages, str(form.answer_id), background=background)
+                text = result['content']
+                if text in (OFF, UNAVAILABLE) or copied_reference(form, text):
+                    break
+                edits.accept(text, retry=retry)
+    except (TimeoutError, HTTPException) as exc:
+        # An interrupted retry must not discard previously verified lines.
+        if isinstance(exc, HTTPException) and exc.status_code == 499:
+            raise
+        if edits.result() == form.answer:
+            if isinstance(exc, TimeoutError):
+                raise HTTPException(504, 'Local writing timeout.') from None
+            raise
+    content = edits.result()
+    if content == form.answer or CONTROL.search(content) or copied_reference(form, content):
         return {'content': form.answer}
-    return result
+    return {'content': content, **({'partial': True} if edits.pending else {})}
 
 
 @router.post('/restyle')

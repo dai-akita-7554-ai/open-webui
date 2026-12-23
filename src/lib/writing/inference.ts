@@ -1,6 +1,7 @@
 import { vaultRequest } from '$lib/apis/vault';
 import type { Unlock } from '$lib/encryption/vault';
 import { captureSession } from '$lib/stores/session';
+import type { WritingFallback } from './notice';
 import { analysisSamples, examples } from './styles';
 import { loadProfiles } from './storage';
 
@@ -17,7 +18,7 @@ async function infer(
 	const timeout = AbortSignal.timeout(180000);
 	const request = AbortSignal.any([signal, timeout]);
 	try {
-		const { content } = await vaultRequest<{ content: string }>(
+		const result = await vaultRequest<{ content: string; partial?: boolean }>(
 			'writing/' + purpose,
 			'POST',
 			{ owner, model, proof: session?.proof, ...input },
@@ -25,7 +26,7 @@ async function infer(
 		);
 		request.throwIfAborted();
 		if (!current()) throw Error();
-		return content;
+		return result;
 	} catch (e) {
 		signal.throwIfAborted();
 		if (timeout.aborted) throw Error('時間切れです。しばらく待ってからもう一度お試しください。');
@@ -35,8 +36,13 @@ async function infer(
 	}
 }
 
-export function analyzeStyle(context: WritingContext, samples: string[], signal: AbortSignal) {
-	return infer(context, 'analyze', { samples: analysisSamples(samples) }, signal);
+export async function analyzeStyle(
+	context: WritingContext,
+	samples: string[],
+	signal: AbortSignal
+) {
+	const result = await infer(context, 'analyze', { samples: analysisSamples(samples) }, signal);
+	return result.content;
 }
 
 // The encrypted composer has already finished inference, search and tool execution.
@@ -47,21 +53,18 @@ export async function styleAnswer(
 	answer: string,
 	answerId: string,
 	signal: AbortSignal
-) {
+): Promise<{ content: string; fallback?: WritingFallback }> {
 	signal.throwIfAborted();
-	if (
-		!selected ||
-		!answer.trim() ||
-		answer.length > 32000 ||
-		/<\/?(?:details|think|tool_call|tool_response)\b/i.test(answer)
-	)
-		return answer;
+	if (!selected || !answer.trim()) return { content: answer };
+	const original = { content: answer, fallback: 'full' } as const;
+	if (answer.length > 32000 || /<\/?(?:details|think|tool_call|tool_response)\b/i.test(answer))
+		return original;
 	const current = captureSession();
 	try {
 		const { profiles, owner } = await loadProfiles(context.session, signal);
 		signal.throwIfAborted();
 		const profile = profiles.find((p) => p.id === selected);
-		if (!current() || owner !== context.owner || !profile) return answer;
+		if (!current() || owner !== context.owner || !profile) return original;
 		const result = await infer(
 			context,
 			'restyle',
@@ -73,10 +76,11 @@ export async function styleAnswer(
 			},
 			signal
 		);
-		return result?.trim() ? result : answer;
+		if (!result?.content?.trim() || result.content === answer) return original;
+		return { content: result.content, fallback: result.partial ? 'partial' : undefined };
 	} catch {
 		signal.throwIfAborted();
 		// Missing profile, denied model access, timeout or an invalid reply.
-		return answer;
+		return original;
 	}
 }

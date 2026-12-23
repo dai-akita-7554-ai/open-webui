@@ -1,6 +1,7 @@
 <script lang="ts">
 	import WritingControls from '../chat/WritingControls.svelte';
 	import { styleAnswer } from '$lib/writing/inference';
+	import { notifyWritingFallback, type WritingFallback } from '$lib/writing/notice';
 	import ServerStatus from '../common/ServerStatus.svelte';
 	import { createEventDispatcher, getContext, onMount, onDestroy, tick } from 'svelte';
 	import { getModels } from '$lib/apis';
@@ -807,19 +808,22 @@
 			return;
 		}
 		task.signal.throwIfAborted();
+		let fallback: WritingFallback | undefined;
 		if (style && !answer.startsWith('【操作ガイド】') && answer.trim() !== searchFallback) {
 			// Stopping just the rewrite keeps the completed answer. Locking cancels the entire turn.
 			if (!sameSession()) return;
 			styleTask = new AbortController();
 			answerId = crypto.randomUUID();
 			try {
-				answer = await styleAnswer(
+				const result = await styleAnswer(
 					{ owner: session.owner, model, session },
 					style,
 					answer,
 					answerId,
 					AbortSignal.any([task.signal, styleTask.signal])
 				);
+				answer = result.content;
+				fallback = result.fallback;
 			} catch (e) {
 				if (!styleTask.signal.aborted) throw e;
 			}
@@ -827,6 +831,7 @@
 			if (!sameSession()) return;
 		}
 		await saveAnswer(answer, target);
+		if (!task.signal.aborted && sameSession()) notifyWritingFallback(fallback);
 	}
 
 	async function saveAnswer(answer: string, target: string | null) {

@@ -68,6 +68,13 @@ def examples(samples, answer):
 
 async def style_output(ctx, output, finish_reason):
     """Change just the final assistant text part, after all tool loops, before persistence."""
+    # This flag belongs only on the owner's completion event, never in the reply or model context.
+    ctx.pop('writing_fallback', None)
+
+    def original():
+        ctx['writing_fallback'] = 'full'
+        return False
+
     selected = ctx.get('writing_id')
     if not selected or not output or finish_reason not in (None, 'stop', 'completed'):
         return False
@@ -78,20 +85,24 @@ async def style_output(ctx, output, finish_reason):
             or item.get('role', 'assistant') != 'assistant'
             or item.get('status') not in (None, 'completed')
             or item.get('hidden')
-            or len(item['content']) != 1
         ):
             return False
+        if len(item['content']) != 1:
+            return original()
         part = item['content'][0]
         answer = part.get('text')
         if (
             part.get('type') != 'output_text'
-            or part.get('annotations')
             or not isinstance(answer, str)
-            or len(answer) > 32000
             or answer.strip() in ('', OFF, UNAVAILABLE)
-            or regex.search(r'</?(?:details|think|tool_call|tool_response)\b', answer, regex.I)
         ):
             return False
+        if (
+            part.get('annotations')
+            or len(answer) > 32000
+            or regex.search(r'</?(?:details|think|tool_call|tool_response)\b', answer, regex.I)
+        ):
+            return original()
 
         from open_webui.routers import vault, writing
 
@@ -111,9 +122,11 @@ async def style_output(ctx, output, finish_reason):
         target = await writing.local_target(request, form.model, user)
         result = await writing.rewrite(request, user, target, form, background=True)
         if result['content'] == answer:
-            return False
+            return original()
+        if result.get('partial'):
+            ctx['writing_fallback'] = 'partial'
         part['text'] = result['content']
         return True
     except Exception:
         # Never log model output or profile data. Cancellation still propagates.
-        return False
+        return original()

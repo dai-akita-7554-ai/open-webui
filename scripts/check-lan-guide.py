@@ -173,7 +173,7 @@ class ModelHandler(BaseHTTPRequestHandler):
             if 'QUEUE_RESUME' in str(payload['messages'][-1]['content']):
                 text = 'QUEUE_ANSWER'
             # Standard chat supplies file IDs to the model. Vault chat sends the extracted text.
-            delta = {'content': text}
+            delta = text if isinstance(text, dict) else {'content': text}
             file = re.search(r'<file [^>]*\bid="([^"]+)"[^>]*name="evidence\.txt"', prompt)
             if task and file and not any(m['role'] == 'tool' for m in payload['messages']):
                 call = {

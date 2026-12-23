@@ -114,9 +114,8 @@ class WritingInferenceTests(IsolatedAsyncioTestCase):
             '式は$A+B$、変数は`foo`です。\n```python\nprint(foo)\n```'
         )
         self.style['answer'] = original
-        edited = original.replace('です。', 'である．', 1)
-        self.response(edited)
-        self.assertEqual(await self.restyle_request(), {'content': edited})
+        # Unrelated safe edits are tested separately. Every modified line here
+        # contains a change to protected content, so none can be adopted.
         for before, after in (
             ('3,776', '3.776'),
             ('3,776m', '3,776km'),
@@ -135,8 +134,92 @@ class WritingInferenceTests(IsolatedAsyncioTestCase):
             ('標高', self.style['samples'][0] + '標高'),
         ):
             with self.subTest(before=before, after=after):
-                self.response(edited.replace(before, after))
+                self.response(original.replace(before, after))
                 self.assertEqual(await self.restyle_request(), {'content': original})
+
+    async def test_nested_search_results_are_prose_in_both_modes(self):
+        original = (
+            '**1. 市場**\n*   **青空相場**: 終値は125円です [1]。\n'
+            '    *   情報は15分遅れです [2][7]。\n    *   [発表](https://example.invalid/a)があります。'
+        )
+        self.style['answer'] = original
+        edited = original.replace('情報は', '魔導通信の情報は').replace('があります。', 'がございます．')
+        edited = edited.replace('125円です', '125円でございます')
+        self.response(edited)
+        for private in (False, True):
+            self.user.encrypted_storage = private
+            self.style['proof'] = 'a' * 64 if private else None
+            self.assertEqual(await self.restyle_request(), {'content': edited})
+        self.assertEqual(self.post.await_count, 2)
+
+    async def test_only_unresolved_rows_are_retried_and_merged(self):
+        first = '*   取引日は6月3日です [1]。'
+        details = '    *   終値は125円です [2]。\n    *   情報は15分遅れです [3]。'
+        self.style['answer'] = first + '\n' + details
+        valid = first.replace('です', 'である')
+        self.response(valid + '\n' + details.replace('125円', '120円'))
+        first_result = self.post.return_value
+        # The HTTP response is stripped. Restore indentation from the original.
+        self.response(details.replace('です', 'である').replace('[3]', '[4]'))
+        self.post.side_effect = [first_result, self.post.return_value]
+        expected = valid + '\n' + details.replace('です', 'である', 1)
+        self.assertEqual(await self.restyle_request(), {'content': expected, 'partial': True})
+        self.assertEqual(self.post.await_count, 2)
+        retry = self.post.call_args.kwargs['json']
+        self.assertNotIn('tools', retry)
+        self.assertEqual(json.loads(retry['messages'][-1]['content']), {'answer': details})
+        self.assertIn(writing.RETRY, retry['messages'][0]['content'])
+        self.assertTrue(self.queue.idle.is_set())
+
+    async def test_retry_on_unchanged_or_merged_rows_can_recover(self):
+        self.style['answer'] = '開場は8時です。\n終了は9時です。'
+        final = '開場は8時である。\n終了は9時である。'
+        for initial in (self.style['answer'], '8時から9時である。'):
+            self.response(initial)
+            first = self.post.return_value
+            self.response(final)
+            self.post.side_effect = [first, self.post.return_value]
+            self.assertEqual(await self.restyle_request(), {'content': final})
+
+    async def test_retry_failure_keeps_valid_changes_but_cancellation_propagates(self):
+        self.style['answer'] = '開場は8時です。\n終了は9時です。'
+        self.response('開場は8時である。\n終了は10時である。')
+        first = self.post.return_value
+        self.response('search_web("test")')
+        for error in (httpx.ReadTimeout('offline'), self.post.return_value):
+            self.post.side_effect = [first, error]
+            result = await self.restyle_request()
+            self.assertEqual(result, {'content': '開場は8時である。\n終了は9時です。', 'partial': True})
+        self.post.side_effect = [first, asyncio.CancelledError()]
+        with self.assertRaises(asyncio.CancelledError):
+            await self.restyle_request()
+        self.assertTrue(self.queue.idle.is_set())
+
+    async def test_keep_indented_code_quotes_and_fences_in_a_styled_reply(self):
+        literal = (
+            '    *   not a list\n\n> 引用です。\n\n'
+            '~~~python\n*   code\n~~~\n\n式は$$a\n+b$$です。\n\n「長い\n引用」です。'
+        )
+        self.style['answer'] = '説明です。\n\n' + literal
+        self.response('説明である。\n\n' + literal.replace('です', 'である').replace('code', 'text').replace('list', 'line'))
+        self.assertEqual(await self.restyle_request(), {'content': '説明である。\n\n' + literal})
+        self.assertEqual(self.post.await_count, 1)
+
+    async def test_do_not_move_rows_or_change_multiline_literals(self):
+        for original, edited in (
+            ('式は`alpha\nbeta`です。', '式は`gamma\ndelta`である。'),
+            ('[発表](\n/guide\n)です。', '[発表](\n/other\n)である。'),
+            ('**項目**\n- 予算は未定です。\n- 期限は明日です。', '- 予算は未定。\n- 期限は明日。\n- 着工は来月。'),
+            ('回答です。', '...'),
+            ('回答です。', '文章です。\r挿入しました。'),
+        ):
+            with self.subTest(original=original):
+                self.style['answer'] = original
+                self.response(edited)
+                self.assertEqual(await self.restyle_request(), {'content': original})
+        self.style['answer'] = '前です。  \r後です。\r\n'
+        self.response('前である。\n後である。')
+        self.assertEqual(await self.restyle_request(), {'content': '前である。  \r後である。\r\n'})
 
     async def test_control_replies_and_units(self):
         for text in (writing.OFF, writing.UNAVAILABLE):
@@ -149,6 +232,14 @@ class WritingInferenceTests(IsolatedAsyncioTestCase):
             ('3,776 mです。', '3,776 kmです．'),
             ('90 分です。', '90 秒です．'),
             ('90 分です。', '90 分の時を刻む90 分です．'),
+            ('価格は0.12〜0.15円です。', '価格は0.12〜0.15ドルです。'),
+            ('予算は8兆2,100億円です。', '予算は8兆2,100万円です。'),
+            ('前日比+0.12%です。', '前日比-0.12%です。'),
+            ('前日比＋0.12％です。', '前日比－0.12％です。'),
+            ('前日比▲ 2.4%です。', '前日比△ 2.4%です。'),
+            ('変化は50ポイントです。', '変化は50セントです。'),
+            ('時点は12月4日 14:58です。', '時点は12月4日 14:59です。'),
+            ('締切は6月4日です。', '締切は6月の4日である。'),
         ):
             self.style['answer'] = before
             self.response(after)

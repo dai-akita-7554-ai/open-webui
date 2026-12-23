@@ -98,6 +98,8 @@ class AnswerTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(word, text)
             for word in ('回答本文だけ', '元の回答', '32000文字', '検索・添付・ツールは権限', '「標準」では仕上げを行いません'):
                 self.assertIn(word, text)
+            for word in ('箇条書き', '数値・出典・リンク', '最大1回', '一部か全文か'):
+                self.assertIn(word, text)
             self.assertIn('ブラウザーで暗号化' if encrypted else '通常保存', text)
         self.permissions['chat'].update(temporary=True, temporary_enforced=True)
         self.assertIn('利用できません', await self.answer('文体を選ぶには？'))

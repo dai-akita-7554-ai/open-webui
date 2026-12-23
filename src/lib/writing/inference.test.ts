@@ -12,6 +12,7 @@ const profile = { id: 'one', name: '文体', description: '', rules: '丁寧に'
 const session = { owner: 'test', proof: 'synthetic' } as Unlock;
 const context = { owner: session.owner, model: 'local', session };
 const answer = '90分です。';
+const original = { content: answer, fallback: 'full' };
 const run = (signal = new AbortController().signal) =>
 	styleAnswer(context, profile.id, answer, 'reply', signal);
 
@@ -22,7 +23,7 @@ beforeEach(() => {
 
 it('sends the completed answer and references without conversation history', async () => {
 	vi.mocked(vaultRequest).mockResolvedValue({ content: '90分です．' });
-	expect(await run()).toBe('90分です．');
+	expect(await run()).toEqual({ content: '90分です．' });
 	expect(vaultRequest).toHaveBeenCalledWith(
 		'writing/restyle',
 		'POST',
@@ -39,27 +40,37 @@ it('sends the completed answer and references without conversation history', asy
 	);
 });
 
+it('distinguishes an unchanged answer from a partial rewrite without modifying the text', async () => {
+	vi.mocked(vaultRequest).mockResolvedValueOnce({ content: answer });
+	expect(await run()).toEqual(original);
+	vi.mocked(vaultRequest).mockResolvedValueOnce({ content: '90分です．', partial: true });
+	expect(await run()).toEqual({ content: '90分です．', fallback: 'partial' });
+});
+
 it('skips standard, internal markup, overlong replies, missing profiles and changed owners', async () => {
 	for (const [id, text] of [
 		['', answer],
 		['one', '<details type="reasoning">hidden</details>' + answer],
 		['one', '長'.repeat(32001)]
 	]) {
-		expect(await styleAnswer(context, id, text, 'reply', new AbortController().signal)).toBe(text);
+		expect(await styleAnswer(context, id, text, 'reply', new AbortController().signal)).toEqual({
+			content: text,
+			fallback: id ? 'full' : undefined
+		});
 	}
 	expect(loadProfiles).not.toHaveBeenCalled();
 	vi.mocked(loadProfiles).mockResolvedValueOnce({ owner: 'other', profiles: [profile], revision: 1 });
-	expect(await run()).toBe(answer);
+	expect(await run()).toEqual(original);
 	vi.mocked(loadProfiles).mockResolvedValueOnce({ owner: session.owner, profiles: [], revision: 2 });
-	expect(await run()).toBe(answer);
+	expect(await run()).toEqual(original);
 	expect(vaultRequest).not.toHaveBeenCalled();
 });
 
 it('keeps the original on failure and propagates an explicit cancellation', async () => {
 	vi.mocked(loadProfiles).mockRejectedValueOnce(new Error('unavailable'));
-	expect(await run()).toBe(answer);
+	expect(await run()).toEqual(original);
 	vi.mocked(vaultRequest).mockRejectedValueOnce(new Error('timeout'));
-	expect(await run()).toBe(answer);
+	expect(await run()).toEqual(original);
 	const stop = new AbortController();
 	vi.mocked(vaultRequest).mockImplementationOnce(async () => {
 		stop.abort();

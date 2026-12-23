@@ -4,6 +4,7 @@ import datetime as dt
 import os
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import uvicorn
 
@@ -15,6 +16,7 @@ def start():
     from open_webui.bbs import web as bbs_web
     from open_webui.esa import store, sync
     from open_webui.main import app
+    from open_webui.tools import builtin
     from open_webui.utils import middleware, vault_fetch, vault_web
     from test_esa import sample
 
@@ -38,6 +40,14 @@ def start():
             filenames=['https://example.invalid/'],
             docs=[dict(content='PUBLIC_SAMPLE_42', metadata=dict(source='https://example.invalid/'))],
         )
+
+    async def search_web(request, engine, query, user):
+        assert query == 'public fixture'
+        return [SimpleNamespace(title='Market', link='https://example.invalid/rates', snippet='Market report')]
+
+    async def fetch_url(request, url):
+        assert url == 'https://example.invalid/rates'
+        return 'PUBLIC_SAMPLE_42', None
 
     terms = ['public fixture', 'follow up', 'final check']
 
@@ -75,6 +85,8 @@ def start():
     news.consider = lambda profile: False
     bbs_web.lookup = lookup
     bbs_web.read_link = read_link
+    builtin._search_web = search_web
+    builtin.get_content_from_url = fetch_url
     middleware.process_web_search = web
     vault_web.provider = queries
     vault_fetch.fetch_one = page

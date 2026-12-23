@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { maxImages, visionModel } from '$lib/utils/lanVision';
+	import { notifyWritingFallback } from '$lib/writing/notice';
 	import { captureSession, getAccessToken, clearAccessToken } from '$lib/stores/session';
 	import { getMachines } from '$lib/apis/machines';
 	import { resolveToolApprovalMode } from '$lib/utils/toolPermissions';
@@ -4766,6 +4767,7 @@
 				await processNextInQueue(chatId);
 				return;
 			}
+			if (!isShared) notifyWritingFallback(data.writing_fallback);
 			const visibleContent =
 				getOutputText(message?.output) || removeAllDetails(message?.content ?? '');
 

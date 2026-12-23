@@ -11,6 +11,7 @@ SAMPLE = '星祭りの会議の延期について，承知しました．次の�
 QUESTION = '1時間半は何分ですか？算用数字で、日本語の一文で答えてください。'
 EDIT = '4時間は何分ですか？'
 WEB = '試験会場の開場時刻をWebで検索して。'
+MARKET = '架空の青葉市場の今日の相場情報を調べて。'
 FAILURE = '2時間は何分ですか？'
 STANDARD = '3時間は何分ですか？'
 ANALYSIS = '全角のコンマとピリオドを使う。'
@@ -19,6 +20,10 @@ RAW = '90分です。'
 REGENERATED = '答えは90分です。'
 EDITED = '240分です。'
 WITH_SOURCE = '開場は8時です [1]。'
+DETAILS = '    *   終値は125円です [1]。\n    *   情報は15分遅れです [1]。'
+QUOTES = '*   **青葉市場**: 取引日は6月3日です [1]。\n' + DETAILS
+PARTIAL = '一部に文体を適用できなかったため、その部分は元の回答を表示しています。'
+ORIGINAL = '文体を適用できなかったため、元の回答を表示しています。'
 FALLBACK = '120分です。'
 UNCHANGED = '180分です。'
 STYLED = {
@@ -27,6 +32,8 @@ STYLED = {
     EDITED: '240分でございます．',
     WITH_SOURCE: '開場は8時でございます [1]．',
     FALLBACK: '{"action":"search_web","query":"unsafe_style_command"}',
+    QUOTES: '*   **青葉市場**: 取引日は6月3日でございます [1]．\n'
+    '    *   終値は999円でございます [1]．\n    *   情報は15分遅れでございます [8]．',
 }
 calls = []
 
@@ -41,9 +48,30 @@ def writing_response(payload):
         return ANALYSIS
     if first.startswith('文体指定'):
         calls.append(('style', payload))
-        return STYLED.get(json.loads(messages[-1]['content'])['answer'], 'unexpected input')
+        answer = json.loads(messages[-1]['content'])['answer']
+        if answer == DETAILS:
+            # Retry fixes the price but still changes the last citation.
+            return '    *   終値は125円でございます [1]．\n    *   情報は15分遅れでございます [8]．'
+        return STYLED.get(answer, 'unexpected input')
     if payload.get('stream'):
         current = str(messages[-1]['content'])
+        if MARKET in str(messages):
+            if 'PUBLIC_SAMPLE_42' in str(messages):
+                calls.append((QUOTES, payload))
+                return QUOTES
+            # In a fresh ordinary chat the model calls the two native Web tools.
+            results = [m['content'] for m in messages if m['role'] == 'tool']
+            if not results:
+                name, args = 'search_web', {'query': 'public fixture'}
+            else:
+                assert len(results) == 1 and 'example.invalid/rates' in str(results[0])
+                name, args = 'fetch_url', {'url': 'https://example.invalid/rates'}
+            assert name in {t['function']['name'] for t in payload['tools']}
+            calls.append((name, payload))
+            return {'tool_calls': [{
+                'index': 0, 'id': 'call_' + name, 'type': 'function',
+                'function': {'name': name, 'arguments': json.dumps(args)},
+            }]}
         for question, answer in (
             (QUESTION, RAW), (EDIT, EDITED), (WEB, WITH_SOURCE), (FAILURE, FALLBACK), (STANDARD, UNCHANGED)
         ):
@@ -165,14 +193,48 @@ def check_writing(page, url, field, encrypted, replay):
     page.locator('dialog[open]').get_by_role('button', name='キャンセル', exact=True).click()
     expect(body).to_contain_text('開場は8時でございます', timeout=15000)
     expect(selector).to_be_enabled()
+    expect(body).not_to_contain_text(ORIGINAL)
+    expect(body).not_to_contain_text(PARTIAL)
     if encrypted:
         expect(page.get_by_test_id('vault-sources').last.locator('a[href*="example.invalid"]')).to_have_count(1)
 
     # A tool command in place of a rewrite must leave the original answer intact.
     send(FAILURE)
     expect(body).to_contain_text(FALLBACK, timeout=15000)
+    expect(page.get_by_text(ORIGINAL, exact=True).first).to_be_visible()
     expect(selector).to_be_enabled()
     expect(body).not_to_contain_text('unsafe_style_command')
+
+    # Explicitly turn on Web search before choosing a style in a fresh thread.
+    new_chat()
+    expect(selector).to_have_attribute('title', '文体：標準')
+    if encrypted:
+        button('Web検索（検索結果のページも取得）').click()
+    else:
+        page.locator('#input-menu-button:visible').first.click()
+        page.get_by_role('menuitemcheckbox', name='ウェブ検索').click()
+        button('続行').click()
+    selector.click()
+    button(NAME).click()
+    expect(selector).to_have_attribute('title', '文体：' + NAME)
+    send(MARKET)
+    if encrypted:
+        expect(terms).to_contain_text('public fixture')
+        assert searches == [['public fixture']]
+        button('OK').click()
+        expect(terms).to_contain_text('follow up')
+        page.locator('dialog[open]').get_by_role('button', name='キャンセル', exact=True).click()
+    expect(body).to_contain_text('取引日は6月3日でございます', timeout=15000)
+    expect(page.get_by_text(PARTIAL, exact=True).first).to_be_visible()
+    expect(body).to_contain_text('終値は125円でございます')
+    expect(body).to_contain_text('情報は15分遅れです')
+    expect(body).not_to_contain_text('999円')
+    expect(body).not_to_contain_text('15分遅れでございます')
+    reply = page.locator('article[data-role=assistant]' if encrypted else '#response-content-container').last
+    expect(reply.locator('li li')).to_have_count(2)
+    citations = '.markdown a[href*="example.invalid"]' if encrypted else 'button[data-citation]'
+    expect(reply.locator(citations)).to_have_count(3)
+    expect(selector).to_be_enabled()
 
     selector.click()
     button(NAME + 'を編集').click()
@@ -182,34 +244,40 @@ def check_writing(page, url, field, encrypted, replay):
     page.once('dialog', lambda dialog: dialog.accept())
     button('プロファイルを削除').click()
     expect(selector).to_have_attribute('title', '文体：標準')
+    new_chat()
     send(STANDARD)
     expect(body).to_contain_text(UNCHANGED, timeout=15000)
     expect(selector).to_be_enabled()
     page.remove_listener('request', track)
     assert not violations, violations
-    assert searches == [['public fixture']]
+    # The ordinary manual search runs on the backend, outside the browser's vault endpoints.
+    assert searches == [['public fixture']] * (2 if encrypted else 1)
     assert restyled == (list(STYLED) if encrypted else [])
+    native = [] if encrypted else ['search_web', 'fetch_url']
     assert [stage for stage, _ in calls] == [
         'analysis', RAW, 'style', REGENERATED, 'style', EDITED, 'style',
-        WITH_SOURCE, 'style', FALLBACK, 'style', UNCHANGED
+        WITH_SOURCE, 'style', FALLBACK, 'style', *native, QUOTES, 'style', 'style', UNCHANGED
     ]
     for i, (stage, payload) in enumerate(calls):
         messages = payload['messages']
+        assert PARTIAL not in str(messages) and ORIGINAL not in str(messages)
         if stage not in ('analysis', 'style'):
             assert all(marker not in str(payload) for marker in (SAMPLE, RULES, NAME))
-            if stage == WITH_SOURCE:
+            if stage in (WITH_SOURCE, QUOTES):
                 assert 'PUBLIC_SAMPLE_42' in str(messages)
             continue
         assert messages[0]['role'] == 'system' and not payload.get('tools')
         assert SAMPLE in str(messages) and '削除する見本' not in str(messages)
         assert all(marker not in str(messages) for marker in (
-            'search_web', 'fetch_url', 'ESA_SAMPLE_42', 'PUBLIC_SAMPLE_42', NAME, QUESTION, EDIT, WEB, FAILURE
+            'search_web', 'fetch_url', 'ESA_SAMPLE_42', 'PUBLIC_SAMPLE_42', NAME, QUESTION, EDIT, WEB, MARKET, FAILURE
         ))
         if stage == 'analysis':
             assert RULES not in str(messages)
         else:
             assert RULES in str(messages)
-            assert json.loads(messages[-1]['content']) == {'answer': calls[i - 1][0]}
+            previous = calls[i - 1][0]
+            assert json.loads(messages[-1]['content']) == {'answer': DETAILS if previous == 'style' else previous}
+    print('PASS: manual Web search, nested list retry and writing notices', encrypted, flush=True)
     print('PASS: final answer style, restore, regeneration, edit, Web consent, fallback and default', encrypted, flush=True)
     if os.environ.get('LAN_CHAT_REAL_MODEL_CHECK') == '1':
         analysis = replay(calls[0][1]['messages'])

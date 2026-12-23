@@ -4697,6 +4697,7 @@ async def non_streaming_chat_response_handler(response, ctx):
                             'data': {
                                 **(response_data if continuing else {}),
                                 'done': True,
+                                'writing_fallback': ctx.get('writing_fallback'),
                                 'output': response_output,
                                 'title': title,
                                 'has_upcoming_reply': save_to_chat
@@ -7106,6 +7107,7 @@ async def streaming_chat_response_handler(response, ctx):
                 title = await Chats.get_chat_title_by_id(metadata['chat_id']) if save_to_chat else ''
                 data = {
                     'done': True,
+                    'writing_fallback': ctx.get('writing_fallback'),
                     'output': current_output,
                     'title': title,
                     **({'usage': usage} if usage else {}),

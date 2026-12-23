@@ -82,6 +82,7 @@ class WritingOutputTests(IsolatedAsyncioTestCase):
     async def test_final_prose_only(self):
         original = copy.deepcopy(self.output)
         self.assertTrue(await writing_output.style_output(self.ctx, self.output, 'stop'))
+        self.assertIsNone(self.ctx.get('writing_fallback'))
         self.assertEqual(self.output[:-1], original[:-1])
         self.assertEqual(self.output[-1]['content'][0]['text'], '90分でございます [1]．')
         self.assertIs(self.read.call_args.args[1], self.user)
@@ -101,11 +102,40 @@ class WritingOutputTests(IsolatedAsyncioTestCase):
             (self.ctx, self.output[:1], 'completed'),
         ]:
             self.assertFalse(await writing_output.style_output(ctx, output, reason))
-        for text in ('Web検索はオフです。外部情報を確認していません。', '<think>private</think>', 'あ' * 32001):
+            self.assertIsNone(ctx.get('writing_fallback'))
+        for text, fallback in (
+            ('Web検索はオフです。外部情報を確認していません。', None),
+            ('<think>private</think>', 'full'),
+            ('あ' * 32001, 'full'),
+        ):
             self.output[-1]['content'][0]['text'] = text
             self.assertFalse(await writing_output.style_output(self.ctx, self.output, 'stop'))
+            self.assertEqual(self.ctx.get('writing_fallback'), fallback)
         self.read.assert_not_awaited()
         self.rewrite.assert_not_awaited()
+
+    async def test_private_fallback_status_is_not_part_of_the_answer(self):
+        for result, fallback, changed in (
+            ({'content': '90分です [1]。'}, 'full', False),
+            ({'content': '90分でございます [1]．', 'partial': True}, 'partial', True),
+            ({'content': '90分でございます [1]．'}, None, True),
+        ):
+            output = copy.deepcopy(self.output)
+            self.rewrite.return_value = result
+            self.assertEqual(await writing_output.style_output(self.ctx, output, 'stop'), changed)
+            self.assertEqual(self.ctx.get('writing_fallback'), fallback)
+            self.assertEqual(output[-1]['content'], [{'type': 'output_text', 'text': result['content']}])
+            self.assertNotIn('writing_fallback', self.meta)
+
+    async def test_fallback_notice_is_excluded_from_shared_events(self):
+        from open_webui.socket import main
+
+        send = self.enterContext(patch.object(main.sio, 'emit', new_callable=AsyncMock))
+        emit = await main.get_event_emitter({**self.meta, 'chat_id': 'thread', 'user_id': self.user.id})
+        await emit({'type': 'chat:completion', 'data': {'done': True, 'writing_fallback': 'partial'}})
+        events = {call.kwargs['room']: call.args[1]['data']['data'] for call in send.await_args_list}
+        self.assertEqual(events['user:owner']['writing_fallback'], 'partial')
+        self.assertEqual(events['chat:thread'], {'done': True})
 
     async def test_nonstream_continuation_and_stop_keep_the_answer(self):
         from open_webui.utils import middleware, subagents
@@ -121,26 +151,32 @@ class WritingOutputTests(IsolatedAsyncioTestCase):
         self.meta.update(chat_id='chat', assistant_message_id=self.meta['message_id'])
         self.ctx.update(event_emitter=emit, events=[], form_data={'model': 'local'})
         response = {'choices': [{'message': {'content': '90分です [1]。'}, 'finish_reason': 'stop'}]}
-        for cancelled in (False, True):
+        for fallback in (None, 'partial', 'full', 'cancelled'):
             self.ctx['assistant_message'] = {'content': '続き。'}
-            if cancelled:
+            if fallback == 'cancelled':
                 self.rewrite.side_effect = asyncio.CancelledError()
                 with self.assertRaises(asyncio.CancelledError):
                     await middleware.non_streaming_chat_response_handler(copy.deepcopy(response), self.ctx)
                 expected = '続き。90分です [1]。'
             else:
+                text = '90分です [1]。' if fallback == 'full' else '90分でございます [1]．'
+                self.rewrite.return_value = {'content': text, 'partial': fallback == 'partial'}
                 await middleware.non_streaming_chat_response_handler(copy.deepcopy(response), self.ctx)
-                expected = '続き。90分でございます [1]．'
+                expected = '続き。' + text
                 self.assertEqual(self.ctx['assistant_message']['content'], expected)
                 event = emit.call_args.args[0]['data']
                 self.assertTrue(event['done'])
+                self.assertEqual(event.get('writing_fallback'), fallback)
+                self.assertNotIn('writing_fallback', self.ctx['assistant_message'])
                 self.assertEqual(middleware.get_output_text(event['output']), expected)
+            self.assertNotIn('writing_fallback', str(save.call_args.args[2]))
             self.assertEqual(self.rewrite.call_args.args[-1].answer, '90分です [1]。')
             self.assertEqual(middleware.get_output_text(save.call_args.args[2]['output']), expected)
 
     async def test_revoked_permission_prevents_style_access(self):
         self.allowed.side_effect = HTTPException(403)
         self.assertFalse(await writing_output.style_output(self.ctx, self.output, 'stop'))
+        self.assertEqual(self.ctx.get('writing_fallback'), 'full')
         self.read.assert_not_awaited()
         self.target.assert_not_awaited()
         self.rewrite.assert_not_awaited()
@@ -150,9 +186,11 @@ class WritingOutputTests(IsolatedAsyncioTestCase):
         for failure in (TimeoutError(), HTTPException(403)):
             self.rewrite.side_effect = failure
             self.assertFalse(await writing_output.style_output(self.ctx, self.output, 'stop'))
+            self.assertEqual(self.ctx.get('writing_fallback'), 'full')
         self.rewrite.side_effect = asyncio.CancelledError()
         with self.assertRaises(asyncio.CancelledError):
             await writing_output.style_output(self.ctx, self.output, 'stop')
+        self.assertIsNone(self.ctx.get('writing_fallback'))
         self.ctx['writing_id'] = 'deleted'
         self.assertFalse(await writing_output.style_output(self.ctx, self.output, 'stop'))
         self.assertEqual(self.output, original)
