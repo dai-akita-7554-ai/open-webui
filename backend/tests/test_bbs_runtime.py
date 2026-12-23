@@ -4,6 +4,7 @@ import asyncio
 import tempfile
 import threading
 import unittest
+from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -55,6 +56,102 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.queue.idle.is_set())
         self.assertIsNone(self.queue.background)
         self.assertIsNone(self.board.current)
+
+    def light_visit(self, responses, *, allow_exit=None):
+        self.board.light_residents = frozenset({1})
+        self.store.post(None, '昼', '', '仮説', EMBEDDING, 1)
+        self.store.post(1, '', '', '>>1 質問', EMBEDDING)
+        self.light = AsyncMock(side_effect=responses)
+        self.unloading = asyncio.Event()
+
+        @asynccontextmanager
+        async def visit(path):
+            self.assertTrue(self.queue.background.exclusive)
+            try:
+                yield self.light
+            finally:
+                self.unloading.set()
+                if allow_exit is not None:
+                    await allow_exit.wait()
+
+        return self.enterContext(patch('open_webui.bbs.runtime.lightweight.visit', side_effect=visit))
+
+    async def test_light_resident_uses_one_visit_for_search_plan_and_reply(self):
+        visit = self.light_visit([plan('semantic', query='昼'), plan('reply', 1, 2), dict(DRAFT, title='')])
+        result = await self.board.once(False)
+        visit.assert_called_once_with(self.store.path)
+        self.assertTrue(self.unloading.is_set())
+        self.assertEqual(self.light.await_count, 3)
+        self.local.complete.assert_not_awaited()
+        self.local.embed.assert_any_await('昼', query=True)
+        self.local.embed.assert_awaited_with('>>2\n時は流れる？')
+        self.assertIn('仮説', str(self.light.await_args.args[0]))
+        self.assertNotIn('resident_id', str(self.light.await_args.args[0]))
+        self.assertEqual(result['body'], '>>2\n時は流れる？')
+        self.assertEqual([p['body'] for p in self.store.context(1)['memory']], [result['body'], '仮説'])
+        self.assert_idle(posts=3)
+
+    async def test_unselected_resident_stays_on_primary_model(self):
+        self.board.light_residents = frozenset({2})
+        with patch('open_webui.bbs.runtime.lightweight.visit') as visit:
+            await self.board.once(False)
+            visit.assert_not_called()
+        self.assertEqual(self.local.complete.await_count, 2)
+        self.assert_idle(posts=1)
+
+    async def test_light_failure_preserves_unread_and_skip_keeps_memory(self):
+        visit = self.light_visit([RuntimeError('unavailable'), plan('skip')])
+        before = self.store.context(1)
+        with self.assertRaises(RuntimeError):
+            await self.board.once(False)
+        self.assertTrue(self.unloading.is_set())
+        self.assertEqual(self.store.context(1), before)
+        self.unloading.clear()
+        self.assertIsNone(await self.board.once(False))
+        self.assertTrue(self.unloading.is_set())
+        self.assertEqual(visit.call_count, 2)
+        self.assertEqual(self.store.context(1)['memory'], before['memory'])
+        self.assertFalse(self.store.context(1)['replies'])
+        self.local.complete.assert_not_awaited()
+        self.local.embed.assert_not_awaited()
+        self.assert_idle(posts=2)
+
+    async def test_chat_and_image_wait_for_light_model_exit(self):
+        allow_exit = asyncio.Event()
+        self.light_visit(self.blocked, allow_exit=allow_exit)
+        before = self.store.context(1)
+        async with asyncio.timeout(5):
+            turn = asyncio.create_task(self.board.once(False))
+            await self.entered.wait()
+            chat = asyncio.create_task(self.foreground('question'))
+            image = asyncio.create_task(self.queue.enter('image', exclusive=True))
+            await self.unloading.wait()
+            try:
+                self.assertEqual(len(self.queue.waiting), 2)
+                self.assertFalse(chat.done())
+                self.assertFalse(image.done())
+            finally:
+                allow_exit.set()
+            with self.assertRaises(Busy):
+                await turn
+            ticket = await chat
+            self.assertFalse(image.done())
+            ticket.release()
+            (await image).release()
+        self.assertEqual(self.store.context(1), before)
+        self.assert_idle(posts=2)
+
+    async def test_direct_122b_request_interrupts_light_generation(self):
+        self.light_visit(self.blocked)
+        before = self.store.context(1)
+        self.local.idle.side_effect = lambda own=0: not self.entered.is_set() or own > 0
+        async with asyncio.timeout(5):
+            with self.assertRaises(Busy):
+                await self.board.once(False)
+        self.local.idle.assert_awaited_with(own=0)
+        self.assertTrue(self.unloading.is_set())
+        self.assertEqual(self.store.context(1), before)
+        self.assert_idle(posts=2)
 
     async def test_internal_requests_and_failed_or_busy_metrics_prevent_admission(self):
         internal = await self.queue.enter('internal')

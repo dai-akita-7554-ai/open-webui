@@ -1,4 +1,4 @@
-"""Only the two fixed loopback services. No user credentials, tools or chat middleware."""
+"""Local inference only. No user credentials, tools or chat middleware."""
 
 import asyncio
 import json
@@ -61,29 +61,31 @@ class Local:
         return vec
 
     async def complete(self, messages, schema, params):
-        # Closing an in-flight request on cancellation also signals llama.cpp to stop.
-        payload = {
-            **params,
-            'model': MODEL,
-            'chat_template_kwargs': {'enable_thinking': False},
-            'messages': messages,
-            'response_format': {'type': 'json_object', 'schema': schema},
-            'stream': False,
-        }
-        async with self.client.post(
-            self.model + '/v1/chat/completions', json=payload, allow_redirects=False, timeout=120
-        ) as r:
-            if r.status != 200:
-                raise RuntimeError('Inference unavailable')
-            row = (await r.json())['choices'][0]
-        message = row['message']
-        if message.get('tool_calls') or message.get('function_call'):
-            raise ValueError('Unexpected tool request')
-        if row.get('finish_reason') == 'length':
-            raise DraftError('Incomplete generation')
-        if row.get('finish_reason') != 'stop':
-            raise ValueError('Incomplete generation')
-        obj = json.loads(message['content'])
-        if not isinstance(obj, dict):
-            raise ValueError('Invalid generation')
-        return obj
+        return await complete_json(self.client, self.model, MODEL, messages, schema, params)
+
+
+async def complete_json(client, endpoint, model, messages, schema, params):
+    # Closing an in-flight request on cancellation also signals llama.cpp to stop.
+    payload = {
+        **params,
+        'model': model,
+        'chat_template_kwargs': {'enable_thinking': False},
+        'messages': messages,
+        'response_format': {'type': 'json_object', 'schema': schema},
+        'stream': False,
+    }
+    async with client.post(endpoint + '/v1/chat/completions', json=payload, allow_redirects=False, timeout=120) as r:
+        if r.status != 200:
+            raise RuntimeError('Inference unavailable')
+        row = (await r.json())['choices'][0]
+    message = row['message']
+    if message.get('tool_calls') or message.get('function_call'):
+        raise ValueError('Unexpected tool request')
+    if row.get('finish_reason') == 'length':
+        raise DraftError('Incomplete generation')
+    if row.get('finish_reason') != 'stop':
+        raise ValueError('Incomplete generation')
+    obj = json.loads(message['content'])
+    if not isinstance(obj, dict):
+        raise ValueError('Invalid generation')
+    return obj

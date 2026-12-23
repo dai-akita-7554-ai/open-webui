@@ -736,6 +736,13 @@ class Store:
             members = sorted(pool) if group is None else group
             return random.choices(members, weights=[pool[key] for key in members])[0]
 
+    def resident_roles(self):
+        with self._session() as db:
+            return {
+                row['id']: json.loads(row['profile']).get('role')
+                for row in db.execute('SELECT id,profile FROM residents')
+            }
+
     def context(self, resident_id):
         with self._session() as db:
             resident = db.execute('SELECT profile FROM residents WHERE id=?', (resident_id,)).fetchone()

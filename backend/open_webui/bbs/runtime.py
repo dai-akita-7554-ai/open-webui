@@ -5,7 +5,7 @@ import contextlib
 import shutil
 import threading
 
-from open_webui.bbs import minds
+from open_webui.bbs import lightweight, minds
 from open_webui.bbs.store import DuplicateNews
 
 
@@ -29,9 +29,11 @@ class Board:
         self.pause_file = store.path.parent / 'pause'
         self.makai = None
         self.edition = False
+        self.light_residents = frozenset()
 
     async def start(self, *, newspaper=False):
         await asyncio.to_thread(self.store.init, minds.profiles())
+        self.light_residents = await asyncio.to_thread(lightweight.residents, self.store)
         if newspaper:
             from open_webui import makai
 
@@ -136,7 +138,7 @@ class Board:
             return {'error': '取得できませんでした。結果は未確認です。'}
         return {'error': 'この操作は利用できません。'}
 
-    async def turn(self, web, revoked):
+    async def turn(self, web, revoked, ticket):
         web = web and bool(await self.web.policy())
         resident = await asyncio.to_thread(self.store.choose, web)
         context = await asyncio.to_thread(self.store.context, resident)
@@ -146,7 +148,21 @@ class Board:
         async def tool(action, args):
             return await self.tool(resident, web, action, args)
 
-        draft = await minds.act(context, self.complete, tool, web)
+        if resident in self.light_residents:
+            # A foreground arrival cancels this visit and must wait for GPU release.
+            # self.generating stays false: no 122B request belongs to this visit.
+            ticket.exclusive = True
+            if not await self.local.idle():
+                raise Busy
+            async with lightweight.visit(self.store.path) as complete:
+                async def generate(messages, schema, params):
+                    if not await self.local.idle():
+                        raise Busy
+                    return await complete(messages, schema, params)
+
+                draft = await minds.act(context, generate, tool, web)
+        else:
+            draft = await minds.act(context, self.complete, tool, web)
         if revoked.is_set():
             raise Busy
         if draft is not None:
@@ -191,7 +207,7 @@ class Board:
             ticket.exclusive = True
             job = makai.tick(self)
         else:
-            job = self.turn(web, self.cancelled)
+            job = self.turn(web, self.cancelled, ticket)
         self.edition = edition
         self.current = asyncio.create_task(job)
         watchdog = asyncio.create_task(self.watch())

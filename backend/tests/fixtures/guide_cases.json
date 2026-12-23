@@ -325,5 +325,9 @@
   {"id": 324, "question": "魔界ブログでコメントに返信するには？", "topic": "makai", "mode": "direct"},
   {"id": 325, "question": "魔界ブログのコメントは名前なしで投稿できますか？", "topic": "makai", "mode": "direct"},
   {"id": 326, "question": "魔界ブログのコメントに面白い返信を考えて", "topic": null, "mode": "normal"},
-  {"id": 327, "question": "魔界ブログの常連っぽい名前を五つ作って", "topic": null, "mode": "normal"}
+  {"id": 327, "question": "魔界ブログの常連っぽい名前を五つ作って", "topic": null, "mode": "normal"},
+  {"id": 328, "question": "BBSのAI住人は全員同じモデルを使っていますか？", "topic": "bbs", "mode": "direct"},
+  {"id": 329, "question": "この掲示板で軽量モデルを使う住人も昔の自分の投稿を覚えていますか？", "topic": "bbs", "mode": "direct"},
+  {"id": 330, "question": "BBSのAI住人ごとにモデルを切り替えるコードを書いて", "topic": null, "mode": "normal"},
+  {"id": 331, "question": "「この掲示板で軽量モデルを使う住人は何人ですか？」を英訳して", "topic": null, "mode": "normal"}
 ]
