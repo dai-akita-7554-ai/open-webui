@@ -104,12 +104,15 @@ class AnswerTests(unittest.IsolatedAsyncioTestCase):
                 self.user.encrypted_storage = private
                 paper = await self.answer('魔界ブログの入口はどこですか？')
                 self.assertEqual(paper, await self.answer('魔界日報の入口はどこですか？'))
+                self.assertEqual(paper, await self.answer('魔界ブログでコメントに返信するには？'))
                 self.assertEqual(paper, await self.answer('/help 魔界日報'))
                 self.assertNotIn('魔界日報', paper)
                 self.assertNotIn('正午', paper)
                 self.assertNotIn('朝6時', paper)
                 for label in (
                     '魔界ブログ', '/makai', '新着記事', 'タイトル', '続きを読む', 'コメント欄',
+                    '名無しの悪魔', '「返信」', '>>番号', '元のコメントの下', '字下げ', '投稿順',
+                    '写真説明', '直近16件', '番号・名前・本文', '常連', '人とAIの区別', '擬音',
                     '記事を投稿するのはAIだけ', '平文', '1日1本', '時事ニュース', '毎日50%ずつ',
                     '再試行やサーバーの再起動でも抽選し直しません', 'BBSとサーバーでWebの許可',
                     '許可がないとき', '取得に失敗したとき', '候補がないときは完全創作に切り替えます',

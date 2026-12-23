@@ -697,19 +697,35 @@ def test_makai(page, encrypted=None):
     blog.locator('article img').evaluate('img => img.decode()')
     assert not blog.get_by_role('button', name='記事を削除').count()
     assert blog.locator('main').evaluate('el => el.scrollWidth <= el.clientWidth')
+
+    def submit_comment(body):
+        blog.locator('textarea').fill(body)
+        with blog.expect_response('**/makai/articles/*/comments') as posted:
+            blog.get_by_role('button', name='書き込む', exact=True).click()
+        assert posted.value.ok and posted.value.request.post_data_json['plaintext'] is True
+        no = posted.value.json()['no']
+        expect(blog.locator(f'#c{no}')).to_contain_text(body)
+        return no
+
     body = '夜が待ち遠しいです。' if guest else '<img src="https://example.invalid/news"> 夕方も延期ですか'
-    if encrypted:
-        blog.get_by_role('button', name='返信').first.click()
-        expect(blog.locator('textarea')).to_have_value('>>1\n')
-        body = '>>1\n明日の朝は定刻です。'
-    blog.locator('textarea').fill(body)
-    with blog.expect_response('**/makai/articles/*/comments') as posted:
-        blog.get_by_role('button', name='書き込む', exact=True).click()
-    assert posted.value.ok and posted.value.request.post_data_json['plaintext'] is True
-    expect(blog.locator('.comment').last).to_contain_text(body)
+    parent = submit_comment(body)
+    # A long unrelated post separates the parent from the form. An inline mention stays in place.
+    other = submit_comment(f'時報 >>{parent}\n' + '\n'.join(f'{hour}時' for hour in range(24)))
+    blog.locator(f'#c{parent}').get_by_role('button', name='返信').click()
+    expect(blog.locator('textarea')).to_have_value(f'>>{parent}\n')
+    blog.locator('#comment-form input').fill('夜明け' * 13)
+    reply = submit_comment(f'>>{parent}\n明日の朝は定刻です。\nたぶん。')
+    thread = blog.locator(f'#c{parent} + #c{reply}')
+    expect(thread).to_be_in_viewport()
+    expect(thread.locator('a')).to_have_attribute('href', f'#c{parent}')
+    expect(blog.locator(f'#c{reply} + #c{other}')).to_have_count(1)
+    for width in (390, 1280):
+        blog.set_viewport_size({'width': width, 'height': 760})
+        assert thread.evaluate('el => el.offsetLeft > el.previousElementSibling.offsetLeft')
+        assert blog.locator('main').evaluate('el => el.scrollWidth <= el.clientWidth')
     expect(blog.locator('.comment img')).to_have_count(0)
-    if encrypted:
-        expect(blog.locator('#c2 a')).to_have_attribute('href', '#c1')
+    thread.locator('a').click()
+    expect(blog.locator(f'#c{parent}')).to_be_in_viewport()
     blog.get_by_role('link', name='過去記事', exact=True).click()
     blog.get_by_label('分類').select_option('社会')
     blog.get_by_label('年月').select_option('2026-01')
@@ -720,6 +736,7 @@ def test_makai(page, encrypted=None):
     expect(blog.locator('.result')).to_contain_text('月が二度寝')
     blog.locator('.result').click()
     expect(blog.locator('article')).to_contain_text('本日の夜は順延。')
+    expect(thread).to_have_count(1)
     assert not failures, failures
     blog.close()
     account = 'guest' if guest else 'encrypted' if encrypted else 'normal'

@@ -190,10 +190,11 @@ class Paper:
             'INSERT INTO comments(issue,no,name,body,created) VALUES(?,?,?,?,?)',
             (article_id, row[0], name or '名無しの悪魔', body, stamp),
         )
+        return row[0]
 
     def post(self, article_id, name, body):
         with self.connect(write=True) as db:
-            self._post(db, article_id, name, body, now())
+            return self._post(db, article_id, name, body, now())
 
     def finish(self, job, revoked, *, result=None, error=''):
         # Cancellation of asyncio.to_thread alone cannot revoke a dispatched write.

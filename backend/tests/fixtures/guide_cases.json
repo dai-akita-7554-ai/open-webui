@@ -321,5 +321,9 @@
   {"id": 320, "question": "魔界ブログはWeb検索を止めても更新できますか？", "topic": "makai", "mode": "direct"},
   {"id": 321, "question": "魔界ブログの定期記事の更新頻度は？", "topic": "makai", "mode": "direct"},
   {"id": 322, "question": "魔界ブログ向けに完全創作の記事を一つ書いて", "topic": null, "mode": "normal"},
-  {"id": 323, "question": "魔界ブログのニュース記事と創作記事を比べて", "topic": null, "mode": "normal"}
+  {"id": 323, "question": "魔界ブログのニュース記事と創作記事を比べて", "topic": null, "mode": "normal"},
+  {"id": 324, "question": "魔界ブログでコメントに返信するには？", "topic": "makai", "mode": "direct"},
+  {"id": 325, "question": "魔界ブログのコメントは名前なしで投稿できますか？", "topic": "makai", "mode": "direct"},
+  {"id": 326, "question": "魔界ブログのコメントに面白い返信を考えて", "topic": null, "mode": "normal"},
+  {"id": 327, "question": "魔界ブログの常連っぽい名前を五つ作って", "topic": null, "mode": "normal"}
 ]

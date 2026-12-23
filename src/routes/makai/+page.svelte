@@ -6,6 +6,7 @@
 	import { BoardError, LostSession } from '$lib/apis/bbs';
 	import { newsRequest, type Archive, type Issue, type NewsAdmin } from '$lib/apis/makai';
 	import { postParts, positiveId } from '$lib/utils/bbs';
+	import { commentThreads } from '$lib/utils/makai';
 	import Illustration from './Illustration.svelte';
 
 	const clock = new Intl.DateTimeFormat('ja-JP', {
@@ -189,14 +190,19 @@
 		if (!issue || !body.trim()) return;
 		const id = issue.id;
 		void run(async (signal) => {
-			await newsRequest('', '/articles/' + id + '/comments', signal, {
-				name: name.trim(),
-				body: body.trim(),
-				plaintext: true
-			});
+			const posted = await newsRequest<{ no?: number }>(
+				'',
+				'/articles/' + id + '/comments',
+				signal,
+				{
+					name: name.trim(),
+					body: body.trim(),
+					plaintext: true
+				}
+			);
 			if (signal.aborted) return;
 			body = '';
-			await read(signal, id, 'comment-form');
+			await read(signal, id, posted.no ? 'c' + posted.no : 'comment-form');
 		}, true);
 	}
 
@@ -456,8 +462,13 @@
 								>
 								<a href="#comment-form">書き込む ↓</a>
 							</div>
-							{#each article.comments as entry (entry.id)}
-								<div class="comment" id={'c' + entry.no}>
+							{#each commentThreads(article.comments) as { entry, depth } (entry.id)}
+								<div
+									class="comment"
+									class:reply={depth > 0}
+									style:--level={Math.min(depth, 2)}
+									id={'c' + entry.no}
+								>
 									<div class="actions">
 										<strong>{entry.no}. {entry.deleted ? '削除済み' : entry.name}</strong>
 										<small>{stamp(entry.created)}</small>
@@ -735,14 +746,20 @@
 	}
 	.comment,
 	.no-comments {
-		padding: 1.3rem 0;
+		padding: 1rem 0;
 		border-bottom: 1px solid var(--line);
+		scroll-margin-top: 0.75rem;
+	}
+	.comment.reply {
+		margin-inline-start: calc(var(--level) * clamp(0.9rem, 4vw, 2rem));
+		border-inline-start: 2px solid var(--line);
+		padding-inline-start: 0.8rem;
 	}
 	.comment:target {
 		background: #eff8ff;
 	}
 	.comment p {
-		margin-top: 0.5rem;
+		margin-top: 0.25rem;
 		white-space: pre-wrap;
 	}
 	.comment a,

@@ -84,8 +84,8 @@ async def image(article_id: bbs.Number, paper=Depends(public)):
 
 @router.post('/articles/{article_id}/comments')
 async def post(article_id: bbs.Number, form: Comment, paper=Depends(public)):
-    await asyncio.to_thread(paper.post, article_id, form.name, form.body)
-    return {'ok': True}
+    no = await asyncio.to_thread(paper.post, article_id, form.name, form.body)
+    return {'ok': True, 'no': no}
 
 
 @router.get('/admin')
