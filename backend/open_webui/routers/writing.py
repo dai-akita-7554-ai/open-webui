@@ -54,6 +54,11 @@ RETRY = (
     '今回は未変換の行だけを渡します。改行ごとに独立した原文です。必ず1行ずつ同じ順序・行数で返します。'
     '数字や出典には触れず、その前後の言い回しに文体を反映します。新たな引用符や装飾記号は足しません。'
 )
+RETRY_LIST = (
+    '短い箇条書きの各項目も文体変換の対象です。'
+    '元の行のまま返さず、各行に文体の特徴的な言い回しや語尾を補って文章にしてください。'
+    '行頭の記号と行数と順番は変えません。'
+)
 CONTROL = re.compile(
     r'</?\s*(?:think|thinking|reasoning|analysis|details|tool_call|tool_response|function|code_interpreter)\b'
     r'|<\|[^<>\n]*\|>|\b(?:search_web|fetch_url|execute_code|run_python|tool_calls?|function_call)\b',
@@ -224,8 +229,13 @@ async def rewrite(request, user, target, form: Restyle, *, background=False):
                 if not edits.pending:
                     break
                 answer = edits.retry_text() if retry else form.answer
+                prompt = instructions
+                if retry:
+                    prompt += RETRY
+                    if re.search(r'(?m)^[ \t]*(?:[-*+]|\d+[.)])[ \t]+', answer):
+                        prompt += RETRY_LIST
                 messages = [
-                    {'role': 'system', 'content': instructions + (RETRY if retry else '')},
+                    {'role': 'system', 'content': prompt},
                     {'role': 'user', 'content': reference},
                     {'role': 'assistant', 'content': '文体の参考資料として扱います。'},
                     {'role': 'user', 'content': json.dumps({'answer': answer}, ensure_ascii=False)},

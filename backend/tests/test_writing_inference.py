@@ -171,6 +171,20 @@ class WritingInferenceTests(IsolatedAsyncioTestCase):
         self.assertIn(writing.RETRY, retry['messages'][0]['content'])
         self.assertTrue(self.queue.idle.is_set())
 
+    async def test_short_list_of_quotes_gets_a_targeted_retry(self):
+        original = '- 試験市場の始値：123円 [1]\n- 終値：125円 [1]'
+        self.style['answer'] = original
+        self.response(original)
+        first = self.post.return_value
+        edited = original.replace('：', 'は').replace('円 ', '円でございます ')
+        self.response(edited)
+        self.post.side_effect = [first, self.post.return_value]
+        self.assertEqual(await self.restyle_request(), {'content': edited})
+        prompts = [call.kwargs['json']['messages'][0]['content'] for call in self.post.call_args_list]
+        self.assertEqual(len(prompts), 2)
+        self.assertNotIn(writing.RETRY_LIST, prompts[0])
+        self.assertIn(writing.RETRY_LIST, prompts[1])
+
     async def test_retry_on_unchanged_or_merged_rows_can_recover(self):
         self.style['answer'] = '開場は8時です。\n終了は9時です。'
         final = '開場は8時である。\n終了は9時である。'
