@@ -1222,6 +1222,8 @@ def exercise(browser, url, admin, bbs_admin, encrypted):
         assert client.post(styles, json=dict(proof='0' * 64)).status_code == 403
         request = dict(model=MODEL, owner='other', samples=['見本'])
         assert client.post('/api/v1/vault/writing/analyze', json=request).status_code == 403
+        request.update(answer_id='00000000-0000-4000-8000-000000000001', answer='回答です。', rules='')
+        assert client.post('/api/v1/vault/writing/restyle', json=request).status_code == 403
         assert client.post('/api/v1/vault/esa/sync').status_code == 403
         assert client.post('/api/v1/vault/esa/search', json=dict(proof='0' * 64, question='test')).status_code == 403
         assert 'error' not in client.get('/api/v1/vault/esa/status').raise_for_status().json()

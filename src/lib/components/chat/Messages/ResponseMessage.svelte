@@ -132,7 +132,7 @@
 			usage?: unknown;
 		};
 		annotation?: { type: string; rating: number };
-		meta?: { response_started_at?: number; response_ended_at?: number };
+		meta?: { styling?: boolean; response_started_at?: number; response_ended_at?: number };
 	}
 
 	export let chatId = '';
@@ -242,6 +242,8 @@
 		!(statusEntries.at(-1)?.hidden ?? false);
 	$: visibleResponseContent =
 		getOutputText(message.output) || removeAllDetails(message.content ?? '');
+	// Keep tool calls (including approvals) interactive while withholding unfinished prose.
+	$: styling = message.meta?.styling && !message.done && !message.error;
 	$: hasResponseContent = Boolean((message.content ?? '').trim() || message.output?.length);
 
 	let edit = false;
@@ -967,8 +969,8 @@
 										? (path) => onOpenPath?.(path, message.model)
 										: null}
 									messageId={message.id}
-									content={message.content ?? ''}
-									output={message.output}
+									content={styling ? '' : message.content ?? ''}
+									output={styling ? message.output?.filter((item) => item.type !== 'message') : message.output}
 									sources={citationSources}
 									floatingButtons={message?.done &&
 										!readOnly &&
@@ -1033,7 +1035,9 @@
 							{/if}
 
 							{#if !compacting && !message.done && !message.error}
-								{#if !hasResponseContent && !readOnly}
+								{#if styling && message.content}
+									<span role="status" class="text-sm text-base-500">回答を作成し、文体を整えています…</span>
+								{:else if !hasResponseContent && !readOnly}
 									{#key message.id}
 										<AnswerWait answerId={message.id}>
 											{#if !hasVisibleStatus}

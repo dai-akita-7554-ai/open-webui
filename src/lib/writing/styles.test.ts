@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { analysisSamples, examples, validateProfiles, writingHistory } from './styles';
+import { analysisSamples, examples, validateProfiles } from './styles';
 
 describe('writing profiles', () => {
 	it('rejects duplicates, blank data and excessive payloads, permits manually specified rules', () => {
@@ -28,20 +28,5 @@ describe('writing profiles', () => {
 		expect(short[0]).toMatch(/^冒頭.*\n…\n.*結び$/);
 		expect(decodeURIComponent(encodeURIComponent(short[0]))).toBe(short[0]);
 		expect(examples([long], '')[0].length).toBeLessThanOrEqual(1600);
-	});
-	it('sends only recent text turns, excluding tools, references and metadata', () => {
-		const messages = writingHistory([
-			{ role: 'assistant', content: 'old'.repeat(12000) },
-			{ role: 'system', content: 'hidden' },
-			{ role: 'tool', content: 'hidden' },
-			{ role: 'user', content: [{ type: 'image_url' }] },
-			{ role: 'assistant', content: '文案' },
-			{ ...{ role: 'user', content: 'もっと短く', files: ['private'] } }
-		]);
-		expect(messages).toEqual([
-			{ role: 'assistant', content: '文案' },
-			{ role: 'user', content: 'もっと短く' }
-		]);
-		expect(() => writingHistory([{ role: 'user', content: 'x'.repeat(32001) }])).toThrow();
 	});
 });

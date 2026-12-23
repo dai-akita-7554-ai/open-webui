@@ -283,7 +283,7 @@ from open_webui.utils.middleware import (
     route_chat_model,
 )
 from open_webui.utils.misc import get_response_error_detail, merge_model_params
-from open_webui.utils import local_images, system_guide
+from open_webui.utils import local_images, system_guide, writing_output
 from open_webui.utils.answer_queue import answering, answers
 from open_webui.utils.system_load import sampler
 from open_webui.utils.model_ids import strip_provider_model_prefix
@@ -1357,6 +1357,9 @@ async def chat_completion(
             },
         }
 
+        writing_id = await writing_output.select_style(
+            request, user, form_data.pop('writing_id', None), metadata, existing_chat, is_new_chat
+        )
         if is_new_chat:
             metadata['chat_id'] = str(uuid4())
 
@@ -1365,6 +1368,7 @@ async def chat_completion(
             assistant_message['meta'] = {
                 **({'run_id': str(uuid4())} if metadata.get('session_id') else {}),
                 'response_started_at': time.time(),
+                **({'styling': True} if writing_id else {}),
             }
             # Agent models disappear with their machine.
             assistant_message['modelName'] = agent_model['name'] if agent_model else None
@@ -1511,6 +1515,7 @@ async def chat_completion(
                                 else [],
                                 'files': metadata.get('files') or [],
                                 'esaEnabled': (metadata.get('features') or {}).get('esa') is True,
+                                **({'writingId': writing_id} if writing_id else {}),
                                 'tags': [],
                                 'timestamp': int(time.time() * 1000),
                             },
@@ -1716,6 +1721,11 @@ async def chat_completion(
                 # A historical response without a recorded start remains unknown.
                 response_meta = dict(message.get('meta') or {})
                 response_meta.pop('response_ended_at', None)
+                if writing_id:
+                    response_meta['styling'] = True
+                else:
+                    response_meta.pop('styling', None)
+                    response_meta.pop('writing_id', None)
                 if run_id:
                     response_meta['run_id'] = run_id
                 message['meta'] = response_meta
@@ -1843,6 +1853,8 @@ async def chat_completion(
                 else:
                     ctx.update(form_data=form_data, metadata=metadata, events=events)
 
+                if writing_id and not form_data.get('response_format'):
+                    ctx['writing_id'] = writing_id
                 return await process_chat_response(response, ctx)
             except asyncio.CancelledError:
                 log.info('Chat processing was cancelled')

@@ -1,5 +1,4 @@
 <script lang="ts">
-	import { writeDraft } from '$lib/writing/inference';
 	import { maxImages, visionModel } from '$lib/utils/lanVision';
 	import { captureSession, getAccessToken, clearAccessToken } from '$lib/stores/session';
 	import { getMachines } from '$lib/apis/machines';
@@ -596,19 +595,12 @@
 	}
 	let esaEnabled = false;
 	let writingId = '';
-	let writingTask: AbortController | undefined;
-
 	function chooseWriting(id: string) {
-		if (isShared || writingTask) return;
-		if (id && files.length) {
-			toast.error('文体を選ぶ前に添付を外してください。');
-			return;
-		}
-		writingId = id;
+		if (!isShared) writingId = id;
 	}
 
 	$: writing = $user && !isShared && !isTemporaryEnforced() && !($selectedFolder && !$chatId)
-		? { selected: writingId, choose: chooseWriting, disabled: !!(loading || streaming || processing || writingTask) }
+		? { selected: writingId, choose: chooseWriting, disabled: !!(loading || streaming || processing) }
 		: undefined;
 	let codeInterpreterEnabled = false;
 	let webSearchActive = false;
@@ -1266,7 +1258,7 @@
 	};
 	onDestroy(() => chatLoadController.abort());
 	const cacheOpenChat = () => {
-		if (loading || generating || writingTask || runIds?.length || $temporaryChat || chat?.id !== $chatId) return;
+		if (loading || generating || runIds?.length || $temporaryChat || chat?.id !== $chatId) return;
 		cacheChat({
 			...chat,
 			variables: chatVariables,
@@ -3403,7 +3395,7 @@
 	$: if (selectedModelIds && $models && $config) bridge?.syncModel();
 
 	const dispatchCallOverlayAudio = (message, final = false) => {
-		if (message.error || !$voiceCall || callMode !== 'current') {
+		if ((!final && message.meta?.styling) || message.error || !$voiceCall || callMode !== 'current') {
 			return;
 		}
 
@@ -5337,10 +5329,6 @@
 				return { status: 'rejected' };
 			}
 		}
-		if (writingId && (writingTask || streaming || bridgeRequest || files.length || selectedModelIds.length !== 1 || userPrompt.length > 32000)) {
-			toast.error('文体指定ではローカルモデルを1つ選び、添付なしの文章を32000文字以内で1件ずつ送信してください。');
-			return { status: 'rejected' };
-		}
 		if (processing === 'uploading') return { status: 'deferred' };
 		if ($models === null) return { status: 'deferred' };
 		emitTyping(false);
@@ -5456,7 +5444,6 @@
 			$selectedFolder && !$chatId && !bridgeRequest && !($voiceCall && callMode === 'current');
 		if (
 			!openingFolderTab &&
-			!writingId &&
 			$config?.features?.enable_web_search_confirmation &&
 			searchIntent(userPrompt ?? '') !== 'never' &&
 			webSearchActive &&
@@ -5557,65 +5544,6 @@
 		($models ?? []).find((model) => model.id === id) ??
 		(id.startsWith('agent:') ? { id, name: modelNameFromId(id) } : undefined);
 
-	// A style turn never enters the search planner, agent queue or background title tasks.
-	async function sendWriting(parentId: string, modelIds: string[], turns: any[], prefix = '') {
-		const parent = history.messages[parentId];
-		const model = getModel(modelIds[0]);
-		if (!$user || !model || modelIds.length !== 1 || parent?.files?.length || isShared || writingTask) {
-			toast.error('文体指定では添付を外し、ローカルモデルを1つ選んでください。');
-			return { status: 'rejected' as const };
-		}
-		const context = { model: model.id, owner: $user.id };
-		const style = writingId;
-		const source = history;
-		const previous = history.currentId;
-		const id = uuidv4();
-		const sameSession = captureSession();
-		const task = new AbortController();
-		writingTask = task;
-		const signal = AbortSignal.any([chatLoadController.signal, task.signal]);
-		let target = $chatId;
-		const active = () => !signal.aborted && sameSession() && source === history && target === $chatId;
-		try {
-			if (!target) target = await initChatHandler(source, parent.content.slice(0, 50));
-			else if (!$temporaryChat) {
-				await updateChatById(getAccessToken(), target, { history: source, writingId: style });
-			}
-			if (!target || !active()) return { status: 'rejected' as const };
-			const reply = {
-				id, parentId, role: 'assistant', childrenIds: [], content: '', done: false, writingDraft: true,
-				user_id: context.owner, model: model.id, modelName: model.name ?? model.id,
-				modelIdx: 0, timestamp: Math.floor(Date.now() / 1000)
-			};
-			parent.childrenIds = [...(parent.childrenIds ?? []), id];
-			history.messages[id] = reply;
-			history.currentId = id;
-			getMessageStream(target, id);
-			await tick();
-			scrollToBottom();
-			const content = await writeDraft(context, style, turns, id, signal);
-			if (!active()) return { status: 'rejected' as const };
-			history.messages[id] = { ...reply, content: prefix + content, done: true };
-			if (!$temporaryChat) {
-				const saved = await updateChatById(getAccessToken(), target, { history, writingId: style });
-				if (active()) chat = saved;
-			}
-			scrollToBottom();
-			return { status: 'submitted' as const, chatId: target, userMessageId: parentId, assistantMessageId: id, runIds: [] };
-		} catch (e) {
-			if (!signal.aborted && sameSession()) toast.error(e instanceof Error ? e.message : '文体指定の回答を保存できませんでした。');
-			return { status: 'rejected' as const };
-		} finally {
-			if (writingTask === task) writingTask = undefined;
-			delete messageStreams[id];
-			if (history === source && history.messages[id]?.done === false) {
-				parent.childrenIds = parent.childrenIds.filter((child: string) => child !== id);
-				delete history.messages[id];
-				if (history.currentId === id) history.currentId = previous;
-			}
-		}
-	}
-
 	const sendMessage = async (
 		_history,
 		parentId: string,
@@ -5666,11 +5594,6 @@
 		}
 		const selectedModelIds = modelId ? [modelId] : selectedModels;
 		const signal = chatLoadController.signal;
-		if (writingId) {
-			const turns = messages?.length ? [...messages] : createMessagesList(_history, parentId);
-			if (regenerationPrompt) turns.push({ role: 'user', content: regenerationPrompt });
-			return sendWriting(parentId, selectedModelIds, turns);
-		}
 		let webTurn: WebDecision | null = {};
 		try {
 			processing = 'uploading';
@@ -5706,6 +5629,7 @@
 					user_id: $user?.id,
 					content: '',
 					done: false,
+					...(writingId && !isShared ? { meta: { styling: true } } : {}),
 					model: model.id,
 					modelName: model.name ?? model.id,
 					modelIdx: modelIdx ? modelIdx : _modelIdx,
@@ -6055,6 +5979,7 @@
 						: {})
 				},
 				approved_web: webTurn.sources,
+				...(writingId && !isShared ? { writing_id: writingId } : {}),
 				variables: {
 					...getPromptVariables(
 						$user?.name,
@@ -6255,10 +6180,6 @@
 	};
 
 	const stopResponse = async (processQueue = true, messageId = history.currentId) => {
-		if (writingTask) {
-			writingTask.abort();
-			return;
-		}
 		const responseMessage = messageId ? history.messages[messageId] : null;
 		if (responseMessage && (responseMessage.user_id ?? chat?.user_id ?? $user?.id) !== $user?.id)
 			return;
@@ -6449,11 +6370,6 @@
 	};
 
 	const continueResponse = async (message) => {
-		if (writingId) {
-			const turns = createMessagesList(history, message.id);
-			turns.push({ role: 'user', content: '直前の文章の続きを書いてください。続きの部分だけを返してください。' });
-			return sendWriting(message.parentId, selectedModels, turns, message.content + '\n');
-		}
 		if (history.messages[message.parentId]?.localImage) return regenerateResponse(message);
 		console.log('continueResponse');
 		const _chatId = JSON.parse(JSON.stringify($chatId));
@@ -6468,6 +6384,7 @@
 			if (model) {
 				delete getMessageStream(_chatId, responseMessage.id).sequence;
 				responseMessage.done = false;
+				responseMessage.meta = { ...responseMessage.meta, styling: !!writingId && !isShared };
 				responseMessage.error = null;
 				await tick();
 

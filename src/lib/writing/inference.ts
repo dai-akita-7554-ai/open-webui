@@ -1,14 +1,14 @@
 import { vaultRequest } from '$lib/apis/vault';
 import type { Unlock } from '$lib/encryption/vault';
 import { captureSession } from '$lib/stores/session';
-import { analysisSamples, examples, writingHistory } from './styles';
+import { analysisSamples, examples } from './styles';
 import { loadProfiles } from './storage';
 
 export type WritingContext = { owner: string; model: string; session?: Unlock };
 
 async function infer(
 	{ owner, model, session }: WritingContext,
-	purpose: 'analyze' | 'draft',
+	purpose: 'analyze' | 'restyle',
 	input: Record<string, unknown>,
 	signal: AbortSignal
 ) {
@@ -39,30 +39,44 @@ export function analyzeStyle(context: WritingContext, samples: string[], signal:
 	return infer(context, 'analyze', { samples: analysisSamples(samples) }, signal);
 }
 
-export async function writeDraft(
+// The encrypted composer has already finished inference, search and tool execution.
+// Only the final prose and selected references are needed for this isolated request.
+export async function styleAnswer(
 	context: WritingContext,
 	selected: string,
-	history: Parameters<typeof writingHistory>[0],
+	answer: string,
 	answerId: string,
 	signal: AbortSignal
 ) {
-	// Recheck after edits or deletion in another tab. Never silently submit through ordinary tools.
-	const messages = writingHistory(history);
-	const current = captureSession();
-	const { profiles, owner } = await loadProfiles(context.session, signal);
 	signal.throwIfAborted();
-	const profile = profiles.find((p) => p.id === selected);
-	if (!current() || owner !== context.owner || !profile)
-		throw Error('文体を読み込めません。文体を選び直してください。');
-	return infer(
-		context,
-		'draft',
-		{
-			messages,
-			answer_id: answerId,
-			rules: profile.rules,
-			samples: examples(profile.samples, messages.at(-1)!.content)
-		},
-		signal
-	);
+	if (
+		!selected ||
+		!answer.trim() ||
+		answer.length > 32000 ||
+		/<\/?(?:details|think|tool_call|tool_response)\b/i.test(answer)
+	)
+		return answer;
+	const current = captureSession();
+	try {
+		const { profiles, owner } = await loadProfiles(context.session, signal);
+		signal.throwIfAborted();
+		const profile = profiles.find((p) => p.id === selected);
+		if (!current() || owner !== context.owner || !profile) return answer;
+		const result = await infer(
+			context,
+			'restyle',
+			{
+				answer,
+				answer_id: answerId,
+				rules: profile.rules,
+				samples: examples(profile.samples, answer)
+			},
+			signal
+		);
+		return result?.trim() ? result : answer;
+	} catch {
+		signal.throwIfAborted();
+		// Missing profile, denied model access, timeout or an invalid reply.
+		return answer;
+	}
 }

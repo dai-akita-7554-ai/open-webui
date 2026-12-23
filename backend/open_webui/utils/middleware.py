@@ -80,7 +80,7 @@ from open_webui.socket.main import (
     get_event_emitter,
 )
 from open_webui.runs import append_response_stream, clear_response_stream, save_response_stream
-from open_webui.utils import chat_titles, local_service
+from open_webui.utils import chat_titles, local_service, writing_output
 from open_webui.utils.access_control import has_permission
 from open_webui.utils.access_control.files import get_owner_accessible_folder_files
 from open_webui.utils.access_control.folders import has_folder_access
@@ -3941,7 +3941,9 @@ async def resume_tool_calls(request, form_data, user, model, metadata, message) 
             return True
 
 
-async def pause_for_tool_approval(chat_id: str, message_id: str, output: list[dict], form_data: dict, metadata: dict):
+async def pause_for_tool_approval(
+    chat_id: str, message_id: str, output: list[dict], form_data: dict, metadata: dict, *, writing_id=None
+):
     result_call_ids = {
         item.get('call_id') for item in output if item.get('type') == 'function_call_output' and item.get('call_id')
     }
@@ -3970,6 +3972,7 @@ async def pause_for_tool_approval(chat_id: str, message_id: str, output: list[di
             'output': output,
             'meta': {
                 **(metadata.get('tool_approval') or {}),
+                **({'styling': True, 'writing_id': writing_id} if writing_id else {}),
                 'session_id': metadata.get('session_id'),
                 'tool_ids': metadata.get('tool_ids') or [],
                 'skill_ids': metadata.get('skill_ids') or [],
@@ -4641,6 +4644,8 @@ async def non_streaming_chat_response_handler(response, ctx):
                             }
                         )
 
+                    # Keep a view of the new parts only, even when we append to a previous reply.
+                    new_output = response_output
                     if continuing:
                         message = ctx.get('assistant_message') or {}
                         previous = message.get('output') or []
@@ -4672,6 +4677,18 @@ async def non_streaming_chat_response_handler(response, ctx):
                         content = get_output_text(response_output)
 
                     response_output = [*(metadata.get('initial_output') or []), *response_output]
+                    if ctx.get('writing_id') and not tool_calls and 'error' not in response_data:
+                        reason = choices[0].get('finish_reason') if choices else None
+                        try:
+                            if await writing_output.style_output(ctx, new_output, reason):
+                                content = get_output_text(response_output)
+                        except asyncio.CancelledError:
+                            # The normal response has finished. Keep it on stop, as for streams.
+                            if save_to_chat:
+                                await Chats.upsert_message_to_chat_by_id_and_message_id(
+                                    chat_id, metadata['message_id'], {'done': True, 'output': response_output}
+                                )
+                            raise
                     from open_webui.utils.subagents import has_upcoming_reply
 
                     await event_emitter(
@@ -5212,7 +5229,8 @@ async def streaming_chat_response_handler(response, ctx):
                 # Save the paused reply, then drop its live copy so a reload shows the saved one.
                 if is_saved_chat_id(metadata.get('chat_id')) and metadata.get('message_id'):
                     await pause_for_tool_approval(
-                        metadata['chat_id'], metadata['message_id'], full_output(), form_data, metadata
+                        metadata['chat_id'], metadata['message_id'], full_output(), form_data, metadata,
+                        writing_id=ctx.get('writing_id'),
                     )
                 await clear_response_stream(request.app.state.redis, response_stream_run_id)
                 await event_emitter({'type': 'chat:completion', 'data': {'output': full_output()}})
@@ -7080,6 +7098,10 @@ async def streaming_chat_response_handler(response, ctx):
                     if item.get('status') == 'in_progress':
                         item['status'] = 'completed'
 
+                # Keep previous turns, tool outputs and reasoning intact. No tool
+                # recovery or further generation is performed on the rewritten text.
+                if ctx.get('writing_id') and await writing_output.style_output(ctx, output, finish_reason):
+                    content_parts[:] = [get_output_text(output)]
                 current_output = full_output()
                 title = await Chats.get_chat_title_by_id(metadata['chat_id']) if save_to_chat else ''
                 data = {

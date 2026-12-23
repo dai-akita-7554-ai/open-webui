@@ -273,6 +273,11 @@ async def build_tool_approval_resume_payload(chat_id: str, message_id: str, chat
         'variables': message_meta.get('variables') or {},
         'chat_variables': chat.variables if (assistant_message.get('user_id') or chat.user_id) == chat.user_id else {},
         'session_id': message_meta.get('session_id'),
+        **(
+            {'writing_id': message_meta['writing_id']}
+            if message_meta.get('writing_id') and (assistant_message.get('user_id') or chat.user_id) == chat.user_id
+            else {}
+        ),
         'chat_id': chat_id,
         'id': message_id,
         'parent_id': user_message.get('parentId'),

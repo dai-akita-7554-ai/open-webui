@@ -49,8 +49,8 @@ export function validateProfiles(profiles: StyleProfile[]) {
 }
 
 // Rank on the device. Rare matching bigrams (e.g. 納期) count more than common greetings.
-export function examples(samples: string[], question: string) {
-	const terms = new Set(keywords(question));
+export function examples(samples: string[], answer: string) {
+	const terms = new Set(keywords(answer));
 	const frequency = new Map<string, number>();
 	const rows = samples.map((text) => {
 		const words = keywords(text);
@@ -84,21 +84,4 @@ function excerpt(text: string, size: number) {
 export function analysisSamples(samples: string[]) {
 	const size = Math.floor(24000 / samples.length);
 	return samples.map((s) => excerpt(s, size));
-}
-
-type Turn = { role: string; content: unknown };
-
-export function writingHistory(history: Turn[]) {
-	const messages: { role: string; content: string }[] = [];
-	let remaining = 32000;
-	for (const { role, content } of history.slice().reverse()) {
-		if (!['user', 'assistant'].includes(role) || typeof content !== 'string' || !content.trim())
-			continue;
-		if (content.length > remaining || messages.length >= 20) break;
-		messages.unshift({ role, content });
-		remaining -= content.length;
-	}
-	if (!messages.length || messages.at(-1)?.role !== 'user')
-		throw Error('依頼を32000文字以内の文章で入力してください。');
-	return messages;
 }

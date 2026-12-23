@@ -1,6 +1,6 @@
 <script lang="ts">
 	import WritingControls from '../chat/WritingControls.svelte';
-	import { writeDraft } from '$lib/writing/inference';
+	import { styleAnswer } from '$lib/writing/inference';
 	import ServerStatus from '../common/ServerStatus.svelte';
 	import { createEventDispatcher, getContext, onMount, onDestroy, tick } from 'svelte';
 	import { getModels } from '$lib/apis';
@@ -130,6 +130,7 @@
 	let partial = '';
 	let answerId = '';
 	let generating = false;
+	let styleTask: AbortController | undefined;
 	let stopped = false;
 	let unsaved = '';
 	let canStop = false;
@@ -147,10 +148,6 @@
 	}
 
 	function addEntry(entry: Entry) {
-		if (documentData?.chat.writingId) {
-			toast.error('添付を使うには文体を「標準」に戻してください。');
-			return;
-		}
 		checkCount([...attached, entry].filter((e) => imageName(e.label)).length);
 		attached = [...attached, entry];
 	}
@@ -179,10 +176,6 @@
 		document.getElementById('search-input')?.focus();
 	}
 	function attachMany(list: FileList | null) {
-		if (documentData?.chat.writingId) {
-			toast.error('添付を使うには文体を「標準」に戻してください。');
-			return;
-		}
 		const items = Array.from(list ?? []);
 		if (items.length)
 			void run(async () => {
@@ -285,6 +278,7 @@
 						: $i18n.t('vault.failed');
 		} finally {
 			busy = generating = canStop = analyzing = false;
+			styleTask = undefined;
 			progress = partial = '';
 			await tick();
 			if (
@@ -418,9 +412,9 @@
 			python: pythonCode,
 			timestamp: Math.floor(Date.now() / 1000),
 			parentId,
-			...(role === 'user' && !data.chat.writingId ? { pythonMode, urls: webUrls } : {}),
-			...(role === 'assistant' && (original ? original.writingDraft : data.chat.writingId && !pythonCode)
-				? { writingDraft: true } : {}),
+			...(role === 'user' ? { pythonMode, urls: webUrls } : {}),
+			// Keep legacy drafts plain text when edited. New replies use the normal citation renderer.
+			...(original?.writingDraft ? { writingDraft: true } : {}),
 			...(original ? { model: original.model, localImage: original.localImage } : {}),
 			childrenIds: [],
 			files: original?.files ?? references.map((e) => ({ id: e.id, name: e.label }))
@@ -453,10 +447,6 @@
 		entries = [current, ...entries.filter((e) => e.id !== current.id || e.kind !== 'chat')];
 	}
 	function chooseWriting(id: string) {
-		if (id && (webUrls.trim() || attached.length)) {
-			toast.error('文体を選ぶ前に、添付と取得するURLを外してください。');
-			return;
-		}
 		void run(async () => {
 			toolsOpen = false;
 			const data = structuredClone(documentData);
@@ -596,22 +586,7 @@
 			attached = [];
 		}
 		const style = documentData.chat.writingId;
-		if (style) {
-			if (inputs.length || webUrls.trim() || question.length > 32000)
-				throw Error('文体指定では添付とURL取得を外し、文章を32000文字以内で送信してください。');
-			await saveQuestion();
-			const target = retry?.id ?? documentData.chat.history.currentId;
-			answerId = crypto.randomUUID();
-			generating = canStop = true;
-			await scroll();
-			const result = await writeDraft(
-				{ owner: session.owner, model, session }, style,
-				[...previous, { role: 'user', content: question }], answerId, task.signal
-			);
-			task.signal.throwIfAborted();
-			await saveAnswer(result, target);
-			return;
-		}
+		const sameSession = captureSession();
 		// Only signal presence. Keep names and file contents out of guide classification.
 		const hasAttachments = inputs.length > 0;
 		// Resolve help before external searches or opening selected private material.
@@ -790,6 +765,7 @@
 					},
 					task.signal,
 					(text) => {
+						if (style) return;
 						const follow =
 							messagesPane &&
 							messagesPane.scrollHeight - messagesPane.clientHeight - messagesPane.scrollTop < 96;
@@ -829,6 +805,26 @@
 			if (!task.signal.aborted) throw e;
 			stopped = true;
 			return;
+		}
+		task.signal.throwIfAborted();
+		if (style && !answer.startsWith('【操作ガイド】') && answer.trim() !== searchFallback) {
+			// Stopping just the rewrite keeps the completed answer. Locking cancels the entire turn.
+			if (!sameSession()) return;
+			styleTask = new AbortController();
+			answerId = crypto.randomUUID();
+			try {
+				answer = await styleAnswer(
+					{ owner: session.owner, model, session },
+					style,
+					answer,
+					answerId,
+					AbortSignal.any([task.signal, styleTask.signal])
+				);
+			} catch (e) {
+				if (!styleTask.signal.aborted) throw e;
+			}
+			task.signal.throwIfAborted();
+			if (!sameSession()) return;
 		}
 		await saveAnswer(answer, target);
 	}
@@ -1356,7 +1352,8 @@
 					{#if !partial}
 						{#key answerId}
 							<AnswerWait {answerId}>
-								{#if analyzing}<span role="status" class="text-sm text-base-500"
+								{#if styleTask}<span role="status" class="text-sm text-base-500">文体を適用中…</span>
+								{:else if analyzing}<span role="status" class="text-sm text-base-500"
 										>{$i18n.t('vision.analyzing')}</span
 									>
 								{:else}<span role="status" class="text-sm text-base-500"
@@ -1517,73 +1514,70 @@
 					/>
 				{/key}
 				{#if documentData?.chat.writingId}
-					<p class="mx-2 text-xs text-base-500">会話の文章だけを使います。検索・ツール・添付は「標準」で使えます。</p>
-				{:else}
-					<EsaControl
-						checked={esaEnabled}
-						disabled={busy}
-						change={(value) =>
-							run(async () => {
-								esaEnabled = value;
-								if (current.revision) await persist(structuredClone(documentData));
-							})}
-					/>
+					<p class="mx-2 text-xs text-base-500">回答を作成してから、選んだ文体で仕上げます。</p>
 				{/if}
+				<EsaControl
+					checked={esaEnabled}
+					disabled={busy}
+					change={(value) =>
+						run(async () => {
+							esaEnabled = value;
+							if (current.revision) await persist(structuredClone(documentData));
+						})}
+				/>
 				<div class="flex items-center gap-1.5">
-					{#if !documentData?.chat.writingId}
-						<input
-							class="hidden"
-							type="file"
-							multiple
-							bind:this={filePicker}
-							disabled={busy}
-							on:change={(event) => {
-								attachMany(event.currentTarget.files);
-								event.currentTarget.value = '';
-							}}
-						/>
+					<input
+						class="hidden"
+						type="file"
+						multiple
+						bind:this={filePicker}
+						disabled={busy}
+						on:change={(event) => {
+							attachMany(event.currentTarget.files);
+							event.currentTarget.value = '';
+						}}
+					/>
+					<button
+						type="button"
+						class={icon}
+						aria-label={$i18n.t('vault.attach')}
+						title={$i18n.t('vault.attach')}
+						disabled={busy}
+						on:click={() => filePicker.click()}><Plus className="size-5" /></button
+					>
+					<ImagePicker disabled={busy} pick={attachMany} />
+					{#if localImages}
+						<LocalImageButton disabled={busy || !!editing || !limits || !model} open={() => imageDialog.open()} />
+					{/if}
+					<button
+						type="button"
+						disabled={busy}
+						class="flex items-center gap-1.5 rounded-full p-1.5 text-xs {web.enabled
+							? 'text-blue-600 dark:text-blue-300 bg-blue-50 dark:bg-blue-900/40'
+							: 'text-base-500'}"
+						aria-label={$i18n.t('vault.webWithPages')}
+						title={$i18n.t('vault.webWithPages')}
+						aria-pressed={web.enabled}
+						on:click={() => run(() => webSetting(!web.enabled))}
+					>
+						<GlobeAlt className="size-4" />{#if web.enabled}<span class="hidden sm:inline"
+								>{$i18n.t('vault.web')}</span
+							>{/if}
+					</button>
+					{#if pythonMode || selection.length || webUrls.trim()}
 						<button
+							class="min-w-0 truncate text-xs text-blue-600 dark:text-blue-300"
 							type="button"
-							class={icon}
-							aria-label={$i18n.t('vault.attach')}
-							title={$i18n.t('vault.attach')}
-							disabled={busy}
-							on:click={() => filePicker.click()}><Plus className="size-5" /></button
+							on:click={() => (toolsOpen = true)}
 						>
-						<ImagePicker disabled={busy} pick={attachMany} />
-						{#if localImages}
-							<LocalImageButton disabled={busy || !!editing || !limits || !model} open={() => imageDialog.open()} />
-						{/if}
-						<button
-							type="button"
-							disabled={busy}
-							class="flex items-center gap-1.5 rounded-full p-1.5 text-xs {web.enabled
-								? 'text-blue-600 dark:text-blue-300 bg-blue-50 dark:bg-blue-900/40'
-								: 'text-base-500'}"
-							aria-label={$i18n.t('vault.webWithPages')}
-							title={$i18n.t('vault.webWithPages')}
-							aria-pressed={web.enabled}
-							on:click={() => run(() => webSetting(!web.enabled))}
-						>
-							<GlobeAlt className="size-4" />{#if web.enabled}<span class="hidden sm:inline"
-									>{$i18n.t('vault.web')}</span
-								>{/if}
+							{[
+								pythonMode ? 'Python' : '',
+								selection.length ? $i18n.t('vault.knowledge') + ' ' + selection.length : '',
+								webUrls.trim() ? 'URL' : ''
+							]
+								.filter(Boolean)
+								.join(' · ')}
 						</button>
-						{#if pythonMode || selection.length || webUrls.trim()}
-							<button
-								class="min-w-0 truncate text-xs text-blue-600 dark:text-blue-300"
-								type="button"
-								on:click={() => (toolsOpen = true)}
-							>
-								{[
-									pythonMode ? 'Python' : '',
-									selection.length ? $i18n.t('vault.knowledge') + ' ' + selection.length : '',
-									webUrls.trim() ? 'URL' : ''
-								]
-									.filter(Boolean)
-									.join(' · ')}
-							</button>
-						{/if}
 					{/if}
 					{#if documentData && !($user?.role !== 'admin' && $user?.permissions?.chat?.temporary && $user?.permissions?.chat?.temporary_enforced)}
 						<WritingControls context={{owner: session.owner, model, session}}
@@ -1609,7 +1603,7 @@
 						aria-label={$i18n.t('Tools')}
 						aria-expanded={toolsOpen}
 						aria-controls="vault-tools"
-						disabled={busy || !!documentData?.chat.writingId}
+						disabled={busy}
 						on:click={() => (toolsOpen = !toolsOpen)}
 						><AdjustmentsHorizontal className="size-5" /></button
 					>
@@ -1622,7 +1616,7 @@
 								aria-label={$i18n.t('vault.stop')}
 								title={$i18n.t('vault.stop')}
 								on:click={() => {
-									task.abort();
+									(styleTask ?? task).abort();
 									stopped = true;
 								}}><Stop /></button
 							>
