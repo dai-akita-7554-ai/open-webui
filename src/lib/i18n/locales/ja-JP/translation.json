@@ -6174,7 +6174,7 @@
 	"vault.copyCode": "コードをコピー",
 	"vault.title": "暗号化チャット",
 	"vault.unlock": "暗号化チャットのロックを解除",
-	"vault.unsaved": "回答を保存できなかったため、入力欄にコピーしました。",
+	"vault.unsaved": "回答を保存できませんでした。必要な内容をコピーしてから閉じてください。",
 	"vault.unsupported": "このファイルからテキストを抽出できません。",
 	"vault.working": "処理中…",
 	"vault.limit.searchSeconds": "チャット検索（秒）",

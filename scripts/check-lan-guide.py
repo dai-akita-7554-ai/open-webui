@@ -25,6 +25,7 @@ from check_writing import check_writing, check_writing_migration, setup_vault, w
 # Hold two streams past their response headers, then admit the third.
 started = [threading.Event() for _ in range(3)]
 finish = [threading.Event() for _ in range(3)]
+vault_finish = [threading.Event() for _ in range(5)]
 MODEL = 'local-test'
 TEST_NAME = '検証用チャット'
 QUESTION = '在庫一覧の更新ボタンを自動化したいです。ソースを添付します。'
@@ -199,6 +200,15 @@ class ModelHandler(BaseHTTPRequestHandler):
                 index = int(gate[1])
                 started[index].set()
                 assert finish[index].wait(45)
+            gate = re.search(r'VAULT_GATE_([0-4])', current)
+            if gate:
+                index = int(gate[1])
+                assert prompt.count('VAULT_GATE_') == 1, 'Unexpected history from a different vault chat'
+                partial = 'Web検索はオフです。' if index == 3 else f'VAULT_REPLY_{index}'
+                result.update(object='chat.completion.chunk', choices=[{'index': 0, 'delta': {'content': partial}}])
+                self.wfile.write(f'data: {json.dumps(result)}\n\n'.encode())
+                assert vault_finish[index].wait(45)
+                text = '外部情報を確認していません。' if index == 3 else ' complete'
             if 'QUEUE_RESUME' in str(payload['messages'][-1]['content']):
                 text = 'QUEUE_ANSWER'
             # Standard chat supplies file IDs to the model. Vault chat sends the extracted text.
@@ -1020,6 +1030,117 @@ def test_wait(page, field, admin, bbs_admin, encrypted):
     print('PASS: answer count, cancellation and automatic start', encrypted, flush=True)
 
 
+def test_vault_background(page, field, secret):
+    sidebar = page.locator('aside')
+    new_chat = sidebar.get_by_role('button', name='新しいチャット', exact=True)
+    stream = page.get_by_test_id('vault-stream')
+    replies = page.locator('article[data-role=assistant]')
+    offer = page.locator('dialog[data-testid="web-offer"][open]')
+    leaks = []
+
+    def track(req):
+        if req.method == 'POST' and req.url.endswith('/vault/web'):
+            leaks.append('unexpected Web search')
+        if req.method == 'PUT' and '/vault/records/' in req.url and b'VAULT_' in req.post_data_buffer:
+            leaks.append('unexpected plaintext')
+
+    def chat(index):
+        return sidebar.locator(f'button[title="VAULT_GATE_{index}"]')
+
+    def start(index):
+        new_chat.click()
+        field.fill(f'VAULT_GATE_{index}')
+        field.press('Control+Enter')
+        if index == 2:
+            expect(page.get_by_test_id('answer-wait')).to_contain_text('次はあなたの番', timeout=10000)
+        else:
+            prefix = 'Web検索はオフです。' if index == 3 else f'VAULT_REPLY_{index}'
+            expect(stream).to_contain_text(prefix, timeout=10000)
+        expect(new_chat).to_be_enabled()
+        expect(chat(index).get_by_test_id('vault-generating')).to_be_visible()
+        expect(page.locator('main #chat-input')).to_be_disabled()
+
+    page.on('request', track)
+    try:
+        for index in range(3):
+            start(index)
+        expect(sidebar.get_by_test_id('vault-generating')).to_have_count(3)
+        desktop = page.viewport_size
+        page.set_viewport_size({'width': 390, 'height': 844})
+        page.locator('main header').get_by_role('button', name='チャット', exact=True).click()
+        chat(0).click()
+        expect(stream).to_have_text('VAULT_REPLY_0')
+        expect(sidebar).to_be_hidden()
+        page.set_viewport_size(desktop)
+        chat(1).click()
+        expect(stream).to_have_text('VAULT_REPLY_1')
+        page.get_by_role('button', name='停止', exact=True).click()
+        field.wait_for()
+        vault_finish[1].set()
+        chat(2).click()
+        expect(stream).to_have_text('VAULT_REPLY_2', timeout=10000)
+        full_search = sidebar.get_by_text('チャット本文検索', exact=True)
+        full_search.click()
+        keyword = sidebar.get_by_placeholder('キーワード（AND検索）')
+        keyword.fill('VAULT_GATE_2')
+        vault_finish[0].set()
+        expect(chat(0).get_by_test_id('vault-generating')).to_have_count(0)
+        expect(keyword).to_have_value('VAULT_GATE_2')
+        full_search.click()
+        expect(stream).to_have_text('VAULT_REPLY_2')
+        expect(replies).to_have_count(0)
+        chat(0).click()
+        expect(replies).to_contain_text('VAULT_REPLY_0 complete')
+
+        # A delayed Web suggestion must never request consent in a different chat.
+        start(3)
+        chat(0).click()
+        expect(replies).to_contain_text('VAULT_REPLY_0 complete')
+        vault_finish[3].set()
+        expect(chat(3).get_by_test_id('vault-awaiting')).to_be_visible()
+        expect(offer).to_have_count(0)
+        chat(3).click()
+        offer.get_by_role('button', name='検索せずに回答', exact=True).click()
+        field.wait_for()
+
+        # Reject only the background answer write; the displayed chat must remain untouched.
+        start(4)
+        chat(0).click()
+        expect(replies).to_contain_text('VAULT_REPLY_0 complete')
+        field.fill('unrelated draft')
+        page.route('**/vault/records/chat/*', lambda route: route.fulfill(status=409, json={}), times=1)
+        vault_finish[4].set()
+        expect(chat(4)).to_contain_text('エラー')
+        expect(field).to_have_value('unrelated draft')
+        expect(page.get_by_test_id('vault-unsaved')).to_have_count(0)
+        chat(4).click()
+        expect(page.get_by_test_id('vault-unsaved')).to_contain_text('VAULT_REPLY_4 complete')
+        expect(replies).to_have_count(0)
+
+        # Lock with chat 2 still receiving a reply in the background, then decrypt fresh copies.
+        expect(chat(2).get_by_test_id('vault-generating')).to_be_visible()
+        page.get_by_role('button', name='ロック', exact=True).click()
+        page.locator('form input[type=password]').fill(secret)
+        vault_finish[2].set()
+        page.locator('form button[type=submit]').click()
+        field.wait_for()
+        expect(sidebar.get_by_test_id('vault-generating')).to_have_count(0)
+        for index in (0, 1, 2, 4):
+            chat(index).click()
+            expect(page.locator('article[data-role=user]')).to_contain_text(f'VAULT_GATE_{index}')
+            expect(page.get_by_test_id('vault-unsaved')).to_have_count(0)
+            if index == 0:
+                expect(replies).to_contain_text('VAULT_REPLY_0 complete')
+            else:
+                expect(replies).to_have_count(0)
+        assert not leaks
+    finally:
+        page.remove_listener('request', track)
+        for event in vault_finish:
+            event.set()
+    print('PASS: parallel vault streams, queue, stop, background save, Web consent and lock', flush=True)
+
+
 def test_esa(page, field, encrypted, url):
     # The preceding upload would trigger consent for attachment-derived searches.
     if encrypted:
@@ -1580,10 +1701,14 @@ def exercise(browser, url, admin, bbs_admin, encrypted):
     test_document_web(page, field, encrypted)
     check_writing(page, url, field, encrypted, replay_local_answer)
     if encrypted:
+        # Start with a fresh screen. Writing fallback notifications otherwise
+        # cover the sidebar toggle when the test switches to a phone viewport.
         page.get_by_role('button', name='ロック', exact=True).click()
         page.locator('form input[type=password]').fill(secret)
         page.locator('form button[type=submit]').click()
         field.wait_for()
+        test_vault_background(page, field, secret)
+        page.locator('aside').get_by_text('新しいチャット', exact=True).click()
         ask('このチャットで改行するには？', 'Shift+Enter')
         destination = '#enter-key-behavior-label-control'
     else:

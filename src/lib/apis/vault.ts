@@ -122,17 +122,17 @@ export async function saveRecord(
 	revision: number,
 	title: string,
 	value: unknown,
-	source_hash?: string
+	source_hash?: string,
+	signal?: AbortSignal
 ) {
 	const label = await encryptField(session, ref, revision + 1, 'label', title);
 	const payload = await encryptField(session, ref, revision + 1, 'payload', value);
-	return vaultRequest<{ revision: number }>('records/' + path(ref), 'PUT', {
-		proof: session.proof,
-		revision,
-		label,
-		payload,
-		source_hash
-	});
+	return vaultRequest<{ revision: number }>(
+		'records/' + path(ref),
+		'PUT',
+		{ proof: session.proof, revision, label, payload, source_hash },
+		signal
+	);
 }
 
 export async function removeRecord(session: Unlock, entry: Entry) {

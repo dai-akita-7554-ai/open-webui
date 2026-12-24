@@ -6174,7 +6174,7 @@
 	"vault.copyCode": "Copy code",
 	"vault.title": "Encrypted chat",
 	"vault.unlock": "Unlock encrypted chats",
-	"vault.unsaved": "Could not save the answer. A copy is in the composer.",
+	"vault.unsaved": "Could not save the answer. Copy what you need before closing.",
 	"vault.unsupported": "Cannot extract readable text from this file.",
 	"vault.working": "Processing…",
 	"vault.limit.searchSeconds": "Chat search (s)",

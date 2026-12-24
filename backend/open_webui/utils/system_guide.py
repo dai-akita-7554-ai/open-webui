@@ -60,6 +60,10 @@ RESEARCH_HELP = re.compile(
     r'(?:(?:web|ウェブ)調査|(?:添付|参照url|資料).{0,18}(?:web|ウェブ)検索)'
     r'.{0,12}(?:始め方|使い方|手順|する方法|設定|送信前|取得不能|分割調査|検索語の確認|停止するには)'
 )
+BACKGROUND_CHAT_HELP = re.compile(
+    r'(?:回答中|応答中|生成中|回答を待(?:っている|つ)間|回答待ち).{0,8}'
+    r'(?:別の?|ほかの|他の|新しい|新規)(?:チャット|スレッド)(?:に|へ|で|を|も)'
+)
 FOREIGN = re.compile(
     r'(?:chatgpt|line|discord|gmail|slack|google|github|excel|word|latex|teams|zoom|'
     r'outlook|bitlocker|ssh|postgresql|linux|windows|iphone|android|ecサイト|メール|pdf|'
@@ -194,6 +198,8 @@ def retrieve(question, *, has_attachments=False):
             (command or LOCAL.search(q)) and re.search(r'画像(?:生成|を生成)', q) and (command or HOW.search(q))
         ):
             intent = 'local_image'
+        elif not intent and BACKGROUND_CHAT_HELP.search(q) and (command or HOW.search(q)) and not LOCK.search(q):
+            intent = 'background_chat'
     local = bool(intent or LOCAL.search(q))
     screen = bool(SCREEN.search(q))
     file_help = FILE_HELP.search(q)

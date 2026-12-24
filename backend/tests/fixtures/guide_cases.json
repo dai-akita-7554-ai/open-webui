@@ -354,5 +354,10 @@
   {"id": 353, "question": "このチャットに添付した報告書の引用元をWeb検索で照合してください。", "topic": null, "mode": "normal"},
   {"id": 354, "question": "参照URLを使ったWeb調査で昨日の発表と報道の違いを比較してください。", "topic": null, "mode": "normal"},
   {"id": 355, "question": "添付論文の参考文献を取得し、原著が各主張を裏付けているか検証してください。", "topic": null, "mode": "normal"},
-  {"id": 356, "question": "前回のWeb調査では回答者のうち何人が賛成しましたか？", "topic": null, "mode": "normal"}
+  {"id": 356, "question": "前回のWeb調査では回答者のうち何人が賛成しましたか？", "topic": null, "mode": "normal"},
+  {"id": 357, "question": "暗号化チャットで回答生成中に別のチャットに切り替えてもいいですか？", "topic": "background_chat", "mode": "direct"},
+  {"id": 358, "question": "回答を待っている間に新しいチャットで質問できますか？", "topic": "background_chat", "mode": "direct"},
+  {"id": 359, "question": "「回答を待っている間に新しいチャットで質問できますか？」を英訳して。", "topic": null, "mode": "normal"},
+  {"id": 360, "question": "ChatGPTで回答生成中に別のチャットを開けますか？", "topic": null, "mode": "normal"},
+  {"id": 361, "question": "このチャットで回答生成中にロックしたらどうなりますか？", "topic": "lock", "mode": "direct"}
 ]

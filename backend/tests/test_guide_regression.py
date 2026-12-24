@@ -295,6 +295,18 @@ class AnswerTests(unittest.IsolatedAsyncioTestCase):
         self.cfg['ollama.base_urls'] = ['https://other.invalid']
         self.assertNotIn('標準のモデル接続先はローカル', await self.answer(question))
 
+    async def test_background_chat(self):
+        question = '回答を待っている間に新しいチャットで質問できますか？'
+        for encrypted in (False, True):
+            self.user.encrypted_storage = encrypted
+            answer = await self.answer(question)
+            for term in ('サイドバー', '新しいチャット', '順番待ち'):
+                self.assertIn(term, answer)
+            for term in ('同じタブ', '元のチャット', '暗号化して保存', '停止', '対応待ち', 'Web検索', '同じチャット', '再読み込み'):
+                self.assertEqual(term in answer, encrypted, term)
+            lock = await self.answer('このチャットで回答生成中にロックしたらどうなりますか？')
+            self.assertEqual('未保存の回答' in lock, encrypted)
+
     async def test_answer_queue(self):
         for encrypted in (False, True):
             self.user.encrypted_storage = encrypted

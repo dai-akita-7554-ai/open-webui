@@ -17,6 +17,8 @@
 	let active = false;
 	let used = '';
 	let shown = 50;
+	$: revisions = new Map(chats.map((chat) => [chat.id, chat.revision]));
+	$: visible = results.filter(({ entry }) => revisions.get(entry.id) === entry.revision);
 	onDestroy(() => controller?.abort());
 	function close() {
 		controller?.abort();
@@ -30,14 +32,20 @@
 		const op = new AbortController();
 		controller = op;
 		active = true;
+		// Background replies can reorder the sidebar while the workers are running.
+		const snapshot = chats;
 		const filters = { ...filter };
 		used = filters.query;
 		const timer = setTimeout(() => op.abort('timeout'), seconds * 1000);
 		let cursor = 0,
 			done = 0;
 		const work = async () => {
-			while (cursor < chats.length) {
-				const entry = chats[cursor++];
+			while (cursor < snapshot.length) {
+				const entry = snapshot[cursor++];
+				if (revisions.get(entry.id) !== entry.revision) {
+					info = ++done + ' / ' + snapshot.length;
+					continue;
+				}
 				const rows =
 					filters.user || filters.assistant
 						? await cached(
@@ -57,7 +65,7 @@
 					filters
 				);
 				if (found.length) results = [...results, ...found.map((r) => ({ ...r, entry }))];
-				info = ++done + ' / ' + chats.length;
+				info = ++done + ' / ' + snapshot.length;
 			}
 		};
 		try {
@@ -116,9 +124,9 @@
 			type="submit">{$i18n.t('Search')}</button
 		>
 		{#if active}<button type="button" class="ml-3" on:click={close}>{$i18n.t('Cancel')}</button>
-			<p role="status">{info} · {$i18n.t('vault.hits')} {results.length}</p>{/if}
+			<p role="status">{info} · {$i18n.t('vault.hits')} {visible.length}</p>{/if}
 	</form>
-	{#each results.slice(0, shown) as row}
+	{#each visible.slice(0, shown) as row}
 		<button
 			class="block text-left w-full p-2 break-words rounded-lg hover:bg-base-200 dark:hover:bg-base-800"
 			{disabled}
@@ -133,7 +141,7 @@
 					>{:else}{part.text}{/if}{/each}
 		</button>
 	{/each}
-	{#if results.length > shown}<button class="underline" on:click={() => (shown += 50)}
+	{#if visible.length > shown}<button class="underline" on:click={() => (shown += 50)}
 			>{$i18n.t('Show more')}</button
 		>{/if}
 </details>

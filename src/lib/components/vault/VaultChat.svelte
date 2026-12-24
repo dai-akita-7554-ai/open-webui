@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { VaultReply, withMessage, type ChatDocument } from '$lib/encryption/reply';
 	import WebCoverage from './WebCoverage.svelte';
 	import WritingControls from '../chat/WritingControls.svelte';
 	import { styleAnswer } from '$lib/writing/inference';
@@ -52,9 +53,15 @@
 	import { discard } from '$lib/encryption/cache';
 	import type { Limits } from '$lib/encryption/limits';
 	import { uploadLimit, within } from '$lib/encryption/operations';
+	const lifetime = new AbortController();
 	let task = new AbortController();
 	let progress = '';
-	onDestroy(() => task.abort());
+	function cancelAll() {
+		lifetime.abort();
+		task.abort();
+		for (const turn of replies.values()) turn.task.abort();
+	}
+	onDestroy(cancelAll);
 	let limits: Limits;
 	let focusId = '';
 	let focusQuery = '';
@@ -66,13 +73,7 @@
 	let model = '';
 	let query = '';
 	let current: Entry;
-	import {
-		branch,
-		branches,
-		leafOf,
-		type History,
-		type ChatMessage
-	} from '$lib/encryption/history';
+	import { branch, branches, leafOf, type ChatMessage } from '$lib/encryption/history';
 	import ImageTokenTip from '../chat/ImageTokenTip.svelte';
 	import EsaControl from '../chat/EsaControl.svelte';
 	let esaEnabled = false;
@@ -117,19 +118,7 @@
 	import XMark from '../icons/XMark.svelte';
 	import Settings from '../icons/Settings.svelte';
 	import Stop from '../icons/Stop.svelte';
-	let documentData: {
-		vaultWeb?: WebState;
-		esaEnabled?: boolean;
-		vaultDocuments?: string[];
-		title?: string;
-		chat: {
-			writingId?: string;
-			history: History;
-			title?: string;
-			models?: string[];
-			files?: ChatMessage['files'];
-		};
-	};
+	let documentData: ChatDocument;
 	let draft = '';
 	let editing: ChatMessage | undefined;
 	let editText = '';
@@ -137,21 +126,26 @@
 	let newTitle = '';
 	let collapsed = false;
 	let toolsOpen = false;
-	let partial = '';
-	let answerId = '';
-	let generating = false;
-	let styleTask: AbortController | undefined;
+	// Preparation, dialogs and edits use the foreground. Once the question is
+	// saved, each reply owns its stream, cancellation and encrypted write.
+	let working = false;
+	let replies = new Map<string, VaultReply>();
+	type Notice = { error?: string; unsaved?: string; fallback?: WritingFallback };
+	let notices = new Map<string, Notice>();
+	$: reply = replies.get(current?.id);
+	$: busy = working || !!reply;
+	$: navigationLocked = working || reply?.phase === 'search';
+	$: if (!working && reply?.resume) reply.resume();
+	$: generating = reply?.phase === 'answer';
+	$: unsaved = notices.get(current?.id)?.unsaved;
 	let stopped = false;
-	let unsaved = '';
 	let canStop = false;
 	let filePicker: HTMLInputElement;
 	$: groups = branches(history);
-	let busy = false;
 	let attached: Entry[] = [];
 	$: canAttach = $user?.role === 'admin' || ($user?.permissions?.chat?.file_upload ?? true);
 	$: attachedImages = attached.filter((e) => imageName(e.label)).length;
 	$: hasImages = attachedImages > 0;
-	let analyzing = false;
 
 	function checkCount(count: number) {
 		if (count > limits.imageCount)
@@ -221,7 +215,7 @@
 
 	async function rename(entry: Entry) {
 		const title = newTitle.trim();
-		if (!title) return;
+		if (!title || replies.has(entry.id)) return;
 		if (current.id === entry.id) {
 			const data = structuredClone(documentData);
 			data.title = data.chat.title = title;
@@ -253,7 +247,7 @@
 
 	function newChat() {
 		editing = editParent = undefined;
-		editText = renaming = newTitle = partial = '';
+		editText = renaming = newTitle = '';
 		toolsOpen = stopped = false;
 		esaEnabled = false;
 		selection = [];
@@ -269,46 +263,61 @@
 		error = '';
 	}
 
-	async function scroll() {
+	async function scroll(id = current.id) {
 		await tick();
-		if (messagesPane) messagesPane.scrollTop = messagesPane.scrollHeight;
+		if (current.id === id && messagesPane) messagesPane.scrollTop = messagesPane.scrollHeight;
 	}
 
-	async function run(action: () => Promise<void>) {
-		if (busy) return;
+	function errorText(e: unknown): string {
+		if (e instanceof DOMException)
+			return $i18n.t(e.name === 'TimeoutError' ? 'vault.timeout' : 'vault.invalid');
+		return e instanceof Error ? e.message : $i18n.t('vault.failed');
+	}
+
+	async function focusInput() {
+		await tick();
+		if (
+			!busy &&
+			!showList &&
+			!editing &&
+			!toolsOpen &&
+			window.matchMedia('(pointer: fine)').matches &&
+			!document.querySelector('dialog[open]')
+		) {
+			document.getElementById('chat-input')?.focus({ preventScroll: true });
+		}
+	}
+
+	async function run(action: () => Promise<void>, switching = false) {
+		const active = replies.get(current.id);
+		if (working || (active && (!switching || active.phase === 'search'))) return;
 		error = '';
 		task = new AbortController();
-		busy = true;
+		working = true;
 		stopped = false;
 		try {
 			await action();
 		} catch (e) {
-			if (task.signal.aborted) return;
-			if (e instanceof DOMException && e.name === 'TimeoutError') {
-				error = $i18n.t('vault.timeout');
-				return;
-			}
-			error =
-				e instanceof DOMException
-					? $i18n.t('vault.invalid')
-					: e instanceof Error
-						? e.message
-						: $i18n.t('vault.failed');
+			if (!task.signal.aborted) error = errorText(e);
 		} finally {
-			busy = generating = canStop = analyzing = false;
-			styleTask = undefined;
-			progress = partial = '';
-			await tick();
-			if (
-				!showList &&
-				!editing &&
-				!toolsOpen &&
-				window.matchMedia('(pointer: fine)').matches &&
-				!document.querySelector('dialog[open]')
-			) {
-				document.getElementById('chat-input')?.focus({ preventScroll: true });
-			}
+			working = canStop = false;
+			if (switching) showNotice(current.id);
+			progress = '';
+			await focusInput();
 		}
+	}
+
+	function showNotice(id: string) {
+		const notice = notices.get(id);
+		if (!notice) return;
+		error = notice.error ?? '';
+		if (notice.fallback) notifyWritingFallback(notice.fallback);
+		if (!notice.unsaved) dismissNotice(id);
+	}
+
+	function dismissNotice(id: string) {
+		notices.delete(id);
+		notices = notices;
 	}
 
 	onMount(() => {
@@ -329,8 +338,16 @@
 		});
 	});
 
-	async function selectChat(entry: Entry, id = '', words = '') {
-		const record = await readRecord(session, entry);
+	function openChat(entry: Entry, id = '', words = '') {
+		return run(() => selectChat(entry, id, words), true);
+	}
+
+	async function selectChat(entry: Entry, id: string, words: string) {
+		const active = replies.get(entry.id);
+		const record = active
+			? { ...active.entry, value: active.document }
+			: await readRecord(session, entry, task.signal);
+		task.signal.throwIfAborted();
 		newChat();
 		current = { ...entry, revision: record.revision, label: record.label };
 		documentData = record.value;
@@ -340,13 +357,13 @@
 			enabled: documentData.vaultWeb?.enabled === true,
 			remember: documentData.vaultWeb?.remember === true
 		};
-		if (id && documentData.chat.history.messages[id]) {
+		if (!active && id && documentData.chat.history.messages[id]) {
 			if (!branch(documentData.chat.history).some((m) => m.id === id))
 				documentData.chat.history.currentId = id;
 			focusId = id;
 			focusQuery = words;
 		}
-		const previous = documentData.chat.models?.[0];
+		const previous = active?.model ?? documentData.chat.models?.[0];
 		if (previous && models.some((m) => m.id === previous)) model = previous;
 		if (focusId) {
 			await tick();
@@ -400,8 +417,10 @@
 	}
 
 	async function erase(entry: Entry) {
+		if (replies.has(entry.id)) return;
 		if (!confirm($i18n.t('vault.delete') + ' ' + entry.label)) return;
 		await removeRecord(session, entry);
+		dismissNotice(entry.id);
 		await discard(session, entry);
 		entries = entries.filter((e) => e !== entry);
 		attached = attached.filter((e) => e.id !== entry.id);
@@ -427,11 +446,8 @@
 		original?: ChatMessage
 	) {
 		const id = crypto.randomUUID();
-		const data = structuredClone(documentData);
-		const h = data.chat.history;
-		const parent = parentId ? h.messages[parentId] : null;
 		const edited = original ?? (role === 'user' ? editParent : undefined);
-		h.messages[id] = {
+		const message: ChatMessage = {
 			id,
 			role,
 			content,
@@ -454,33 +470,30 @@
 					...(role === 'user' && !attached.includes(e) ? { automatic: true } : {})
 				}))
 		};
-		if (parent) parent.childrenIds = [...(parent.childrenIds ?? []), id];
-		h.currentId = id;
-		data.chat.models = [model];
-		data.title = data.chat.title = current.label || content.slice(0, 70);
-		await persist(data);
+		await persist(withMessage(documentData, current, message, model));
 		await scroll();
 	}
-	async function persist(data: typeof documentData) {
+	async function persist(data: ChatDocument) {
 		data.esaEnabled = esaEnabled;
 		data.vaultWeb = { ...web };
 		data.vaultDocuments = [...selection];
-		const saved = await saveRecord(
-			session,
-			current,
-			current.revision,
-			data.title ?? current.label,
-			data
-		);
-		documentData = data;
-		current = {
-			...current,
-			updated_at: Date.now(),
-			label: data.title ?? current.label,
-			revision: saved.revision
-		};
-		entries = [current, ...entries.filter((e) => e.id !== current.id || e.kind !== 'chat')];
+		await saveChat(current, data, lifetime.signal);
 	}
+
+	async function saveChat(entry: Entry, data: ChatDocument, signal: AbortSignal) {
+		signal.throwIfAborted();
+		const label = data.title ?? entry.label;
+		const saved = await saveRecord(session, entry, entry.revision, label, data, undefined, signal);
+		signal.throwIfAborted();
+		const updated = { ...entry, updated_at: Date.now(), label, revision: saved.revision };
+		entries = [updated, ...entries.filter((e) => e.id !== entry.id || e.kind !== 'chat')];
+		if (current.id === entry.id) {
+			documentData = data;
+			current = updated;
+		}
+		return updated;
+	}
+
 	function chooseWriting(id: string) {
 		void run(async () => {
 			toolsOpen = false;
@@ -495,7 +508,12 @@
 		web = { enabled, remember: false };
 		if (current.revision) await persist(structuredClone(documentData));
 	}
-	async function research(question: string, choice: Choice, input: ResearchInput) {
+	async function research(
+		question: string,
+		choice: Choice,
+		input: ResearchInput,
+		signal: AbortSignal
+	) {
 		const urls = choice === 'offline' ? [] : webUrls.trim().split(/\s+/).filter(Boolean);
 		if (urls.length > limits.pages || urls.some((u) => !/^https?:\/\//i.test(u)))
 			throw new Error($i18n.t('vault.invalidUrls') + ' ' + limits.pages);
@@ -503,7 +521,7 @@
 		return offer.collect(
 			question,
 			model,
-			task.signal,
+			signal,
 			choice === 'once' || (choice !== 'offline' && web.enabled),
 			choice === 'once',
 			web.remember,
@@ -596,7 +614,7 @@
 	}
 
 	async function send(retry?: ChatMessage) {
-		if (retry?.localImage) return;
+		if (retry?.localImage || notices.get(current.id)?.unsaved) return;
 		let question = retry?.content ?? draft;
 		if (typeof question !== 'string') throw Error($i18n.t('vault.invalid'));
 		if (!model) return;
@@ -757,9 +775,9 @@
 					question
 				)
 			);
-		const evidence: NonNullable<ChatMessage['research']> = retry
+		let evidence: NonNullable<ChatMessage['research']> = retry
 			? (retry.research ?? { queries: [], sources: [] })
-			: await research(question, choice, researchInput);
+			: await research(question, choice, researchInput, task.signal);
 		if (!retry) {
 			// Plan and authorize external searches before obtaining shared evidence.
 			if (esaEnabled) {
@@ -804,7 +822,7 @@
 				'\nesaのコメントは記事本文と区別し、WIP・アーカイブは明示してください。根拠不足の場合は推測で補わないでください。';
 		const baseQuestion = parts[0].text;
 		const context: { role: string; content: string | typeof parts }[] = [];
-		analyzing = parts.length > 1 || prior.length > 0;
+		const analyzing = parts.length > 1 || prior.length > 0;
 		for (const message of previous) {
 			const { role, content } = message;
 			if (!['user', 'assistant'].includes(role) || typeof content !== 'string') continue;
@@ -822,7 +840,7 @@
 			context.push({ role, content: replay });
 		}
 		task.signal.throwIfAborted();
-		async function prepareQuestion() {
+		async function prepareQuestion(signal: AbortSignal) {
 			if (papers.length) {
 				progress = $i18n.t('vault.pdfMeasuring');
 				for (const { source } of papers) fullAttachments.set(source.attachmentId!, '');
@@ -838,18 +856,13 @@
 					],
 					prior.length + parts.length - 1,
 					(text) =>
-						vaultRequest(
-							'context-size',
-							'POST',
-							{ proof: session.proof, model, text },
-							task.signal
-						),
+						vaultRequest('context-size', 'POST', { proof: session.proof, model, text }, signal),
 					!!retry,
 					$i18n.t('vault.pdfNoRoom')
 				);
 				for (const [id, text] of texts) fullAttachments.set(id, text);
 			}
-			task.signal.throwIfAborted();
+			signal.throwIfAborted();
 			progress = '';
 			parts[0].text =
 				baseQuestion +
@@ -859,114 +872,149 @@
 				sourceContext(evidence.sources, question, fullAttachments);
 			context.push({ role: 'user', content: parts.length === 1 ? parts[0].text : parts });
 		}
-		await prepareQuestion();
+		await prepareQuestion(task.signal);
 		await saveQuestion(evidence);
 		const target = retry?.id ?? documentData.chat.history.currentId;
 		if (!target) throw Error($i18n.t('vault.invalid'));
 		task.signal.throwIfAborted();
-		answerId = crypto.randomUUID();
-		generating = canStop = true;
-		await scroll();
-		let answer = '';
-		try {
+		const turn = new VaultReply(current, documentData, target, model, analyzing);
+		replies.set(current.id, turn);
+		replies = replies;
+		void scroll();
+		void finishReply(turn, answer, sameSession);
+
+		async function answer() {
+			const { signal } = turn.task;
 			const generate = () =>
 				streamAnswer(
 					{
-						answer_id: answerId,
+						answer_id: turn.answerId,
 						proof: session.proof,
-						model,
+						model: turn.model,
 						messages: context,
 						guide_question: question,
 						web_mode: evidence.sources.some((s) => s.url && !s.esa && s.coverage !== 'unavailable')
 							? 'sources'
-							: choice === 'once' || choice === 'thread' || (choice !== 'offline' && web.enabled)
+							: choice === 'once' ||
+								  choice === 'thread' ||
+								  (choice !== 'offline' && turn.document.vaultWeb?.enabled)
 								? 'empty'
 								: 'off',
 						has_attachments: hasAttachments,
 						has_pdf: hasPdf
 					},
-					task.signal,
+					signal,
 					(text) => {
-						if (style) return;
-						const follow =
+						if (style || signal.aborted) return;
+						turn.partial = text;
+						if (current.id !== turn.entry.id) return;
+						replies = replies;
+						if (
 							messagesPane &&
-							messagesPane.scrollHeight - messagesPane.clientHeight - messagesPane.scrollTop < 96;
-						partial = text;
-						if (follow) void scroll();
+							messagesPane.scrollHeight - messagesPane.clientHeight - messagesPane.scrollTop < 96
+						)
+							void scroll(turn.entry.id);
 					}
 				);
-			answer = await generate();
+			let content = await generate();
+			signal.throwIfAborted();
 			if (
-				answer.trim() === searchFallback &&
+				content.trim() === searchFallback &&
 				!evidence.declined &&
 				!retry &&
 				choice === 'skip' &&
-				!web.enabled &&
+				!turn.document.vaultWeb?.enabled &&
 				!evidence.sources.some((s) => s.url && !s.esa) &&
 				!codeMode &&
 				offer.available()
 			) {
-				partial = '';
-				generating = false;
-				choice = await offer.decide(question, model, privateInput, task.signal, true);
-				task.signal.throwIfAborted();
+				turn.partial = '';
+				const ready = turn.waitForChat();
+				replies = replies;
+				await ready;
+				replies = replies;
+				if (current.id !== turn.entry.id || !sameSession()) throw Error($i18n.t('vault.failed'));
+				// Navigation stays locked while the current chat owns the consent dialog.
+				choice = await offer.decide(question, turn.model, privateInput, signal, true);
+				signal.throwIfAborted();
 				if (choice === 'once' || choice === 'thread') {
-					const added = await research(question, choice, researchInput);
+					const added = await research(question, choice, researchInput, signal);
+					evidence = structuredClone(evidence);
 					evidence.declined = added.declined;
 					evidence.incomplete = added.incomplete;
 					evidence.sources.push(...added.sources);
 					evidence.queries.push(...added.queries);
 					context.pop();
-					await prepareQuestion();
-					const data = structuredClone(documentData);
-					data.chat.history.messages[target].research = evidence;
-					await persist(data);
-					answerId = crypto.randomUUID();
-					generating = true;
-					answer = await generate();
+					await prepareQuestion(signal);
+					const data = structuredClone(turn.document);
+					data.chat.history.messages[turn.target].research = evidence;
+					data.vaultWeb = { ...web };
+					// Finish the revision update even if Stop is pressed during the write.
+					turn.entry = await saveChat(turn.entry, data, lifetime.signal);
+					turn.document = data;
+					signal.throwIfAborted();
+					turn.answerId = crypto.randomUUID();
+					turn.phase = 'answer';
+					replies = replies;
+					content = await generate();
 				}
 			}
-		} catch (e) {
-			if (!task.signal.aborted) throw e;
-			stopped = true;
-			return;
+			return content;
 		}
-		task.signal.throwIfAborted();
-		let fallback: WritingFallback | undefined;
-		if (style && !answer.startsWith('【操作ガイド】') && answer.trim() !== searchFallback) {
-			// Stopping just the rewrite keeps the completed answer. Locking cancels the entire turn.
-			if (!sameSession()) return;
-			styleTask = new AbortController();
-			answerId = crypto.randomUUID();
-			try {
-				const result = await styleAnswer(
-					{ owner: session.owner, model, session },
-					style,
-					answer,
-					answerId,
-					AbortSignal.any([task.signal, styleTask.signal])
-				);
-				answer = result.content;
-				fallback = result.fallback;
-			} catch (e) {
-				if (!styleTask.signal.aborted) throw e;
-			}
-			task.signal.throwIfAborted();
-			if (!sameSession()) return;
-		}
-		await saveAnswer(answer, target);
-		if (!task.signal.aborted && sameSession()) notifyWritingFallback(fallback);
 	}
 
-	async function saveAnswer(answer: string, target: string | null) {
-		canStop = generating = false;
+	async function finishReply(
+		turn: VaultReply,
+		generate: () => Promise<string>,
+		sameSession: () => boolean
+	) {
+		const { id } = turn.entry;
+		const { signal } = turn.task;
+		const style = turn.document.chat.writingId;
+		let content = '';
+		let fallback: WritingFallback | undefined;
 		try {
-			await append('assistant', answer, [], undefined, undefined, target);
+			content = await generate();
+			if (signal.aborted || !sameSession()) return;
+			if (style && !content.startsWith('【操作ガイド】') && content.trim() !== searchFallback) {
+				// Stopping just the rewrite keeps the completed answer. Locking cancels the entire turn.
+				const rewrite = new AbortController();
+				turn.styleTask = rewrite;
+				turn.answerId = crypto.randomUUID();
+				replies = replies;
+				try {
+					const result = await styleAnswer(
+						{ owner: session.owner, model: turn.model, session },
+						style,
+						content,
+						turn.answerId,
+						AbortSignal.any([signal, rewrite.signal])
+					);
+					content = result.content;
+					fallback = result.fallback;
+				} catch (e) {
+					if (!rewrite.signal.aborted) throw e;
+				}
+				if (signal.aborted || !sameSession()) return;
+			}
+			turn.phase = 'saving';
+			replies = replies;
+			await saveChat(turn.entry, turn.withAnswer(content), signal);
+			if (fallback) notices.set(id, { fallback });
+			if (current.id === id) await scroll(id);
 		} catch (e) {
-			if (!draft) toast.error($i18n.t('vault.unsaved'));
-			if (!draft) draft = answer;
-			else unsaved = answer;
-			throw e;
+			if (signal.aborted || !sameSession()) return;
+			const unsaved = turn.phase === 'saving' ? content : undefined;
+			notices.set(id, { error: errorText(e), unsaved });
+		} finally {
+			replies.delete(id);
+			replies = replies;
+			notices = notices;
+			if (current.id === id && !lifetime.signal.aborted && sameSession()) {
+				if (turn.phase === 'search') progress = '';
+				if (!working && !signal.aborted) showNotice(id);
+				await focusInput();
+			}
 		}
 	}
 </script>
@@ -983,7 +1031,7 @@
 	}}
 	on:keydown={(e) => {
 		if (
-			!busy &&
+			!navigationLocked &&
 			!document.querySelector('dialog[open],[role=dialog]') &&
 			(e.ctrlKey || e.metaKey) &&
 			e.key.toLowerCase() === 'k'
@@ -1035,7 +1083,7 @@
 			class={icon}
 			aria-label={$i18n.t('New Chat')}
 			title={$i18n.t('New Chat')}
-			disabled={busy}
+			disabled={navigationLocked}
 			on:click={newChat}><PencilSquare /></button
 		>
 		<button
@@ -1072,8 +1120,10 @@
 		>
 	</div>
 	<div class="px-2">
-		<button class="{button} flex items-center gap-2.5 w-full" disabled={busy} on:click={newChat}
-			><PencilSquare className="size-4" />{$i18n.t('New Chat')}</button
+		<button
+			class="{button} flex items-center gap-2.5 w-full"
+			disabled={navigationLocked}
+			on:click={newChat}><PencilSquare className="size-4" />{$i18n.t('New Chat')}</button
 		>
 		<div class="px-2">
 			<SearchInput
@@ -1085,19 +1135,19 @@
 		</div>
 	</div>
 	{#if limits}
-		{#key entries}
-			<Search
-				{session}
-				chats={entries.filter((e) => e.kind === 'chat')}
-				seconds={limits.searchSeconds}
-				disabled={busy}
-				jump={(entry, id, words) => run(() => selectChat(entry, id, words))}
-			/>
-		{/key}
+		<Search
+			{session}
+			chats={entries.filter((e) => e.kind === 'chat')}
+			seconds={limits.searchSeconds}
+			disabled={navigationLocked}
+			jump={openChat}
+		/>
 	{/if}
 	<div class="overflow-y-auto flex-1 min-h-0 px-1.5 text-sm">
 		<Section id="vault-chats" name={$i18n.t('Chats')} dragAndDrop={false}>
 			{#each chats as entry (entry.id)}
+				{@const running = replies.get(entry.id)}
+				{@const notice = notices.get(entry.id)}
 				<div
 					class="flex w-full items-center rounded-xl px-2 py-0.5 hover:bg-base-200/60 dark:hover:bg-base-800/60 {current?.id ===
 					entry.id
@@ -1127,20 +1177,42 @@
 						</form>
 					{:else}
 						<button
-							class="flex min-w-0 flex-1 py-1.5"
-							disabled={busy}
+							class="flex min-w-0 flex-1 items-center gap-1.5 py-1.5"
+							disabled={navigationLocked}
 							title={entry.label}
-							on:click={() => run(() => selectChat(entry))}
+							on:click={() => openChat(entry)}
 						>
 							<ChatTitle title={entry.label} />
+							{#if running?.phase === 'waiting'}
+								<span
+									data-testid="vault-awaiting"
+									class="shrink-0 text-xs text-amber-700 dark:text-amber-400"
+								>
+									{$i18n.t('Waiting for you')}
+								</span>
+							{:else if running}
+								<span
+									data-testid="vault-generating"
+									class="flex shrink-0 items-center gap-1 text-xs text-teal-700 dark:text-teal-400"
+								>
+									<span class="size-1.5 rounded-full bg-current motion-safe:animate-pulse"></span>
+									{$i18n.t('Generating')}
+								</span>
+							{:else if notice}
+								<span class="shrink-0 text-xs text-amber-700 dark:text-amber-400">
+									{$i18n.t(notice.error ? 'Error' : 'Warning')}
+								</span>
+							{/if}
 						</button>
 						<Dropdown align="end" closeOnSelect>
-							<button class={icon} disabled={busy} aria-label={$i18n.t('More')}
-								><EllipsisHorizontal /></button
+							<button
+								class={icon}
+								disabled={busy || !!running || !!notice?.unsaved}
+								aria-label={$i18n.t('More')}><EllipsisHorizontal /></button
 							>
 							<DropdownMenu slot="content" className="min-w-36">
 								<button
-									disabled={busy}
+									disabled={busy || !!running || !!notice?.unsaved}
 									on:click={async () => {
 										renaming = entry.id;
 										newTitle = entry.label;
@@ -1152,7 +1224,7 @@
 								>
 								<button
 									class="text-red-500"
-									disabled={busy}
+									disabled={busy || !!running || !!notice?.unsaved}
 									on:click={() => run(() => erase(entry))}><Trash />{$i18n.t('Delete')}</button
 								>
 							</DropdownMenu>
@@ -1207,7 +1279,7 @@
 				<span class="truncate flex-1 text-start">{$user?.name}</span><EllipsisHorizontal />
 			</button>
 			<DropdownMenu slot="content" className="min-w-52">
-				<button disabled={busy} on:click={() => dispatch('rotate')}
+				<button disabled={busy || replies.size > 0} on:click={() => dispatch('rotate')}
 					><LockClosed />{$i18n.t('vault.rotate')}</button
 				>
 				{#if $user?.role === 'admin'}
@@ -1217,7 +1289,12 @@
 				{/if}
 				<button on:click={() => dispatch('settings')}><Settings />{$i18n.t('Settings')}</button>
 				<hr />
-				<button on:click={() => dispatch('signout')}>{$i18n.t('Sign Out')}</button>
+				<button
+					on:click={() => {
+						cancelAll();
+						dispatch('signout');
+					}}>{$i18n.t('Sign Out')}</button
+				>
 			</DropdownMenu>
 		</Dropdown>
 	</div>
@@ -1255,8 +1332,11 @@
 					else showList = true;
 				}}><Sidebar className="size-5" /></button
 			>
-			<button class={icon} disabled={busy} aria-label={$i18n.t('New Chat')} on:click={newChat}
-				><PencilSquare className="size-5" /></button
+			<button
+				class={icon}
+				disabled={navigationLocked}
+				aria-label={$i18n.t('New Chat')}
+				on:click={newChat}><PencilSquare className="size-5" /></button
 			>
 		</div>
 		<div
@@ -1273,7 +1353,10 @@
 			class="{button} shrink-0 inline-flex items-center gap-1.5 text-base-500 whitespace-nowrap"
 			title={$i18n.t('vault.title')}
 			aria-label={$i18n.t('vault.lock')}
-			on:click={() => dispatch('lock')}
+			on:click={() => {
+				cancelAll();
+				dispatch('lock');
+			}}
 			><LockClosed /><span class="hidden sm:inline text-xs"
 				>{$i18n.t('vault.title')} ·
 			</span>{$i18n.t('vault.lock')}</button
@@ -1412,7 +1495,7 @@
 									>
 									<button
 										class="{button} font-semibold"
-										disabled={busy || !editText.trim()}
+										disabled={busy || !!unsaved || !editText.trim()}
 										on:click={() => run(() => saveEdit(message))}
 										>{$i18n.t(mine ? 'vault.saveSend' : 'Save')}</button
 									>
@@ -1463,7 +1546,7 @@
 						{#if typeof message.content === 'string'}
 							<button
 								class={icon}
-								disabled={busy}
+								disabled={busy || !!unsaved}
 								title={$i18n.t('Edit')}
 								aria-label={$i18n.t('Edit')}
 								on:click={() => {
@@ -1479,7 +1562,7 @@
 						{#if (!mine && messages[mi - 1]?.role === 'user') || (mine && mi === messages.length - 1 && !generating)}
 							<button
 								class={icon}
-								disabled={busy || !model || !!editing}
+								disabled={busy || !!unsaved || !model || !!editing}
 								title={$i18n.t('Regenerate')}
 								aria-label={$i18n.t('Regenerate')}
 								on:click={() => {
@@ -1497,14 +1580,16 @@
 					</div>
 				</article>
 			{/each}
-			{#if generating}
+			{#if reply && generating}
 				<div class="font-medium text-sm">{models.find((m) => m.id === model)?.name || model}</div>
 				<div data-testid="vault-stream" class="whitespace-pre-wrap break-words">
-					{#if !partial}
-						{#key answerId}
-							<AnswerWait {answerId}>
-								{#if styleTask}<span role="status" class="text-sm text-base-500">文体を適用中…</span>
-								{:else if analyzing}<span role="status" class="text-sm text-base-500"
+					{#if !reply.partial}
+						{#key reply.answerId}
+							<AnswerWait answerId={reply.answerId}>
+								{#if reply.styleTask}<span role="status" class="text-sm text-base-500"
+										>文体を適用中…</span
+									>
+								{:else if reply.analyzing}<span role="status" class="text-sm text-base-500"
 										>{$i18n.t('vision.analyzing')}</span
 									>
 								{:else}<span role="status" class="text-sm text-base-500"
@@ -1513,7 +1598,8 @@
 								<span class="inline-block size-2 rounded-full bg-current animate-pulse"></span>
 							</AnswerWait>
 						{/key}
-					{:else}{partial}<span class="inline-block size-2 rounded-full bg-current animate-pulse"
+					{:else}{reply.partial}<span
+							class="inline-block size-2 rounded-full bg-current animate-pulse"
 						></span>{/if}
 				</div>
 			{/if}
@@ -1529,10 +1615,21 @@
 				{getGreeting((key, options) => $i18n.t(key, options), firstNameOf($user?.name))}
 			</h2>
 		{/if}
-		{#if unsaved}<div class="max-h-36 overflow-auto break-words text-sm">
-				{unsaved}
-				<button class={button} on:click={() => copy(unsaved)}>{$i18n.t('Copy')}</button>
-				<button class={button} on:click={() => (unsaved = '')}>{$i18n.t('Close')}</button>
+		{#if unsaved}<div
+				data-testid="vault-unsaved"
+				class="max-h-36 overflow-auto break-words text-sm"
+			>
+				<p class="font-medium">{$i18n.t('Unsaved changes')}</p>
+				<p>{$i18n.t('vault.unsaved')}</p>
+				<div class="whitespace-pre-wrap">{unsaved}</div>
+				<button class={button} on:click={() => copy(unsaved ?? '')}>{$i18n.t('Copy')}</button>
+				<button
+					class={button}
+					on:click={() => {
+						dismissNotice(current.id);
+						error = '';
+					}}>{$i18n.t('Close')}</button
+				>
 			</div>{/if}
 		{#if error}<p role="alert" class="text-red-500 text-sm">{error}</p>
 		{:else if stopped}<p role="status" class="text-sm">{$i18n.t('vault.stopped')}</p>
@@ -1671,7 +1768,7 @@
 						spellcheck={false}
 						bind:value={draft}
 						maxSize={180}
-						disabled={busy || !!editing}
+						disabled={busy || !!unsaved || !!editing}
 						onKeydown={(e) => {
 							if (shouldSendChat(e, $settings?.ctrlEnterToSend)) {
 								e.preventDefault();
@@ -1778,18 +1875,21 @@
 						{#if busy}
 							<button
 								type="button"
-								disabled={!canStop}
+								disabled={reply ? reply.phase === 'saving' || working : !canStop}
 								class="bg-base-900 dark:bg-base-50 text-base-0 dark:text-base-900 rounded-full p-2 disabled:opacity-40"
 								aria-label={$i18n.t('vault.stop')}
 								title={$i18n.t('vault.stop')}
 								on:click={() => {
-									(styleTask ?? task).abort();
+									(reply?.styleTask ?? reply?.task ?? task).abort();
 									stopped = true;
 								}}><Stop /></button
 							>
 						{:else}
 							<SendButton
-								disabled={!model || (!draft.trim() && (!hasImages || pythonMode)) || !!editing}
+								disabled={!!unsaved ||
+									!model ||
+									(!draft.trim() && (!hasImages || pythonMode)) ||
+									!!editing}
 							/>
 						{/if}
 					</div>
@@ -1803,7 +1903,7 @@
 						chats={recent}
 						onOpen={(id) => {
 							const entry = entries.find((e) => e.kind === 'chat' && e.id === id);
-							if (entry) void run(() => selectChat(entry));
+							if (entry) void openChat(entry);
 						}}
 					/>
 				{:else if !busy}
