@@ -347,5 +347,12 @@
   {"id": 346, "question": "このチャットに添付したPDFの「部分参照」の意味を本文に沿って解説して", "topic": null, "mode": "normal"},
   {"id": 347, "question": "このチャットで添付したPDFを全文参照して表の数字を検算してください", "topic": null, "mode": "normal"},
   {"id": 348, "question": "操作ガイド PDFの再参照", "topic": "pdf", "mode": "direct"},
-  {"id": 349, "question": "PDFを再添付しました。最終章の提案は実現可能ですか？", "topic": null, "mode": "normal"}
+  {"id": 349, "question": "PDFを再添付しました。最終章の提案は実現可能ですか？", "topic": null, "mode": "normal"},
+  {"id": 350, "question": "添付した資料を使ったWeb調査の始め方は？", "topic": "web", "mode": "direct"},
+  {"id": 351, "question": "参照URLを使うWeb検索では送信前に何を確認できますか？", "topic": "web", "mode": "direct"},
+  {"id": 352, "question": "このチャットのWeb調査で「取得不能」と出た場合はどうすればいいですか？", "topic": "web", "mode": "direct"},
+  {"id": 353, "question": "このチャットに添付した報告書の引用元をWeb検索で照合してください。", "topic": null, "mode": "normal"},
+  {"id": 354, "question": "参照URLを使ったWeb調査で昨日の発表と報道の違いを比較してください。", "topic": null, "mode": "normal"},
+  {"id": 355, "question": "添付論文の参考文献を取得し、原著が各主張を裏付けているか検証してください。", "topic": null, "mode": "normal"},
+  {"id": 356, "question": "前回のWeb調査では回答者のうち何人が賛成しましたか？", "topic": null, "mode": "normal"}
 ]

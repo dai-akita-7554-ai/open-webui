@@ -51,6 +51,9 @@ PDF_SUMMARY = '雪の研究の内容を簡潔にまとめてください。'
 PDF_CITATIONS = '参考文献のうち本文中で引用されていないものを調べ、該当する英語の文献名を日本語の文で答えてください。'
 PDF_REMOVED = 'ここからは資料なしで回答してください。'
 pdf_calls = []
+RESEARCH_QUESTION = '引用文献を取得して、本文の主張が原著と整合するか照合してください。'
+RESEARCH_DOI = '10.9999/example.demo'
+REFERENCE_PAGE = 'https://example.invalid/3'
 
 
 class ModelHandler(BaseHTTPRequestHandler):
@@ -142,6 +145,8 @@ class ModelHandler(BaseHTTPRequestHandler):
             text = json.dumps({'queries': [] if 'VERIFIED_SAMPLE' in prompt else [term]})
             if title_task:
                 text = json.dumps({'title': TITLE if TITLE_PROMPT in prompt else '...'})
+            elif payload['messages'][0]['content'].startswith('資料調査の検索計画。'):
+                text = json.dumps({'queries': []})
             elif 'DEMO_LAYOUT' in prompt:
                 index = prompt.count('LAYOUT_PAGE_')
                 text = json.dumps({'queries': LAYOUT_QUERIES[index] if index < len(LAYOUT_QUERIES) else []})
@@ -173,6 +178,14 @@ class ModelHandler(BaseHTTPRequestHandler):
                 text = 'REFUSAL_CONFIRMED'
             if 'DEMO_COMMAND' in current:
                 text = '{"action":"search_web","query":"should_never_send"}'
+            if RESEARCH_QUESTION in prompt:
+                # A long source must reach the answering model past both former Web excerpt limits.
+                if 'ORIGINAL_START' in prompt and 'ORIGINAL_END' in prompt and 'DRAFT_SAMPLE' in prompt:
+                    text = 'RESEARCH_VERIFIED [1]'
+                elif 'ORIGINAL_START' not in prompt:
+                    text = 'RESEARCH_DECLINED'
+            if REFERENCE_PAGE in current and 'PAGE_DIRECT_ONLY' in prompt:
+                text = 'REFERENCE_VERIFIED [1]'
         elif 'Decide whether this request needs fresh public web evidence' in prompt:
             text = 'YES'
         text = writing_response(payload) or text
@@ -190,8 +203,10 @@ class ModelHandler(BaseHTTPRequestHandler):
                 text = 'QUEUE_ANSWER'
             # Standard chat supplies file IDs to the model. Vault chat sends the extracted text.
             delta = text if isinstance(text, dict) else {'content': text}
-            file = re.search(r'<file [^>]*\bid="([^"]+)"[^>]*name="evidence\.txt"', prompt)
-            if task and file and not any(m['role'] == 'tool' for m in payload['messages']):
+            file = re.search(r'<file [^>]*\bid="([^"]+)"[^>]*name="(?:evidence|citation)\.txt"', prompt)
+            if (task or RESEARCH_QUESTION in prompt) and file and not any(
+                m['role'] == 'tool' for m in payload['messages']
+            ):
                 call = {
                     'index': 0,
                     'id': 'call_document',
@@ -1005,7 +1020,13 @@ def test_wait(page, field, admin, bbs_admin, encrypted):
     print('PASS: answer count, cancellation and automatic start', encrypted, flush=True)
 
 
-def test_esa(page, field, encrypted):
+def test_esa(page, field, encrypted, url):
+    # The preceding upload would trigger consent for attachment-derived searches.
+    if encrypted:
+        page.locator('aside').get_by_text('新しいチャット', exact=True).click()
+    else:
+        page.goto(url, wait_until='domcontentloaded')
+    field.wait_for()
     control = page.get_by_test_id('esa-control').filter(visible=True).first
     toggle = control.get_by_role('checkbox')
     expect(toggle).not_to_be_checked()
@@ -1024,12 +1045,15 @@ def test_esa(page, field, encrypted):
         expect(link).to_contain_text('WIP')
         page.locator('aside').get_by_text('新しいチャット', exact=True).click()
         expect(toggle).not_to_be_checked()
-        page.locator('aside button[title*="ロック"]').first.click()
+        page.locator('aside button[title="架空乙さんのコメントの内容を要約して"]').first.click()
         expect(toggle).to_be_checked()
         page.get_by_role('button', name='Web検索（検索結果のページも取得）').click()
     else:
         page.get_by_role('button', name=re.compile('ソースの表示を切り替え')).last.click()
-        expect(page.get_by_role('button', name=re.compile('ソースを表示.*コメント.*架空乙')).first).to_contain_text('WIP')
+        # Compact source chips abbreviate the middle of the title on narrow screens.
+        expect(page.get_by_role('button', name=re.compile('ソースを表示.*コメント.*架空乙')).first).to_have_attribute(
+            'aria-label', re.compile('WIP')
+        )
         page.wait_for_timeout(650)
         page.reload(wait_until='domcontentloaded')
         field.wait_for()
@@ -1198,6 +1222,63 @@ def check_consent_rounds(page, terms, calls):
         buttons[2 if n == 10 else 1].click()
     scale.evaluate('style => style.remove()')
     page.set_viewport_size(original)
+
+
+def test_document_web(page, field, encrypted):
+    """A remembered public-search grant must not authorize terms from an attachment."""
+    sample = f'DRAFT_SAMPLE. Snow depth doubled at all sites [1]. References [1] Snowfall. DOI {RESEARCH_DOI}'
+    if encrypted:
+        source = page.context.browser.new_page()
+        try:
+            source.set_content(f'<p>{sample}</p>')
+            data = dict(name='citation.pdf', mimeType='application/pdf', buffer=source.pdf())
+        finally:
+            source.close()
+        upload = page.locator('main form input[type=file][multiple]:not([accept])').last
+    else:
+        data = dict(name='citation.txt', mimeType='text/plain', buffer=sample.encode())
+        upload = page.locator('input[type=file][multiple]').last
+    upload.set_input_files(data)
+    expect(page.locator('body')).to_contain_text(data['name'])
+    field.wait_for()
+    requests = []
+    progress = []
+    target = '**/vault/web' if encrypted else '**/vault/standard-web'
+
+    def public_search(route):
+        request = route.request.post_data_json
+        requests.append((request['queries'], request['urls']))
+        progress.append(page.locator('[role=status]').filter(has_text='Web検索中').first.is_visible())
+        route.fallback()
+
+    page.route(target, public_search)
+    dialog = page.locator('dialog[open]').filter(has=page.locator('#search-consent'))
+    for decision, outcome in [('キャンセル', 'RESEARCH_DECLINED'), ('OK', 'RESEARCH_VERIFIED')]:
+        field.fill(RESEARCH_QUESTION)
+        page.wait_for_timeout(350)
+        field.press('Control+Enter')
+        expect(dialog.locator('#search-consent li')).to_have_text([RESEARCH_DOI], timeout=15000)
+        expect(dialog).not_to_contain_text('DRAFT_SAMPLE')
+        expect(dialog.get_by_text('OK（このスレッドでは以後確認しない）')).to_have_count(0)
+        assert not requests
+        dialog.get_by_role('button', name=decision, exact=True).click()
+        expect(page.locator('body')).to_contain_text(outcome, timeout=20000)
+        field.wait_for()
+    assert requests == [([RESEARCH_DOI], ['https://doi.org/' + RESEARCH_DOI])]
+    assert progress == [True]
+    coverage = page.get_by_test_id('vault-web-coverage' if encrypted else 'ordinary-web-coverage')
+    expect(coverage.last).to_contain_text('全文参照')
+    # A URL supplied by the user requires approval even on the previously granted thread.
+    field.fill(f'このページを要約してください {REFERENCE_PAGE}')
+    page.wait_for_timeout(350)
+    field.press('Control+Enter')
+    expect(dialog.locator('#search-consent li')).to_have_text([REFERENCE_PAGE], timeout=15000)
+    assert len(requests) == 1
+    dialog.get_by_role('button', name='OK', exact=True).click()
+    expect(page.locator('body')).to_contain_text('REFERENCE_VERIFIED', timeout=20000)
+    assert requests[1:] == [([], [REFERENCE_PAGE])]
+    page.unroute(target, public_search)
+    print('PASS: DOI and URL approval, refusal, inherited file, progress and long source', encrypted, flush=True)
 
 
 def test_web_offer(page, field, encrypted, url):
@@ -1465,10 +1546,11 @@ def exercise(browser, url, admin, bbs_admin, encrypted):
     field.wait_for()
     if encrypted:
         expect(page.locator('[data-role=assistant]').last).to_contain_text(MARKER)
-    test_esa(page, field, encrypted)
+    test_esa(page, field, encrypted, url)
     if encrypted:
         test_vault_pdf(page, field)
     test_web_offer(page, field, encrypted, url)
+    test_document_web(page, field, encrypted)
     check_writing(page, url, field, encrypted, replay_local_answer)
     if encrypted:
         page.get_by_role('button', name='ロック', exact=True).click()

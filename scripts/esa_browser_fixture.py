@@ -50,13 +50,25 @@ def start():
         return 'PUBLIC_SAMPLE_42', None
 
     terms = ['public fixture', 'follow up', 'final check']
+    paper = 'https://doi.org/10.9999/example.demo'
 
     async def queries(term, config, limits):
+        if term == '10.9999/example.demo':
+            return [dict(title='Synthetic paper', body='Snowfall', href=paper)]
         # Each consent round contributes one new page, even for a large batch of queries.
         index = term.split()[0] if term.startswith('layout-') else terms.index(term)
         return [dict(title='Public', body='Snippet', href=f'https://example.invalid/{index}')]
 
     async def page(url, limits, visited=None):
+        if url == paper:
+            text = (
+                'ORIGINAL_START. Snowfall. DOI 10.9999/example.demo. We examined sites A and B.\n'
+                + ''.join(f'Observation {i}: the sensor passed calibration.\n' for i in range(600))
+                + 'Results: Snow depth doubled at site A only. Site B showed no change. ORIGINAL_END.'
+            )
+            return dict(title='Synthetic paper', text=text, url=url)
+        if url == 'https://example.invalid/3':
+            return dict(title='Reference page', text='PAGE_DIRECT_ONLY', url=url)
         name = url.rsplit('/', 1)[-1]
         if name.startswith('layout-'):
             text = 'LAYOUT_PAGE_' + name.removeprefix('layout-')

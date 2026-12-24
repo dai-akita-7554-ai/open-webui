@@ -1,4 +1,5 @@
 <script lang="ts">
+	import WebCoverage from './WebCoverage.svelte';
 	import { getContext } from 'svelte';
 	import { webAddress } from '$lib/encryption/citations';
 	import type { Source } from '$lib/encryption/web';
@@ -35,8 +36,7 @@
 						href={url}
 						title={[source.title, url].join('\n')}>[{i + 1}] {source.title || url}</a
 					>
-					{#if source.failed}<span class="text-xs text-base-500">{$i18n.t('vault.pageFailed')}</span
-						>{/if}
+					<WebCoverage {source} />
 				{:else}
 					<details bind:this={entries[i]}>
 						<summary class="cursor-pointer hover:underline"

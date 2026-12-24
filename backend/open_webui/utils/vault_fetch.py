@@ -144,9 +144,14 @@ async def read_pages(urls, results, limits, state=None):
     async def read(key, url):
         async with budget:
             try:
-                state.pages[key] = await fetch_one(url, limits, state.visited)
+                page = await fetch_one(url, limits, state.visited)
+                # Retain the approved identifier after a redirect to a publisher or repository.
+                if url.startswith('https://doi.org/'):
+                    doi = url.removeprefix('https://doi.org/')
+                    page = {**page, 'title': f'DOI {doi} · {page.get("title") or page["url"]}'[:512]}
+                state.pages[key] = page
             except Exception:
-                fallback = state.snippets.get(key, {'url': '', 'title': '', 'text': ''})
+                fallback = state.snippets.get(key, {'url': url, 'title': url[:512], 'text': ''})
                 state.pages[key] = {**fallback, 'failed': True}
 
     targets = [(key, url) for key, url in selected.items() if key not in state.visited][:limits.pages]

@@ -146,3 +146,19 @@ it('isolates private sources and preserves original citation indices after ranki
 	expect(context).toContain('Private esa');
 	expect(context).toContain('Private file');
 });
+
+it('keeps complete web papers above both old clipping thresholds when the model has room', async () => {
+	const f = fixture();
+	f.limits.webRounds = 1;
+	const text = 'a'.repeat(30000) + ' END';
+	f.search.mockImplementationOnce(async (r) => ({
+		attempted: r.queries,
+		expired: false,
+		failed: false,
+		visited: [],
+		sources: [{ url: 'https://example.org/paper', title: 'Paper', text }]
+	}));
+	const { sources } = await researchWeb(f);
+	expect(sources[0].text.length).toBe(text.length);
+	expect(sourceContext(sources)).toContain(' END');
+});

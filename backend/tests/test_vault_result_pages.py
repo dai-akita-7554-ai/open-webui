@@ -34,3 +34,17 @@ class ResultPageTests(IsolatedAsyncioTestCase):
             pages = await vault_fetch.read_pages(urls[:1], results, VaultLimits(pages=2, parallel=1))
             self.assertEqual([call.args[0] for call in fetch.await_args_list], urls[:2])
             self.assertEqual(pages, [first, {**results[1], 'failed': True}, results[2]])
+
+    async def test_unavailable_manual_page_keeps_the_requested_source(self):
+        url = 'https://example.org/unavailable'
+        with patch.object(vault_fetch, 'fetch_one', side_effect=TimeoutError()):
+            pages = await vault_fetch.read_pages([url], [], VaultLimits())
+        self.assertEqual(pages, [{'url': url, 'title': url, 'text': '', 'failed': True}])
+
+    async def test_publisher_redirect_keeps_approved_identifier(self):
+        url = 'https://doi.org/10.9999/demo'
+        source = {'url': 'https://example.org/article', 'title': 'Study', 'text': 'Full text'}
+        with patch.object(vault_fetch, 'fetch_one', return_value=source):
+            pages = await vault_fetch.read_pages([url], [], VaultLimits())
+        self.assertEqual(pages[0]['url'], source['url'])
+        self.assertIn('10.9999/demo', pages[0]['title'])

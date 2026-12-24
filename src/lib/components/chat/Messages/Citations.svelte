@@ -13,7 +13,7 @@
 
 	import CitationModal from './Citations/CitationModal.svelte';
 
-	const i18n = getContext('i18n');
+	const i18n = getContext<typeof import('$lib/i18n').default>('i18n');
 
 	export let id = '';
 	export let chatId = '';
@@ -21,7 +21,12 @@
 	export let sources = [];
 	export let readOnly = false;
 
-	let citations = [];
+	let citations: ReturnType<typeof getCitations> = [];
+	const coverageLabels = [
+		['full', 'vault.webFull'],
+		['partial', 'vault.webPart'],
+		['unavailable', 'vault.webUnavailable']
+	];
 	let showPercentage = false;
 	let showRelevance = true;
 
@@ -194,7 +199,10 @@
 />
 
 {#if citations.length > 0}
-	{@const urlCitations = citations.filter((c) => c?.source?.name?.startsWith('http'))}
+	<!-- Never send document-derived research URLs to an external favicon service. -->
+	{@const urlCitations = citations.filter(
+		(c) => !c.source?.coverage && c?.source?.name?.startsWith('http')
+	)}
 	<div class=" py-1 -mx-0.5 w-full flex gap-1 items-center flex-wrap">
 		<button
 			class="text-xs font-normal text-base-600 dark:text-base-300 px-3.5 h-8 rounded-full hover:bg-base-100 dark:hover:bg-base-800 transition flex items-center gap-1 border border-base-100/30 dark:border-base-850/30"
@@ -241,6 +249,15 @@
 				{/if}
 			</div>
 		</button>
+		{#each coverageLabels as [coverage, label]}
+			{@const count = citations.filter((c) => c.source?.coverage === coverage).length}
+			{#if count}
+				<span data-testid="ordinary-web-coverage" class="text-xs text-base-500">
+					{$i18n.t(label)}
+					{count}
+				</span>
+			{/if}
+		{/each}
 	</div>
 {/if}
 
@@ -264,6 +281,15 @@
 					>
 						{decodeString(citation.source.name)}
 					</div>
+					{#each coverageLabels as [coverage, label]}
+						{#if citation.source?.coverage === coverage}
+							<span class="shrink-0">
+								{$i18n.t(label)}{citation.source.reviewed
+									? ' · ' + $i18n.t('vault.webReviewed')
+									: ''}
+							</span>
+						{/if}
+					{/each}
 				</button>
 			{/each}
 		</div>

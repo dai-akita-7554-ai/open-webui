@@ -32,8 +32,8 @@ class WritingInferenceTests(IsolatedAsyncioTestCase):
         self.access = self.enterContext(patch.object(local_model, 'check_model_access'))
         self.creation = self.enterContext(patch.object(writing.Chats, 'require_chat_creation_permission'))
         self.proof = self.enterContext(patch.object(writing, 'authorize'))
-        self.queue = self.enterContext(patch.object(writing, 'answers', AnswerQueue(1)))
-        self.client = self.enterContext(patch.object(writing.httpx, 'AsyncClient'))
+        self.queue = self.enterContext(patch.object(local_model, 'answers', AnswerQueue(1)))
+        self.client = self.enterContext(patch.object(httpx, 'AsyncClient'))
         self.post = self.client.return_value.__aenter__.return_value.post = AsyncMock()
         self.response('90分です．')
 

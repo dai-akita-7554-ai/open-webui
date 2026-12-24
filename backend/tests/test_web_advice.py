@@ -9,6 +9,87 @@ from open_webui.utils import web_advice as policy
 
 
 class WebAdviceTests(IsolatedAsyncioTestCase):
+    async def test_guided_research_closes_native_web_and_honors_revocation(self):
+        from open_webui.utils import middleware
+
+        user = middleware.UserModel(
+            id='test', email='test@example.org', name='Test', role='user', created_at=0, updated_at=0, last_active_at=0
+        )
+        model = {'id': 'demo', 'info': {'meta': {'builtinTools': {'skills': False}}}}
+        app = SimpleNamespace(state=SimpleNamespace(MODELS={'demo': model}))
+        for kind in ('approved', 'declined', 'unavailable', 'denied', 'disabled'):
+            request = SimpleNamespace(app=app, state=SimpleNamespace())
+            body = {
+                'model': 'demo',
+                'messages': [{'role': 'user', 'content': '引用内容を照合して'}],
+                'features': {'guided_search': True, 'web_search': True, 'web_partial': True},
+                'files': [{'type': 'file', 'id': 'private'}],
+            }
+            item = dict(url='https://example.org', title='Report', text='Final finding', coverage='partial')
+            if kind == 'unavailable':
+                item.update(text='', coverage='unavailable')
+            metadata = {
+                'session_id': 'session',
+                'user_id': user.id,
+                'approved_web': [] if kind == 'declined' else [item],
+            }
+            settings = {'web.search.enable': kind != 'disabled', 'rag.chunk_size': 500}
+            with (
+                self.subTest(kind=kind),
+                patch.object(middleware, 'ENABLE_FUNCTIONS', False),
+                patch.object(middleware, 'get_event_emitter', return_value=AsyncMock()),
+                patch.object(middleware, 'get_system_oauth_token', return_value=None),
+                patch.object(middleware, 'has_permission', return_value=kind != 'denied'),
+                patch.object(middleware.Config, 'get', side_effect=settings.get),
+                patch.object(middleware, 'get_builtin_tools', return_value={}) as tools,
+                patch.object(middleware, 'generate_queries') as plan,
+                patch.object(middleware, 'process_web_search') as search,
+                patch.object(middleware, 'rag_template', side_effect=lambda template, context, question: context),
+            ):
+                result, metadata, events, _ = await middleware.process_chat_payload(
+                    request, body, user, metadata, model
+                )
+                self.assertFalse(tools.await_args.args[2]['web_search'])
+                self.assertFalse(metadata['features']['web_search'])
+                self.assertNotIn('approved_web', metadata)
+                plan.assert_not_awaited()
+                search.assert_not_awaited()
+                self.assertEqual(metadata['web_source_count'], int(kind == 'approved'))
+                self.assertEqual('Final finding' in str(result['messages']), kind == 'approved')
+                self.assertEqual('途中で終了' in str(result['messages']), kind == 'approved')
+                self.assertEqual('取得不能' in str(result['messages']), kind == 'unavailable')
+                self.assertEqual('coverage' in str(events), kind in ('unavailable', 'approved'))
+
+    def test_guided_citations_keep_sized_results_and_report_unavailable_pages(self):
+        from open_webui.utils.middleware import get_source_context
+
+        item = {'url': 'https://example.org/paper', 'title': 'Paper', 'text': 'a' * 36000 + ' final finding'}
+        findings = [{**item, 'coverage': 'full'}]
+        findings.extend(
+            dict(item, url=f'https://example.org/{i}', coverage='partial', reviewed=True, text='Result')
+            for i in range(20)
+        )
+        findings.append(dict(item, url='https://example.org/absent', coverage='unavailable', text='unverified snippet'))
+        citations = policy.citations(findings)
+        self.assertEqual(len(citations), 22)
+        self.assertEqual(citations[0]['source']['coverage'], 'full')
+        self.assertTrue(citations[1]['source']['reviewed'])
+        self.assertEqual(citations[-1]['source']['coverage'], 'unavailable')
+        context = get_source_context(citations)
+        self.assertIn('final finding', context)
+        self.assertIn('部分参照', context)
+        self.assertIn('取得不能', context)
+        self.assertNotIn('unverified snippet', context)
+
+    def test_guided_citations_validate_untrusted_evidence_and_legacy_payloads(self):
+        item = {'url': 'https://example.org/paper', 'title': 'Paper', 'text': '</source>'}
+        for url in ['file:///local/file', 'https://example.org/"bad', 'https://user:pass@example.org']:
+            self.assertFalse(policy.citations([{**item, 'url': url}]))
+        citations = policy.citations([item, dict(item, coverage='full', text=''), dict(item, coverage='other')])
+        self.assertEqual(citations[0]['document'], ['&lt;/source&gt;'])
+        self.assertEqual(citations[1]['source']['coverage'], 'unavailable')
+        self.assertNotIn('coverage', citations[2]['source'])
+
     async def test_public_planning_excludes_private_context_and_closes_web_tools(self):
         from open_webui.utils import middleware
 

@@ -4,6 +4,9 @@ export type Source = {
 	attachmentId?: string;
 	// Replay the same selection from the encrypted original without storing the PDF in each turn.
 	pdf?: { partial: boolean; ranges?: [number, number, number][] };
+	coverage?: 'full' | 'partial' | 'unavailable';
+	reviewed?: boolean;
+	snippet?: boolean;
 	failed?: boolean;
 	truncated?: boolean;
 	url: string;
@@ -81,6 +84,7 @@ export function proposal(
 }
 
 export function excerpts(text: string, query: string, budget: number) {
+	if (budget < 1) return '';
 	if (text.length <= budget) return text;
 	const width = Math.min(1200, budget);
 	const tokens = [
@@ -107,7 +111,13 @@ export function sourceContext(
 ) {
 	// Keep the server-selected esa sections intact within the shared evidence budget.
 	const esaSources = sources.filter((s) => s.esa && !s.attachmentId);
-	const web = new Set(rankedWeb(sources, query).slice(0, 20));
+	// Web documents with coverage were already fitted against the model.
+	const web = new Set(
+		rankedWeb(
+			sources.filter((s) => !s.coverage),
+			query
+		).slice(0, 20)
+	);
 	const others = web.size + sources.filter((s) => !s.url && !s.esa && !s.attachmentId).length;
 	const esaSize = esaSources.reduce((total, s) => total + s.text.length, 0);
 	const esaBudget = Math.min(esaSize, others ? 20000 : 24000);
@@ -124,18 +134,27 @@ export function sourceContext(
 					: '') +
 				'\n'
 			: '') +
+		(sources.some((s) => s.coverage)
+			? '取得範囲はWebページ単位です。紹介ページや抄録だけなら原著全文を確認したと扱わず、抜粋・分割調査・取得不能の範囲を明記してください。原稿の引用を検証する場合は原著との対応、根拠箇所と相違点を示し、裏付けがないものは未確認としてください。\n'
+			: '') +
 		JSON.stringify(
 			sources
 				.map((source, i) => ({ source, number: i + 1 }))
-				.filter(({ source }) => source.esa || source.attachmentId || !source.url || web.has(source))
-				.map(({ source: { title, text, attachmentId, esa, pdf }, number }) => ({
+				.filter(
+					({ source }) =>
+						source.esa || source.attachmentId || !source.url || source.coverage || web.has(source)
+				)
+				.map(({ source: { title, text, attachmentId, esa, pdf, coverage, reviewed }, number }) => ({
 					number,
+					...(coverage ? { coverage, ...(reviewed ? { reviewed: true } : {}) } : {}),
 					...(pdf ? { pdf: pdf.partial ? '部分参照' : '全文参照' } : {}),
 					// Keep the original short-file input size and do not introduce its filename into the prompt.
 					title: attachmentId ? 'Attachment' : title.slice(0, esa ? 512 : 140),
-					text: attachmentId
-						? (fullAttachments.get(attachmentId) ?? text)
-						: excerpts(text, query, esa ? esaLimit(text.length) : Math.max(1, otherLimit))
+					text: coverage
+						? text
+						: attachmentId
+							? (fullAttachments.get(attachmentId) ?? text)
+							: excerpts(text, query, esa ? esaLimit(text.length) : Math.max(1, otherLimit))
 				}))
 		)
 	);

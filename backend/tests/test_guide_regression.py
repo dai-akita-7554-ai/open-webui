@@ -201,11 +201,38 @@ class AnswerTests(unittest.IsolatedAsyncioTestCase):
     async def test_search_consent_help(self):
         for self.user.encrypted_storage in (False, True):
             text = await self.answer('このチャットの「今回だけ検索する」はどう使いますか？')
-            self.assertEqual('今回の質問文だけ' in text, not self.user.encrypted_storage)
+            self.assertNotIn('今回の質問文だけ', text)
             for fragment in ('検索語の件数', '一覧をスクロール', '省略するボタンは表示されません'):
                 self.assertIn(fragment, text)
         self.permissions['features']['web_search'] = False
         self.assertNotIn('一覧をスクロール', await self.answer('このチャットでWeb検索を使うには？'))
+
+    async def test_web_research_sources_permissions_and_consent(self):
+        question = '添付した資料を使ったWeb調査の始め方は？'
+        self.cfg['web.search.confirmation.enable'] = False
+        for encrypted in (False, True):
+            self.user.encrypted_storage = encrypted
+            with self.subTest(encrypted=encrypted):
+                self.cfg['web.search.engine'] = 'duckduckgo'
+                text = await self.answer(question)
+                for term in (
+                    'ローカルモデル', 'DOI', '参照URL', '送信前', '毎回', '分割調査', '進捗', '停止',
+                    '全文参照', '部分参照', '取得不能', '抄録', 'ナレッジ', 'esa',
+                ):
+                    self.assertIn(term, text)
+                self.assertEqual('「ツール」→「Webページ取得」' in text, encrypted)
+                self.assertIn('毎回', await self.answer('このチャットの履歴は誰が読めますか？'))
+                self.assertIn('DOI', await self.answer('操作ガイド PDFの再参照'))
+                self.permissions['chat']['file_upload'] = False
+                self.assertIn('添付する権限', await self.answer(question))
+                self.permissions['chat']['file_upload'] = True
+                self.permissions['features']['web_search'] = False
+                self.assertIn('利用できません', await self.answer(question))
+                self.assertNotIn('DOI', await self.answer('操作ガイド PDFの再参照'))
+                self.permissions['features']['web_search'] = True
+                self.cfg['web.search.engine'] = 'other'
+                self.assertNotIn('分割調査', await self.answer(question))
+                self.assertNotIn('DOI', await self.answer('操作ガイド PDFの再参照'))
 
     async def test_chat_title_help(self):
         q = 'このチャットのタイトルはどう決まりますか？'

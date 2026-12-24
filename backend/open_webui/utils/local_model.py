@@ -8,8 +8,60 @@ import httpx
 from fastapi import HTTPException
 from open_webui.config import BYPASS_ADMIN_ACCESS_CONTROL
 from open_webui.routers.openai import get_openai_runtime_config
+from open_webui.utils.answer_queue import answering, answers
 from open_webui.utils.model_ids import strip_provider_model_prefix
 from open_webui.utils.models import check_model_access, get_all_models
+from open_webui.utils.request_lifetime import while_connected
+
+CONTROL = re.compile(
+    r'</?\s*(?:think|thinking|reasoning|analysis|details|tool_call|tool_response|function|code_interpreter)\b'
+    r'|<\|[^<>\n]*\|>|\b(?:search_web|fetch_url|execute_code|run_python|tool_calls?|function_call)\b',
+    re.I | re.ASCII,
+)
+
+
+async def complete(request, user, target, messages, answer_id=None, *, background=False, max_tokens=1200):
+    """Shared transient inference for private writing and local document analysis."""
+    url, key, model = target
+    payload = {
+        'model': model,
+        'messages': messages,
+        'stream': False,
+        'temperature': 0,
+        'max_tokens': max_tokens,
+        'chat_template_kwargs': {'enable_thinking': False},
+    }
+    headers = {'Authorization': f'Bearer {key}'} if key else {}
+    # Saved chat tasks outlive the dispatch HTTP request. They use task cancellation.
+    disconnected = None if background else request.is_disconnected
+    try:
+        with answering(answer_id):
+            ticket = await answers.enter(user.id, disconnected) if answers.slots else None
+    except ConnectionAbortedError:
+        raise HTTPException(499) from None
+    try:
+        async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=150) as client:
+            response = await while_connected(lambda: client.post(url, headers=headers, json=payload), disconnected)
+        response.raise_for_status()
+        choice = response.json()['choices'][0]
+        message = choice['message']
+        text = message['content'].strip()
+        if (
+            not text
+            or message.get('tool_calls')
+            or message.get('function_call')
+            or choice.get('finish_reason') not in (None, 'stop')
+            or CONTROL.search(text)
+        ):
+            raise ValueError()
+        return {'content': text}
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(502, 'Local inference failed.') from None
+    finally:
+        if ticket:
+            ticket.release()
 
 
 async def local_target(request, model_id, user):
@@ -76,11 +128,13 @@ async def measure_context(target, text, disconnected):
             context = n_ctx
             if text is None:
                 return {'context': context, 'tokens': None}
-            if await disconnected():
-                raise HTTPException(499)
-            body = {'content': text, 'add_special': False, 'parse_special': False}
-            async with client.stream('POST', base + '/tokenize', json=body) as response:
-                tokens = (await _read_json(response, 8 * 2**20))['tokens']
+
+            async def tokenize():
+                body = {'content': text, 'add_special': False, 'parse_special': False}
+                async with client.stream('POST', base + '/tokenize', json=body) as response:
+                    return (await _read_json(response, 8 * 2**20))['tokens']
+
+            tokens = await while_connected(tokenize, disconnected)
             if not isinstance(tokens, list) or (not tokens and text):
                 raise ValueError
             if any(type(t) is not int or t < 0 for t in tokens):
@@ -88,6 +142,6 @@ async def measure_context(target, text, disconnected):
             return {'context': context, 'tokens': len(tokens)}
     except (httpx.HTTPError, TimeoutError, KeyError, TypeError, ValueError, RecursionError):
         if context is None:
-            raise HTTPException(503, 'PDFの参照に必要なモデルの入力上限を確認できません。') from None
+            raise HTTPException(503, '資料の参照に必要なモデルの入力上限を確認できません。') from None
         # Let the browser use the UTF-8 byte count as a conservative upper bound.
         return {'context': context, 'tokens': None}

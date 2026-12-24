@@ -3,7 +3,7 @@
 	import { toast } from 'svelte-sonner';
 	import { vaultRequest } from '$lib/apis/vault';
 	import type { Limits } from '$lib/encryption/limits';
-	import { researchWeb, type RoundResult } from '$lib/encryption/research';
+	import { researchWeb, type ResearchInput, type RoundResult } from '$lib/encryption/research';
 	import { searchIntent, type Choice } from '$lib/encryption/webAdvice';
 	import WebConsent from '../vault/WebConsent.svelte';
 	import { config, user } from '$lib/stores';
@@ -84,11 +84,25 @@
 		onRemember: () => void,
 		urls: string[] = [],
 		settings?: Limits,
-		onProgress?: (s: string) => void
+		onProgress?: (s: string) => void,
+		input?: ResearchInput
 	) {
 		const limits = settings ?? (await vaultRequest<Limits>('limits', 'GET', undefined, signal));
+		const runLocal = <T,>(operation: string, text: string) =>
+			vaultRequest<T>(
+				'research-local',
+				'POST',
+				{ proof, model, operation, text, document: !!input?.documents.length },
+				signal
+			);
 		try {
 			return await researchWeb({
+				input,
+				local: {
+					measure: (text) => runLocal<{ context: number; tokens: number | null }>('measure', text),
+					infer: async (operation, text) =>
+						(await runLocal<{ content: string }>(operation, text)).content
+				},
 				question,
 				urls,
 				web: { enabled, remember: !once && remember },
@@ -96,14 +110,15 @@
 				signal,
 				plan: async (prompt) =>
 					(await plan<{ content: string }>(model, 'web_queries', prompt, signal)).content,
-				ask: (terms, round) => consent.ask(terms, round, !once),
+				ask: (terms, round, material) =>
+					consent.ask(terms, round, !once && !material, material, signal),
 				remember: onRemember,
 				search: (request, abort) =>
 					proof
 						? vaultRequest<RoundResult>('web', 'POST', { proof, ...request }, abort)
 						: vaultRequest<RoundResult>('standard-web', 'POST', request, abort),
-				progress: (key, round, count) => {
-					const label = $i18n.t('vault.' + key, { round, count });
+				progress: (key, round, count, part, parts) => {
+					const label = $i18n.t('vault.' + key, { round, count, part, parts });
 					if (onProgress) onProgress(label);
 					else stage = label;
 				},

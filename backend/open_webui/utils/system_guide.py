@@ -10,7 +10,7 @@ from open_webui.models.config import Config
 from open_webui.models.vault_limits import vault_limits
 from open_webui.utils import guide_privacy, local_images
 from open_webui.utils.access_control import get_permissions
-from open_webui.utils.guide_manual import MANUAL, WEB_OFFER_GUIDANCE
+from open_webui.utils.guide_manual import MANUAL, RESEARCH_CONSENT, WEB_OFFER_GUIDANCE, WEB_RESEARCH_GUIDANCE
 from open_webui.utils.misc import (
     add_or_update_system_message,
     chat_completion_chunk_template,
@@ -36,6 +36,7 @@ WORK = re.compile(
     r'翻訳|英訳|和訳|訳して|要約|添削|校正|敬語に|言い換え|抜き出|抽出して|読み取って|読み取れ|書かれて|'
     r'書いて|作って|生成して|実装|サンプルコード|コードを作|プログラムを|例文|正規表現|命名|候補を|'
     r'を設計|スクリプト|検索して|調べて|まとめて|整理でき|議論した|扱った|紹介した|話した|復習|'
+    r'(?:添付|参照url|(?:web|ウェブ)(?:検索|調査)).{0,64}(?:照合|比較|検証|調査|対比)して|'
     r'ファイルの内容|資料の要点|添付(?:した|資料の|画像の|ファイルの中).{0,20}(?:解説して|説明して|教えて|見つけて)|'
     r'添付.{0,12}(?:分析|抽出|読み取|記載|一覧に|検出|書かれ|探して|答えて)|'
     r'添付(?:資料|ファイル|pdf|の画像|の上限額)(?:にある|の中|から|の内容|の表示名|はいくら)|\x60{3}'
@@ -54,6 +55,10 @@ PDF_HELP = re.compile(
     r'pdf(?:は|の|も|を|って)?(?:(?:自動再?参照|再参照|再添付)(?:は|の|を|方法|するには|でき|され|が必要)|'
     r'(?:同じ(?:スレッド|チャット|会話)|次の質問|[2二]回目|その後).{0,14}(?:再?参照(?:され|でき)|使え|引き継))|'
     r'(?:全文参照|部分参照)」?(?:の(?:違い|意味|表示)|とは|って何)'
+)
+RESEARCH_HELP = re.compile(
+    r'(?:(?:web|ウェブ)調査|(?:添付|参照url|資料).{0,18}(?:web|ウェブ)検索)'
+    r'.{0,12}(?:始め方|使い方|手順|する方法|設定|送信前|取得不能|分割調査|検索語の確認|停止するには)'
 )
 FOREIGN = re.compile(
     r'(?:chatgpt|line|discord|gmail|slack|google|github|excel|word|latex|teams|zoom|'
@@ -179,7 +184,9 @@ def retrieve(question, *, has_attachments=False):
         intent = 'bbs'
     if not FOREIGN.search(q) and '://' not in q:
         pdf_command = command and (q == 'pdf' or any(term in q for term in TERMS['pdf']))
-        if not intent and (pdf_command or (PDF_HELP.search(q) and HOW.search(q))):
+        if not intent and RESEARCH_HELP.search(q) and (command or HOW.search(q)):
+            intent = 'web'
+        elif not intent and (pdf_command or (PDF_HELP.search(q) and HOW.search(q))):
             intent = 'pdf'
         elif any(term in q for term in TERMS['makai']) and (command or MAKAI_HELP.search(q)):
             intent = 'makai'
@@ -252,6 +259,7 @@ async def articles(user, topics):
 
     web = bool(cfg['web.search.enable'] and allowed('features', 'web_search'))
     search = web and (not vault or cfg['web.search.engine'] == 'duckduckgo')
+    guided = search and cfg['web.search.engine'] == 'duckduckgo'
     files = allowed('chat', 'file_upload')
     installed = local_images.available_to(user) if 'local_image' in topics else []
     features = {
@@ -345,20 +353,26 @@ async def articles(user, topics):
             if cfg['rag.file.allowed_extensions']
             else '拡張子の許可リストは未設定です。処理できる形式は抽出機能とモデルにも依存します。'
         ),
-        web_offer=WEB_OFFER_GUIDANCE if search and cfg['web.search.engine'] == 'duckduckgo' else '',
+        web_offer=WEB_OFFER_GUIDANCE if guided else '',
+        pdf_web='Web検索をオンにすると、参照中のPDFから検索語を提案できます。' + RESEARCH_CONSENT
+        if guided
+        else '',
+        web_research=WEB_RESEARCH_GUIDANCE.format(
+            materials='添付資料や参照URL' if files else '参照URL',
+            consent=RESEARCH_CONSENT + ('' if files else 'ファイルを添付する権限はありません。'),
+        ) if guided else '',
         web_search='入力欄の地球アイコンで「Web検索」をオンにし、質問を送ります。'
-        f"今回の質問と公開Web資料から情報不足を判断し、初回を含め最大{values.get('webRounds', 10)}回まで検索します。"
-        '検索語の確認では「キャンセル」か「OK」を選びます。スレッドで検索を有効にすると'
-        '「OK（このスレッドでは以後確認しない）」も選べます。'
+        f"初回を含め最大{values.get('webRounds', 10)}回まで検索します。"
+        '検索語の確認では「キャンセル」か「OK」を選びます。'
         '許可した検索語が外部に送られ、サーバーが検索結果のページも自動で取得します。'
-        'キャンセルすると同時に指定したURLも取得せず、その時点の資料で回答します。'
-        '「OK」は今回のみ、スレッドの許可は同じ回答の追加検索と次回以降の質問にも適用されます。'
+        'キャンセルすると未送信の検索や取得を見送り、その時点の資料で回答します。'
+        '「OK」は今回のみ、「OK（このスレッドでは以後確認しない）」は通常の追加検索と次回以降の質問にも適用されます。'
         '確認を省略した後は「ツール」→「以後の検索を再び確認する」で元に戻せます。'
         if search
         else '現在の構成では暗号化チャットのWeb検索は使用できません。',
-        confirmation='検索前の確認が有効です。'
+        confirmation='通常の検索前の確認が有効です。'
         if cfg['web.search.confirmation.enable']
-        else '検索前の確認は無効です。',
+        else '通常の検索前の確認は無効です。',
         availability='利用できる追加機能は'
         + ('、'.join(names[k] for k, v in features.items() if v) or 'ありません')
         + '。モデルや接続状況にも依存します。',
@@ -376,6 +390,8 @@ async def articles(user, topics):
             external = 'Web検索を実行すると検索語が外部サービスに送信されます。'
             if not vault:
                 external += values['confirmation']
+            if guided:
+                external += RESEARCH_CONSENT
         elif web:
             external = 'Web検索は使えませんが、ページ取得では指定先に接続します。'
         else:

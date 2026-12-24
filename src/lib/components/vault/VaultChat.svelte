@@ -1,4 +1,5 @@
 <script lang="ts">
+	import WebCoverage from './WebCoverage.svelte';
 	import WritingControls from '../chat/WritingControls.svelte';
 	import { styleAnswer } from '$lib/writing/inference';
 	import { notifyWritingFallback, type WritingFallback } from '$lib/writing/notice';
@@ -18,6 +19,7 @@
 	import { saveAttachment, readAttachment } from '$lib/encryption/attachment';
 	import { encode, type Unlock } from '$lib/encryption/vault';
 	import { extract, extractPdfPages, selectAttachment } from '$lib/encryption/knowledge';
+	import type { ResearchInput } from '$lib/encryption/research';
 	import { priorPdfs, fitPdfs, type Paper } from '$lib/encryption/pdf';
 	import Knowledge from './Knowledge.svelte';
 	import AnswerWait from '$lib/components/common/AnswerWait.svelte';
@@ -493,7 +495,7 @@
 		web = { enabled, remember: false };
 		if (current.revision) await persist(structuredClone(documentData));
 	}
-	async function research(question: string, choice: Choice) {
+	async function research(question: string, choice: Choice, input: ResearchInput) {
 		const urls = choice === 'offline' ? [] : webUrls.trim().split(/\s+/).filter(Boolean);
 		if (urls.length > limits.pages || urls.some((u) => !/^https?:\/\//i.test(u)))
 			throw new Error($i18n.t('vault.invalidUrls') + ' ' + limits.pages);
@@ -510,7 +512,8 @@
 			},
 			urls,
 			limits,
-			(label) => (progress = label)
+			(label) => (progress = label),
+			input
 		);
 	}
 
@@ -675,6 +678,10 @@
 		}
 		const documents: Source[] = [];
 		const papers: Paper[] = [];
+		const researchInput: ResearchInput = {
+			documents: [],
+			history: previous.map((m) => m.content).filter((c) => typeof c === 'string')
+		};
 		let hasPdf = false;
 		const fullAttachments = new Map<string, string>();
 		for (const entry of codeMode ? [] : inputs) {
@@ -701,11 +708,17 @@
 						pdf: { partial: true }
 					};
 					papers.push({ source, pages });
+					if (!retry)
+						researchInput.documents.push({
+							text: pages.join('\n'),
+							truncated: pages.some((p) => !p)
+						});
 					if (!retry) documents.push(source);
 					continue;
 				}
 				const pages = await within(limits.extractSeconds, task.signal, (s) => extract(file, s));
 				if (!pages.length) throw Error($i18n.t('vault.unsupported'));
+				if (!retry) researchInput.documents.push({ text: pages.map((p) => p.text).join('\n') });
 				if (pages.length > 12 || pages.reduce((n, p) => n + p.text.length, 0) > 12000) {
 					if (!retry)
 						documents.push(...(await selectAttachment(pages, entry.label, question, limits.topK)));
@@ -732,9 +745,21 @@
 			progress = $i18n.t('vault.knowledge');
 			documents.push(...(await knowledge.lookup(question, task.signal, (v) => (progress = v))));
 		}
+		const prior = codeMode
+			? []
+			: priorImages(previous, files, limits.imageCount - (parts.length - 1));
+		researchInput.images = prior.length + parts.length - 1;
+		// Account for other private evidence without giving it to the search planner.
+		if (selection.length)
+			researchInput.history.push(
+				sourceContext(
+					documents.filter((d) => !d.attachmentId),
+					question
+				)
+			);
 		const evidence: NonNullable<ChatMessage['research']> = retry
 			? (retry.research ?? { queries: [], sources: [] })
-			: await research(question, choice);
+			: await research(question, choice, researchInput);
 		if (!retry) {
 			// Plan and authorize external searches before obtaining shared evidence.
 			if (esaEnabled) {
@@ -779,9 +804,6 @@
 				'\nesaのコメントは記事本文と区別し、WIP・アーカイブは明示してください。根拠不足の場合は推測で補わないでください。';
 		const baseQuestion = parts[0].text;
 		const context: { role: string; content: string | typeof parts }[] = [];
-		const prior = codeMode
-			? []
-			: priorImages(previous, files, limits.imageCount - (parts.length - 1));
 		analyzing = parts.length > 1 || prior.length > 0;
 		for (const message of previous) {
 			const { role, content } = message;
@@ -829,7 +851,12 @@
 			}
 			task.signal.throwIfAborted();
 			progress = '';
-			parts[0].text = baseQuestion + sourceContext(evidence.sources, question, fullAttachments);
+			parts[0].text =
+				baseQuestion +
+				(evidence.incomplete || evidence.declined
+					? '\nWeb調査を一部またはすべて中止しました。未確認の範囲を明記してください。'
+					: '') +
+				sourceContext(evidence.sources, question, fullAttachments);
 			context.push({ role: 'user', content: parts.length === 1 ? parts[0].text : parts });
 		}
 		await prepareQuestion();
@@ -850,7 +877,7 @@
 						model,
 						messages: context,
 						guide_question: question,
-						web_mode: evidence.sources.some((s) => s.url && !s.esa)
+						web_mode: evidence.sources.some((s) => s.url && !s.esa && s.coverage !== 'unavailable')
 							? 'sources'
 							: choice === 'once' || choice === 'thread' || (choice !== 'offline' && web.enabled)
 								? 'empty'
@@ -871,6 +898,7 @@
 			answer = await generate();
 			if (
 				answer.trim() === searchFallback &&
+				!evidence.declined &&
 				!retry &&
 				choice === 'skip' &&
 				!web.enabled &&
@@ -883,7 +911,9 @@
 				choice = await offer.decide(question, model, privateInput, task.signal, true);
 				task.signal.throwIfAborted();
 				if (choice === 'once' || choice === 'thread') {
-					const added = await research(question, choice);
+					const added = await research(question, choice, researchInput);
+					evidence.declined = added.declined;
+					evidence.incomplete = added.incomplete;
 					evidence.sources.push(...added.sources);
 					evidence.queries.push(...added.queries);
 					context.pop();
@@ -1291,11 +1321,8 @@
 													>[{i + 1}] {source.title || source.url}</a
 												>
 											{:else}[{i + 1}] {source.title}{/if}
-											{source.failed
-												? $i18n.t('vault.pageFailed')
-												: source.truncated
-													? '…'
-													: ''}</summary
+											<WebCoverage {source} />
+											{!source.coverage && !source.failed && source.truncated ? '…' : ''}</summary
 										>
 										{#if webAddress(source.url)}
 											<a

@@ -6,13 +6,11 @@ import re
 from typing import Annotated
 from uuid import UUID
 
-import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from open_webui.internal.db import get_async_session
 from open_webui.models.chats import Chats
 from open_webui.routers.vault import Proof, authorize, owner
-from open_webui.utils.answer_queue import answering, answers
-from open_webui.utils.local_model import local_target
+from open_webui.utils.local_model import CONTROL, complete, local_target
 from open_webui.utils.web_advice import OFF, UNAVAILABLE
 from open_webui.utils.writing_edits import WritingEdits
 from pydantic import BaseModel, ConfigDict, Field
@@ -56,11 +54,6 @@ RETRY_LIST = (
     '元の行のまま返さず、各行に文体の特徴的な言い回しや語尾を補って文章にしてください。'
     '行頭の記号と行数と順番は変えません。'
 )
-CONTROL = re.compile(
-    r'</?\s*(?:think|thinking|reasoning|analysis|details|tool_call|tool_response|function|code_interpreter)\b'
-    r'|<\|[^<>\n]*\|>|\b(?:search_web|fetch_url|execute_code|run_python|tool_calls?|function_call)\b',
-    re.I | re.ASCII,
-)
 
 
 class Input(BaseModel):
@@ -80,59 +73,6 @@ class Restyle(Input):
     rules: str = Field(max_length=3000)
     samples: list[Annotated[str, Field(min_length=1, max_length=1600)]] = Field(max_length=3)
     use_samples: bool = Field(default=False, strict=True)
-
-
-async def complete(request, user, target, messages, answer_id=None, *, background=False):
-    url, key, model = target
-    payload = {
-        'model': model,
-        'messages': messages,
-        'stream': False,
-        'temperature': 0,
-        'max_tokens': 4096 if answer_id else 1200,
-        'chat_template_kwargs': {'enable_thinking': False},
-    }
-    headers = {'Authorization': f'Bearer {key}'} if key else {}
-    # Saved chat tasks outlive the dispatch HTTP request. They use task cancellation.
-    disconnected = None if background else request.is_disconnected
-    try:
-        with answering(answer_id):
-            ticket = await answers.enter(user.id, disconnected) if answers.slots else None
-    except ConnectionAbortedError:
-        raise HTTPException(499) from None
-    try:
-        async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=150) as client:
-            task = asyncio.create_task(client.post(url, headers=headers, json=payload))
-            try:
-                while disconnected and not task.done():
-                    await asyncio.wait([task], timeout=0.5)
-                    if await disconnected():
-                        raise HTTPException(499)
-                response = await task
-            finally:
-                if not task.done():
-                    task.cancel()
-                    await asyncio.gather(task, return_exceptions=True)
-        response.raise_for_status()
-        choice = response.json()['choices'][0]
-        message = choice['message']
-        text = message['content'].strip()
-        if (
-            not text
-            or message.get('tool_calls')
-            or message.get('function_call')
-            or choice.get('finish_reason') not in (None, 'stop')
-            or CONTROL.search(text)
-        ):
-            raise ValueError()
-        return {'content': text}
-    except HTTPException:
-        raise
-    except Exception:
-        raise HTTPException(502, 'Local writing request failed.') from None
-    finally:
-        if ticket:
-            ticket.release()
 
 
 async def prepare(request, form, user, db):
@@ -208,7 +148,9 @@ async def rewrite(request, user, target, form: Restyle, *, background=False):
                     {'role': 'assistant', 'content': '文体の参考資料として扱います。'},
                     {'role': 'user', 'content': json.dumps({'answer': answer}, ensure_ascii=False)},
                 ]
-                result = await complete(request, user, target, messages, str(form.answer_id), background=background)
+                result = await complete(
+                    request, user, target, messages, str(form.answer_id), background=background, max_tokens=4096
+                )
                 text = result['content']
                 if text in (OFF, UNAVAILABLE) or copied_reference(form, text):
                     break

@@ -2789,11 +2789,25 @@ async def process_chat_payload(request, form_data, user, metadata, model):
             raise Exception(f'{e}')
 
     features = form_data.pop('features', None) or {}
+    if features.get('guided_search') or features.get('web_search'):
+        builtin = model.get('info', {}).get('meta', {}).get('builtinTools') or {}
+        if not (
+            model_capabilities.get('web_search', True)
+            and builtin.get('web_search', True)
+            and await Config.get('web.search.enable')
+            and (
+                user.role == 'admin'
+                or await has_permission(user.id, 'features.web_search', await Config.get('user.permissions'))
+            )
+        ):
+            features['web_search'] = False
+            metadata.pop('approved_web', None)
     if features.get('guided_search'):
         from open_webui.utils.web_advice import citations
 
-        sources.extend(citations(metadata.pop('approved_web', None)))
-        metadata['web_source_count'] = len(sources)
+        approved = citations(metadata.pop('approved_web', None))
+        sources.extend(approved)
+        metadata['web_source_count'] = sum(s['source'].get('coverage') != 'unavailable' for s in approved)
         features['web_search'] = False
     use_esa = features.get('esa') is True
     question = get_last_user_message(form_data['messages'])
@@ -2829,18 +2843,7 @@ async def process_chat_payload(request, form_data, user, metadata, model):
                 or metadata.get('citation_source_ids')
                 or any(message.get('role') == 'tool' for message in form_data['messages'])
             )
-            builtin = model.get('info', {}).get('meta', {}).get('builtinTools') or {}
-            if not (
-                model_capabilities.get('web_search', True)
-                and builtin.get('web_search', True)
-                and await Config.get('web.search.enable')
-                and (
-                    user.role == 'admin'
-                    or await has_permission(user.id, 'features.web_search', await Config.get('user.permissions'))
-                )
-            ):
-                features['web_search'] = False
-            elif mixed:
+            if mixed:
                 # Also close the tool to delegated and queued calls that inherit these features.
                 features['web_search'] = False
                 if question and question.strip() and not metadata.get('assistant_message_id'):
@@ -3404,6 +3407,19 @@ async def process_chat_payload(request, form_data, user, metadata, model):
     if service:
         facts = await local_service.context(service, form_data['model'])
         form_data['messages'] = add_or_update_system_message(facts, form_data['messages'], append=True)
+    if features.get('guided_search') and metadata.get('web_source_count'):
+        instructions = []
+        if features.get('web_partial'):
+            instructions.append('Web調査は途中で終了しました。全件を照合したと断定せず、未確認の範囲を示してください。')
+        if (has_attachments or files) and 'view_file' in (metadata.get('tools') or {}):
+            instructions.append(
+                '添付文書とWeb資料の比較では、必要な箇所を view_file で確認し、'
+                '原稿の記述と原著の根拠、相違点、未確認の点を区別してください。'
+            )
+        if instructions:
+            form_data['messages'] = add_or_update_system_message(
+                ' '.join(instructions), form_data['messages'], append=True
+            )
     metadata['sources'] = sources[:] if sources else []
 
     # If context is not empty, insert it into the messages

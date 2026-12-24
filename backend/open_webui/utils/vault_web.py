@@ -69,6 +69,7 @@ def clean_results(rows, maximum):
             {
                 'url': url,
                 'title': (row.get('title') or url)[:512],
+                'snippet': True,
                 'text': (row.get('body') or row.get('snippet') or '')[:3000],
             }
         )

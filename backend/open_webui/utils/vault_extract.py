@@ -14,14 +14,17 @@ def extract(data, kind):
         pdf = PdfReader(io.BytesIO(data))
         pages = []
         left = maximum
+        missing = False
         for i, page in enumerate(pdf.pages, 1):
             text = (page.extract_text() or '').strip()
+            if not text:
+                missing = True
             if text:
                 pages.append(f'[p.{i}] {text[:left]}')
                 left -= len(text)
                 if left <= 0:
                     break
-        return {'text': '\n\n'.join(pages), 'title': '', 'truncated': left <= 0}
+        return {'text': '\n\n'.join(pages), 'title': '', 'truncated': missing or left <= 0}
     from bs4 import BeautifulSoup
 
     soup = BeautifulSoup(data, 'html.parser')

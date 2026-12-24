@@ -52,7 +52,7 @@ function render(pages: string[], ranges?: Range[]) {
 }
 
 // Count just the text, never image data URLs. Bound each call even for very large files.
-async function measureText(text: string, measure: Measure, stopAfter = Infinity) {
+export async function measureText(text: string, measure: Measure, stopAfter = Infinity) {
 	let tokens = 0;
 	let context = Infinity;
 	for (let i = 0; i < text.length; ) {

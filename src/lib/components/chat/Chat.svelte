@@ -190,7 +190,10 @@
 	import WebSearchConfirmDialog from '../common/ConfirmDialog.svelte';
 	import WebOffer from '../common/WebOffer.svelte';
 	import { searchIntent, searchFallback, type Choice } from '$lib/encryption/webAdvice';
-	import { rankedWeb, excerpts, type Source } from '$lib/encryption/web';
+	import type { Source } from '$lib/encryption/web';
+	import { type ResearchInput } from '$lib/encryption/research';
+	import { vaultRequest } from '$lib/apis/vault';
+	import { researchFiles } from './researchFiles';
 	import Placeholder from './Placeholder.svelte';
 	import Team from '$lib/components/teams/Team.svelte';
 	import FilesOverlay from './MessageInput/FilesOverlay.svelte';
@@ -530,11 +533,13 @@
 	let selectedVideoModelId = '';
 	let webSearchEnabled = false;
 	let webOffer: WebOffer;
+	let webController: AbortController | undefined;
+	let webProgress = '';
 	let guidedWeb = false;
 	let skipQueryChecks = false;
 	let canSuggestWeb = false;
 	const handledWeb = new Set<string>();
-	type WebDecision = { offline?: boolean; sources?: Source[] };
+	type WebDecision = { offline?: boolean; sources?: Source[]; incomplete?: boolean };
 	const webKey = (id: string) => 'guided-web:' + $user?.id + ':' + id;
 	function saveWebChoice(id: string) {
 		if (!id || $temporaryChat || isTemporaryChatId(id)) return;
@@ -552,6 +557,7 @@
 	}
 	async function webDecision(
 		parent: any,
+		branch: any[],
 		model: string,
 		fallback: boolean,
 		signal: AbortSignal
@@ -559,6 +565,14 @@
 		const question = parent?.content;
 		if (typeof question !== 'string') return {};
 		if (searchIntent(question) === 'never') return { offline: true };
+		const { ids, pages, images } = researchFiles(branch, chatFiles, $user?.id ?? '');
+		const withReferences = !!(
+			ids.length ||
+			pages.length ||
+			images ||
+			/https?:\/\//i.test(question)
+		);
+		const manualResearch = webSearchActive && withReferences;
 		if (
 			!canSuggestWeb ||
 			!webOffer?.available() ||
@@ -568,17 +582,33 @@
 			videoGenerationEnabled ||
 			codeInterpreterEnabled
 		)
-			return {};
-		if (webSearchActive && !guidedWeb) return {};
+			return manualResearch ? { offline: true } : {};
+		if (webSearchActive && !guidedWeb && !withReferences) return {};
 		const local = !!(parent.files?.length || esaEnabled || chatFiles.length);
-		const choice: Choice = guidedWeb
-			? 'thread'
-			: await webOffer.decide(question, model, local, signal, fallback);
+		const choice: Choice =
+			guidedWeb || manualResearch
+				? 'thread'
+				: await webOffer.decide(question, model, local, signal, fallback);
 		signal.throwIfAborted();
 		if (choice === 'skip') return {};
 		handledWeb.add(parent.id);
 		if (choice === 'offline') return fallback ? null : { offline: true };
-		if (choice === 'thread' && !guidedWeb) enableGuided();
+		if (choice === 'thread' && !guidedWeb && !manualResearch) enableGuided();
+		webProgress = $i18n.t('vault.webContext');
+		const documents: ResearchInput['documents'] = pages.map((text) => ({ text }));
+		for (const id of ids) {
+			signal.throwIfAborted();
+			documents.push(
+				await vaultRequest<{ text: string; truncated: boolean }>(
+					'research-file',
+					'POST',
+					{ id },
+					signal
+				)
+			);
+		}
+		const previous = branch.slice(0, -1).map((m) => getOutputText(m.output) || m.content);
+		const system = ('system' in params && params.system) || $settings?.system;
 		const result = await webOffer.collect(
 			question,
 			model,
@@ -586,13 +616,28 @@
 			true,
 			choice === 'once',
 			skipQueryChecks,
-			() => enableGuided(true)
+			() => {
+				if (!signal.aborted) enableGuided(true);
+			},
+			[],
+			undefined,
+			(label) => {
+				if (!signal.aborted) webProgress = label;
+			},
+			{
+				documents,
+				history: [system, ...previous].filter(
+					(value): value is string => typeof value === 'string'
+				),
+				images
+			}
 		);
 		signal.throwIfAborted();
-		const sources = rankedWeb(result.sources, question)
-			.slice(0, 20)
-			.map((s) => ({ ...s, text: excerpts(s.text, question, 1200) }));
-		return { sources };
+		if (!result.sources.length && result.declined) return { offline: true };
+		return {
+			sources: result.sources,
+			incomplete: result.incomplete || result.declined
+		};
 	}
 	let esaEnabled = false;
 	let writingId = '';
@@ -638,6 +683,7 @@
 	};
 
 	const handleWebSearchToggle = (enabled: boolean) => {
+		if (!enabled) webController?.abort();
 		if (!enabled && guidedWeb) {
 			resetGuided();
 			saveWebChoice($chatId);
@@ -4925,9 +4971,19 @@
 			return { status: 'rejected' as const };
 		}
 
-		return await sendMessage(history, userMessageId, {
+		const result = await sendMessage(history, userMessageId, {
 			modelId: bridgeRequest?.modelId ?? null
 		});
+		if (
+			result.status === 'rejected' &&
+			!existingUserMessage &&
+			history === currentHistory &&
+			$chatId === _chatId &&
+			history.currentId === userMessageId
+		) {
+			await unsendMessage(userMessageId);
+		}
+		return result;
 	};
 
 	let compacting = false;
@@ -5595,17 +5651,30 @@
 			atSelectedModel = undefined;
 		}
 		const selectedModelIds = modelId ? [modelId] : selectedModels;
-		const signal = chatLoadController.signal;
+		webController?.abort();
+		const controller = new AbortController();
+		webController = controller;
+		webProgress = '';
+		const signal = AbortSignal.any([chatLoadController.signal, controller.signal]);
 		let webTurn: WebDecision | null = {};
 		try {
 			processing = 'uploading';
-			webTurn = await webDecision(parent, selectedModelIds[0], webFallback, signal);
+			webTurn = await webDecision(
+				parent,
+				createMessagesList(_history, parentId),
+				selectedModelIds[0],
+				webFallback,
+				signal
+			);
 		} catch (e) {
 			if (signal.aborted) return { status: 'rejected' as const };
 			toast.warning(e instanceof Error ? e.message : $i18n.t('vault.failed'));
 			webTurn = { offline: true };
 		} finally {
-			processing = '';
+			if (webController === controller) {
+				webController = undefined;
+				webProgress = processing = '';
+			}
 		}
 		if (!webTurn || signal.aborted || $chatId !== _chatId) return { status: 'rejected' as const };
 		if (!modelId && history.messages[parentId]) {
@@ -5977,7 +6046,11 @@
 				features: {
 					...getFeatures(),
 					...(webTurn.offline || webTurn.sources || guidedWeb
-						? { web_search: false, guided_search: !!webTurn.sources }
+						? {
+								web_search: false,
+								guided_search: !!webTurn.sources,
+								web_partial: webTurn.incomplete
+							}
 						: {})
 				},
 				approved_web: webTurn.sources,
@@ -6182,6 +6255,7 @@
 	};
 
 	const stopResponse = async (processQueue = true, messageId = history.currentId) => {
+		webController?.abort();
 		const responseMessage = messageId ? history.messages[messageId] : null;
 		if (responseMessage && (responseMessage.user_id ?? chat?.user_id ?? $user?.id) !== $user?.id)
 			return;
@@ -7042,6 +7116,18 @@
 </EventConfirmDialog>
 
 <WebOffer bind:this={webOffer} />
+{#if webProgress && webController}
+	<div
+		data-testid="ordinary-web-progress"
+		class="fixed left-1/2 top-16 -translate-x-1/2 z-40 rounded-xl shadow bg-white dark:bg-base-900 p-3 max-w-[95vw] flex items-center gap-3 text-sm"
+	>
+		<span role="status">{webProgress}</span>
+		<button
+			class="shrink-0 rounded-lg border px-2 py-1"
+			on:click={() => webController?.abort()}>{$i18n.t('Cancel')}</button
+		>
+	</div>
+{/if}
 <WebSearchConfirmDialog
 	bind:show={showWebSearchConfirm}
 	title={$i18n.t('Use Web Search?')}

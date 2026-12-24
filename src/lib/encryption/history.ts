@@ -16,7 +16,14 @@ export type ChatMessage = {
 	writingDraft?: boolean;
 	localImage?: ImageOptions;
 	urls?: string;
-	research?: { queries: string[]; sources: Source[]; esaAnswer?: string; esaSummary?: string };
+	research?: {
+		queries: string[];
+		sources: Source[];
+		declined?: boolean;
+		incomplete?: boolean;
+		esaAnswer?: string;
+		esaSummary?: string;
+	};
 };
 export type History = { currentId: string | null; messages: Record<string, ChatMessage> };
 

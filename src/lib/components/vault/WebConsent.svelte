@@ -1,5 +1,7 @@
 <script lang="ts">
 	import { getContext, onDestroy } from 'svelte';
+	import type { Approval } from '$lib/encryption/research';
+	let approval: Approval | undefined;
 	const i18n: any = getContext('i18n');
 	let terms: string[] = [];
 	let round = 1;
@@ -13,15 +15,30 @@
 		answer = undefined;
 		terms = [];
 	}
-	export function ask(queries: string[], index: number, allow = true) {
+	export async function ask(
+		queries: string[],
+		index: number,
+		allow = true,
+		material?: Approval,
+		signal?: AbortSignal
+	) {
+		signal?.throwIfAborted();
+		if (answer) return 'cancel' as const;
+		approval = material;
+		const abort = () => choose('cancel');
+		signal?.addEventListener('abort', abort, { once: true });
 		allowThread = allow;
 		round = index;
 		terms = queries;
-		return new Promise<'cancel' | 'once' | 'thread'>((resolve) => {
-			answer = resolve;
-			dialog.showModal();
-			queryList.scrollTop = 0;
-		});
+		try {
+			return await new Promise<'cancel' | 'once' | 'thread'>((resolve) => {
+				answer = resolve;
+				dialog.showModal();
+				queryList.scrollTop = 0;
+			});
+		} finally {
+			signal?.removeEventListener('abort', abort);
+		}
 	}
 	onDestroy(() => choose('cancel'));
 </script>
@@ -34,25 +51,30 @@
 	on:cancel|preventDefault={() => choose('cancel')}
 >
 	<h2 id="search-round" class="font-semibold">
-		{$i18n.t('vault.confirmRound', { round, total: terms.length })}
+		{$i18n.t(approval === 'urls' ? 'vault.confirmUrls' : 'vault.confirmRound', {
+			round,
+			total: terms.length
+		})}
 	</h2>
-	<ol
-		bind:this={queryList}
-		id="search-consent"
-		class="rounded-lg bg-base-50 dark:bg-base-800"
-	>
+	<ol bind:this={queryList} id="search-consent" class="rounded-lg bg-base-50 dark:bg-base-800">
 		{#each terms as term}
-			<li class="whitespace-pre-wrap">{term}</li>
+			<li class="whitespace-pre-wrap"><bdi>{term}</bdi></li>
 		{/each}
 	</ol>
-	<p id="search-disclosure">{$i18n.t('vault.external')}</p>
+	<p id="search-disclosure">
+		{$i18n.t(
+			approval === 'doi'
+				? 'vault.confirmDOI'
+				: approval === 'urls'
+					? 'vault.urlPrivacy'
+					: approval === 'keywords'
+						? 'vault.confirmTerms'
+						: 'vault.external'
+		)}
+	</p>
 	<div class="actions">
-		<button class="rounded-lg border" on:click={() => choose('cancel')}
-			>{$i18n.t('Cancel')}</button
-		>
-		<button class="rounded-lg bg-blue-600 text-white" on:click={() => choose('once')}
-			>OK</button
-		>
+		<button class="rounded-lg border" on:click={() => choose('cancel')}>{$i18n.t('Cancel')}</button>
+		<button class="rounded-lg bg-blue-600 text-white" on:click={() => choose('once')}>OK</button>
 		{#if allowThread}
 			<button class="thread rounded-lg border" on:click={() => choose('thread')}
 				>{$i18n.t('vault.acceptThread')}</button
