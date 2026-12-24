@@ -1307,6 +1307,11 @@ def exercise(browser, url, admin, bbs_admin, encrypted):
     else:
         expect(page.get_by_text(TITLE, exact=True).first).to_be_visible(timeout=10000)
         assert title_calls == [(True, {'enable_thinking': False}, 96)]
+    history = page.locator('aside button' if encrypted else '#sidebar-chat-item a')
+    title = history.get_by_text(TITLE_PROMPT if encrypted else TITLE, exact=True)
+    expect(title).to_be_visible()
+    expect(title).to_have_css('text-align', 'left')
+    expect(title).to_have_css('text-overflow', 'ellipsis')
     print('PASS: title settings isolated from answers', encrypted, flush=True)
     toggle.check()
     ask('このサービスのGPUは何ですか？', 'SERVICE_WITH_ARTICLE')
