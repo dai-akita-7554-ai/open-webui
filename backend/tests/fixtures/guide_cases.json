@@ -359,5 +359,14 @@
   {"id": 358, "question": "回答を待っている間に新しいチャットで質問できますか？", "topic": "background_chat", "mode": "direct"},
   {"id": 359, "question": "「回答を待っている間に新しいチャットで質問できますか？」を英訳して。", "topic": null, "mode": "normal"},
   {"id": 360, "question": "ChatGPTで回答生成中に別のチャットを開けますか？", "topic": null, "mode": "normal"},
-  {"id": 361, "question": "このチャットで回答生成中にロックしたらどうなりますか？", "topic": "lock", "mode": "direct"}
+  {"id": 361, "question": "このチャットで回答生成中にロックしたらどうなりますか？", "topic": "lock", "mode": "direct"},
+  {"id": 362, "question": "このチャットでDOIから論文を取得するにはどうすればいいですか？", "topic": "web", "mode": "direct"},
+  {"id": 363, "question": "DOIの送信確認画面では何を確認できますか？", "topic": "web", "mode": "direct"},
+  {"id": 364, "question": "この画面の「抄録のみ」と「全文参照」の違いは？", "topic": "web", "mode": "direct"},
+  {"id": 365, "question": "操作ガイド DOI", "topic": "web", "mode": "direct"},
+  {"id": 366, "question": "DOI 10.9999/example.demo の論文を要約してください", "topic": null, "mode": "normal"},
+  {"id": 367, "question": "DOIとは何ですか？", "topic": null, "mode": "normal"},
+  {"id": 368, "question": "このチャットでDOIから論文を取得して要点を説明してください。", "topic": null, "mode": "normal"},
+  {"id": 369, "question": "添付論文の参考文献を取得してください。", "topic": null, "mode": "normal"},
+  {"id": 370, "question": "このチャットで添付したPDFのDOIを使って原著を比較してください。", "topic": null, "mode": "normal"}
 ]

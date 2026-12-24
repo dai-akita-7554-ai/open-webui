@@ -41,15 +41,35 @@ export function referenceUrls(question: string, invalid?: string) {
 	return [...urls];
 }
 
-export function localTask(question: string) {
-	// Comparing in-text markers with a bibliography only needs the attached paper.
+// Formatting, extracting identifiers and checking in-text markers only need the supplied text.
+export function localReferences(question: string) {
 	if (
-		/未引用|引用漏れ|引用されていない|引用されてない|引用がない|引用の有無|文献番号の整合|uncited|not cited/i.test(
+		/doi/i.test(question) &&
+		/操作ガイド|送信確認|確認画面|使い方|(?:取得|検索|入手)(?:するには|する方法|方法)|どうすれば|doi(?:から|で|を使って).{0,20}(?:取得|検索|入手)できますか/i.test(
 			question
-		) &&
-		!/外部|検索|原著|引用元|取得|他の論文|web|online/i.test(question)
+		)
 	)
 		return true;
+	return (
+		(/doi\s*(?:とは|って何|の意味)|what (?:is|does) (?:a |an )?doi\b/i.test(question) &&
+			!explicitDois(question).length) ||
+		(/(?:doi|参考文献|引用文献).{0,20}(?:を抽出|を列挙|を一覧|の書式|を書式|を整形)|(?:extract|list|format)\s+(?:the\s+)?dois?\b/i.test(
+			question
+		) &&
+			!/取得|調査|検証|原著|読んで|retrieve|fetch/i.test(question)) ||
+		(/doi|\b10\.\d{4,9}\//i.test(question) &&
+			/(?:この文章|次の文|以下の文|以下を|この英文).{0,20}(?:翻訳|英訳|和訳|訳して|校正|添削)|(?:translate|rewrite) (?:this|the following) (?:text|sentence)/i.test(
+				question
+			)) ||
+		(/未引用|引用漏れ|引用されていない|引用されてない|引用がない|引用の有無|文献番号の整合|uncited|not cited/i.test(
+			question
+		) &&
+			!/外部|検索|原著|引用元|取得|他の論文|web|online/i.test(question))
+	);
+}
+
+export function localTask(question: string) {
+	if (localReferences(question)) return true;
 	return (
 		/要約|まとめて|要点|翻訳|英訳|和訳|訳して|校正|添削|言い換え|\b(?:summari[sz]e|translate|proofread|rewrite)\b/i.test(
 			question
@@ -61,6 +81,20 @@ export function localTask(question: string) {
 }
 
 export function citationTask(question: string) {
+	if (localReferences(question)) return false;
+	// The attached paper itself can also be called 原著.
+	if (
+		/(?:添付(?:した|された)?|この|手元の|アップロードした)の?原著/.test(question) &&
+		!/参考文献|引用文献|引用元|文献リスト|doi/i.test(question) &&
+		localTask(question)
+	)
+		return false;
+	if (
+		/(?:参考文献|引用文献|文献リスト|原著|引用元|参照先|doi).{0,60}(?:取得|読んで|読み込|比較|要約|調べ|探し|まとめて|内容)|(?:retrieve|summari[sz]e|read) (?:the )?(?:references|cited papers)/i.test(
+			question
+		)
+	)
+		return true;
 	// A request for related work should not collapse to looking up the old references.
 	if (
 		/最新|最近|以降|関連(?:する)?(?:論文|研究|文献)|先行研究|recent|related|latest/i.test(question)
@@ -74,28 +108,69 @@ export function citationTask(question: string) {
 	);
 }
 
-// A DOI is a candidate public identifier, not permission to request a URL.
-// Prefer the references section to avoid looking up the manuscript's own DOI.
-export function referenceDois(text: string) {
-	const clean = text.normalize('NFKC');
-	const start = clean.search(
-		/参\s*考\s*文\s*献|引用文献|文献リスト|\b(?:references|bibliography)\b/i
-	);
+function identifiers(text: string) {
 	const ids = new Set<string>();
-	for (const match of clean
-		.slice(Math.max(0, start))
-		.matchAll(/\b10\.\d{4,9}\s*\/\s*[-._;()/:A-Z0-9]+/gi)) {
+	for (const match of text.matchAll(/\b10\.\d{4,9}\s*\/\s*[-._;()/:A-Z0-9]+/gi)) {
 		let value = match[0].replace(/\s/g, '').replace(/[.,;:]+$/, '');
-		if (value.endsWith(')') && !value.includes('(')) value = value.slice(0, -1);
+		if (value.endsWith(')') && value.split(')').length > value.split('(').length)
+			value = value.slice(0, -1);
 		if (
 			value.length <= 256 &&
 			!value.endsWith('/') &&
+			!value.split('/').includes('.') &&
 			!value.includes('..') &&
 			!value.includes('://')
 		)
 			ids.add(value.toLowerCase());
 	}
 	return [...ids];
+}
+
+// Prefer the references section to avoid looking up the manuscript's own DOI.
+export function referenceDois(text: string) {
+	const clean = doiText(text);
+	const start = clean.search(
+		/参\s*考\s*文\s*献|引用文献|文献リスト|\b(?:references|bibliography)\b/i
+	);
+	return identifiers(clean.slice(Math.max(0, start)));
+}
+
+export function doiUrl(value: string) {
+	try {
+		const url = new URL(value);
+		if (
+			!/^https?:$/.test(url.protocol) ||
+			!/^(?:dx\.)?doi\.org$/.test(url.hostname) ||
+			url.username ||
+			url.password
+		)
+			return;
+		const path = decodeURIComponent(url.pathname.slice(1));
+		if (/^10\./.test(path)) return identifiers(path)[0];
+	} catch {
+		// Unparseable URLs never become DOI search terms.
+	}
+}
+
+// Resolver URLs are equivalent to bare DOIs. Do not mine unrelated URL paths
+// or query parameters for identifiers, and do not send tracking parameters.
+function doiText(value: string) {
+	return (
+		value
+			.normalize('NFKC')
+			// Only join likely wraps after a separator. A period at the end of a
+			// reference must not consume the next line.
+			.replace(/\u00ad\s*/g, '')
+			.replace(/([-_/])[ \t]*\r?\n[ \t]*(?=[a-z0-9])/gi, '$1')
+			.replace(
+				/(?:\b[a-z][\w+.-]{0,20}:)?\/\/[^\s<>"'`「」『』、。，．！？]+/gi,
+				(url) => ' ' + (doiUrl(url) ?? '') + ' '
+			)
+	);
+}
+
+export function explicitDois(question: string) {
+	return identifiers(doiText(question));
 }
 
 // Reject copy-pasted passages, commands, URLs and obvious secrets. The user

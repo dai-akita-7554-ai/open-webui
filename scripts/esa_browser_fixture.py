@@ -1,10 +1,12 @@
 """Isolated browser test entry point. Replace network providers only inside this process."""
 
 import datetime as dt
+import json
 import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import unquote_plus
 
 import uvicorn
 
@@ -17,7 +19,7 @@ def start():
     from open_webui.esa import store, sync
     from open_webui.main import app
     from open_webui.tools import builtin
-    from open_webui.utils import middleware, vault_fetch, vault_web
+    from open_webui.utils import doi_research, middleware, vault_fetch, vault_web
     from test_esa import sample
 
     post = sample()
@@ -50,23 +52,62 @@ def start():
         return 'PUBLIC_SAMPLE_42', None
 
     terms = ['public fixture', 'follow up', 'final check']
-    paper = 'https://doi.org/10.9999/example.demo'
+    doi = '10.9999/example.demo'
+    retry_doi = '10.9999/example.retry'
+    manuscript = 'https://example.invalid/manuscript'
+
+    async def public_get(url, limits):
+        # Exercise the real DOI parser and matching logic. No public request leaves this fixture.
+        endpoint = 'https://www.ebi.ac.uk/europepmc/webservices/rest/'
+        pmcid = 'PMC9999000'
+        title = 'Snowfall at two sites'
+        decoded = unquote_plus(str(url))
+        assert 'DRAFT_SAMPLE' not in decoded
+        if decoded == f'https://api.crossref.org/works/{retry_doi}':
+            return json.dumps({'message': {
+                'DOI': retry_doi, 'title': ['Rain observations'], 'author': [{'family': 'Sample'}],
+                'published': {'date-parts': [[2024]]}, 'abstract': 'ABSTRACT_ONLY',
+            }}).encode()
+        if decoded == f'https://api.crossref.org/works/{doi}':
+            return json.dumps({'message': {
+                'DOI': doi, 'title': [title], 'author': [{'family': 'Sample'}],
+                'published': {'date-parts': [[2024]]},
+            }}).encode()
+        if decoded.startswith(endpoint + 'search?'):
+            if retry_doi in decoded or 'Rain observations' in decoded:
+                return b'{"resultList":{"result":[]}}'
+            assert doi in decoded
+            return json.dumps({'resultList': {'result': [{
+                'doi': doi, 'pmcid': pmcid, 'isOpenAccess': 'Y', 'title': title,
+                'authorList': {'author': [{'lastName': 'Sample'}]}, 'pubYear': '2024',
+            }]}}).encode()
+        if decoded == endpoint + pmcid + '/fullTextXML':
+            body = (
+                f'ORIGINAL_START. Snowfall. DOI {doi}. We examined sites A and B.\n'
+                + ''.join(f'Observation {i}: the sensor passed calibration.\n' for i in range(600))
+                + 'Results: Snow depth doubled at site A only. Site B showed no change. ORIGINAL_END.'
+            )
+            return (
+                f'<article><front><article-meta><article-id pub-id-type="doi">{doi}</article-id>'
+                f'<title-group><article-title>{title}</article-title></title-group></article-meta></front>'
+                f'<body><sec><title>Results</title><p>{body}</p></sec></body></article>'
+            ).encode()
+        raise AssertionError('Unexpected scholarly source request')
 
     async def queries(term, config, limits):
-        if term == '10.9999/example.demo':
-            return [dict(title='Synthetic paper', body='Snowfall', href=paper)]
+        if term == 'Rain observations Sample 2024':
+            return [dict(title='Public manuscript', body='Snippet', href=manuscript)]
         # Each consent round contributes one new page, even for a large batch of queries.
         index = term.split()[0] if term.startswith('layout-') else terms.index(term)
         return [dict(title='Public', body='Snippet', href=f'https://example.invalid/{index}')]
 
-    async def page(url, limits, visited=None):
-        if url == paper:
-            text = (
-                'ORIGINAL_START. Snowfall. DOI 10.9999/example.demo. We examined sites A and B.\n'
-                + ''.join(f'Observation {i}: the sensor passed calibration.\n' for i in range(600))
-                + 'Results: Snow depth doubled at site A only. Site B showed no change. ORIGINAL_END.'
-            )
-            return dict(title='Synthetic paper', text=text, url=url)
+    async def page(url, limits, visited=None, *, scholarly=False, domains=None):
+        if scholarly:
+            if url == 'https://doi.org/' + retry_doi:
+                raise ValueError('No public publisher copy')
+            assert url == manuscript
+            return dict(title='Rain observations', text='MANUSCRIPT_RESULTS', url=url,
+                        paper_doi=retry_doi, has_body=True)
         if url == 'https://example.invalid/3':
             return dict(title='Reference page', text='PAGE_DIRECT_ONLY', url=url)
         name = url.rsplit('/', 1)[-1]
@@ -102,6 +143,7 @@ def start():
     middleware.process_web_search = web
     vault_web.provider = queries
     vault_fetch.fetch_one = page
+    doi_research.public_get = public_get
     uvicorn.run(app, fd=int(sys.argv[1]), access_log=False)
 
 

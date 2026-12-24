@@ -110,8 +110,8 @@
 				signal,
 				plan: async (prompt) =>
 					(await plan<{ content: string }>(model, 'web_queries', prompt, signal)).content,
-				ask: (terms, round, material) =>
-					consent.ask(terms, round, !once && !material, material, signal),
+				ask: (terms, round, material, selectSubset) =>
+					consent.ask(terms, round, !once && !material, material, signal, selectSubset),
 				remember: onRemember,
 				search: (request, abort) =>
 					proof

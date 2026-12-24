@@ -189,7 +189,8 @@
 	import DeleteConfirmDialog from '../common/ConfirmDialog.svelte';
 	import WebSearchConfirmDialog from '../common/ConfirmDialog.svelte';
 	import WebOffer from '../common/WebOffer.svelte';
-	import { searchIntent, searchFallback, type Choice } from '$lib/encryption/webAdvice';
+	import { offlineIntent, searchFallback, supportsWeb, type Choice } from '$lib/encryption/webAdvice';
+	import { explicitDois } from '$lib/encryption/documentResearch';
 	import type { Source } from '$lib/encryption/web';
 	import { type ResearchInput } from '$lib/encryption/research';
 	import { vaultRequest } from '$lib/apis/vault';
@@ -569,12 +570,16 @@
 			resetGuided();
 			saveWebChoice($chatId);
 		}
-		if (searchIntent(question) === 'never') return { offline: true };
+		if (offlineIntent(question)) {
+			handledWeb.add(parent.id);
+			return { offline: true };
+		}
 		const { ids, pages, images } = researchFiles(branch, chatFiles, $user?.id ?? '');
 		const withReferences = !!(
 			ids.length ||
 			pages.length ||
 			images ||
+			explicitDois(question).length ||
 			/https?:\/\//i.test(question)
 		);
 		const manualResearch = webSearchActive && withReferences;
@@ -666,18 +671,14 @@
 
 	$: {
 		const currentModels = atSelectedModel?.id ? [atSelectedModel.id] : selectedModels;
-		const allModelsSupportWebSearch =
-			currentModels.filter(
-				(model) =>
-					($models ?? []).find((m) => m.id === model)?.info?.meta?.capabilities?.web_search ?? true
-			).length === currentModels.length;
-
-		canSuggestWeb = allModelsSupportWebSearch && currentModels.length > 0;
+		canSuggestWeb =
+			currentModels.length > 0 &&
+			currentModels.every((id) => supportsWeb(($models ?? []).find((m) => m.id === id)?.info?.meta));
 		webSearchActive = Boolean(
+			canSuggestWeb &&
 			$config?.features?.enable_web_search &&
 			($user?.role === 'admin' || $user?.permissions?.features?.web_search) &&
-			(webSearchEnabled ||
-				(allModelsSupportWebSearch && ($settings?.webSearch ?? false) === 'always'))
+			(webSearchEnabled || ($settings?.webSearch ?? false) === 'always')
 		);
 	}
 
@@ -1729,7 +1730,11 @@
 			);
 			if (!currentModels.length || currentModels.some((model) => !model)) return;
 			const supports = (feature: string) =>
-				currentModels.every((model) => model.info?.meta?.capabilities?.[feature] ?? true);
+				currentModels.every((model) =>
+					feature === 'web_search'
+						? supportsWeb(model.info?.meta)
+						: (model.info?.meta?.capabilities?.[feature] ?? true)
+				);
 			const featureAvailable = (
 				feature: 'web_search' | 'image_generation' | 'video_generation' | 'code_interpreter'
 			) =>
@@ -5508,7 +5513,7 @@
 		if (
 			!openingFolderTab &&
 			$config?.features?.enable_web_search_confirmation &&
-			searchIntent(userPrompt ?? '') !== 'never' &&
+			!offlineIntent(userPrompt ?? '') &&
 			webSearchActive &&
 			!webSearchConfirmed
 		) {

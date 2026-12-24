@@ -43,7 +43,8 @@
 	let python: Python;
 	let pythonMode = false;
 	import WebOffer from '../common/WebOffer.svelte';
-	import { searchIntent, searchFallback, type Choice } from '$lib/encryption/webAdvice';
+	import { offlineIntent, searchFallback, type Choice } from '$lib/encryption/webAdvice';
+	import { doiUrl, explicitDois } from '$lib/encryption/documentResearch';
 	import { sourceContext, type Source, type WebState } from '$lib/encryption/web';
 	let webUrls = '';
 	let offer: WebOffer;
@@ -678,10 +679,18 @@
 		const privateInput =
 			esaEnabled || !!(hasAttachments || selection.length || webUrls.trim() || codeMode);
 		if (!retry) {
-			if (searchIntent(question) === 'never') choice = 'offline';
-			else if (!web.enabled && !webUrls.trim() && !codeMode) {
-				choice = await offer.decide(question, model, privateInput, task.signal);
-				task.signal.throwIfAborted();
+			if (offlineIntent(question)) choice = 'offline';
+			else if (!web.enabled && !codeMode) {
+				const doiUrls = webUrls.trim().split(/\s+/).some(doiUrl);
+				if (!webUrls.trim() || doiUrls || explicitDois(question).length) {
+					choice = await offer.decide(
+						doiUrls ? question + '\n' + webUrls : question,
+						model,
+						privateInput,
+						task.signal
+					);
+					task.signal.throwIfAborted();
+				}
 			}
 		}
 		const parts: [

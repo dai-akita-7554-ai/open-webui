@@ -37,7 +37,7 @@ from open_webui.utils.access_control import has_permission
 from open_webui.utils.auth import get_admin_user, get_human_user
 from open_webui.utils.chat import dispatch_chat_completion
 from open_webui.utils.answer_queue import answering
-from open_webui.utils import local_images, local_service, system_guide, web_advice
+from open_webui.utils import doi_providers, doi_research, local_images, local_service, system_guide, web_advice
 from open_webui.utils.local_model import complete, local_target, measure_context
 from open_webui.utils.models import check_model_access, get_all_models
 from open_webui.utils.request_lifetime import while_connected
@@ -743,13 +743,43 @@ async def esa_lookup(form: EsaQuery, user=Depends(owner), db: AsyncSession = Dep
         raise HTTPException(503, str(exc)) from None
 
 
+class ResearchRoute(APIRoute):
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+
+        async def protected(request: Request):
+            try:
+                return await handler(request)
+            except RequestValidationError:
+                # Default validation errors can include the complete submitted document and proof.
+                raise HTTPException(
+                    422, '資料の入力を確認してください。', headers={'Cache-Control': 'no-store'}
+                ) from None
+
+        return protected
+
+
+research_router = APIRouter(route_class=ResearchRoute)
+
+
 class PublicSearch(BaseModel):
+    dois: list[str] = Field(default_factory=list, max_length=30)
     urls: list[str] = Field(default_factory=list, max_length=30)
     # Accept older clients that still send this flag. Fetching result pages is automatic.
     expand: bool = Field(default=True, deprecated=True)
     queries: list[str]
     remaining_ms: int | None = Field(default=None, gt=0)
     visited: list[str] = Field(default_factory=list)
+
+    @field_validator('dois')
+    @classmethod
+    def check_dois(cls, value):
+        if not all(doi_providers.valid_doi(doi) for doi in value):
+            raise ValueError('Invalid DOI')
+        canonical = [doi.lower() for doi in value]
+        if len(set(canonical)) != len(canonical):
+            raise ValueError('Duplicate DOI')
+        return canonical
 
     @field_validator('queries')
     @classmethod
@@ -763,14 +793,14 @@ class WebForm(PublicSearch, Proof):
     pass
 
 
-@router.post('/standard-web')
+@research_router.post('/standard-web')
 async def standard_web(form: PublicSearch, user=Depends(owner), request: Request = None):
     if user.encrypted_storage:
         raise HTTPException(403)
     return await approved_search(form, user, request)
 
 
-@router.post('/web')
+@research_router.post('/web')
 async def web(
     form: WebForm, user=Depends(owner), db: AsyncSession = Depends(get_async_session), request: Request = None
 ):
@@ -797,10 +827,16 @@ async def web_config(user):
 async def approved_search(form, user, request=None):
     config = await web_config(user)
     limits = await vault_limits()
-    exceeds = any(cap and len(form.queries) > cap for cap in (limits.queries, limits.totalQueries))
-    if (not form.queries and not form.urls) or exceeds or len(form.urls) > limits.pages:
+    count = max(len(form.queries), len(form.dois))
+    exceeds = any(cap and count > cap for cap in (limits.queries, limits.totalQueries))
+    if form.dois and (
+        form.urls or len(form.dois) > (limits.pages + 1) // 2
+        or (form.queries and len(form.queries) != len(form.dois))
+    ):
+        raise HTTPException(422, 'Check DOI batch')
+    if (not count and not form.urls) or exceeds or len(form.urls) > limits.pages:
         raise HTTPException(422, 'Check search limits')
-    if form.queries and config.get('web.search.engine') != 'duckduckgo':
+    if count and config.get('web.search.engine') != 'duckduckgo':
         raise HTTPException(409, 'Configure DuckDuckGo for encrypted search.')
     prior = {page_key(url) for url in form.visited}
     state = WebRound(visited=prior.copy())
@@ -809,10 +845,15 @@ async def approved_search(form, user, request=None):
     disconnected = request.is_disconnected if request else None
     try:
         async with asyncio.timeout(seconds):
-            results = await while_connected(
-                lambda: search_queries(list(dict.fromkeys(form.queries)), config, limits, state), disconnected
-            )
-            await while_connected(lambda: read_pages(form.urls, results, limits, state), disconnected)
+            if form.dois:
+                await while_connected(
+                    lambda: doi_research.resolve(form.dois, form.queries, config, limits, state), disconnected
+                )
+            else:
+                results = await while_connected(
+                    lambda: search_queries(list(dict.fromkeys(form.queries)), config, limits, state), disconnected
+                )
+                await while_connected(lambda: read_pages(form.urls, results, limits, state), disconnected)
     except HTTPException:
         raise
     except TimeoutError:
@@ -829,25 +870,6 @@ async def approved_search(form, user, request=None):
         'expired': expired,
         'failed': state.failed,
     }
-
-
-class ResearchRoute(APIRoute):
-    def get_route_handler(self):
-        handler = super().get_route_handler()
-
-        async def protected(request: Request):
-            try:
-                return await handler(request)
-            except RequestValidationError:
-                # Default validation errors can include the complete submitted document and proof.
-                raise HTTPException(
-                    422, '資料の入力を確認してください。', headers={'Cache-Control': 'no-store'}
-                ) from None
-
-        return protected
-
-
-research_router = APIRouter(route_class=ResearchRoute)
 
 
 class ResearchFile(BaseModel):

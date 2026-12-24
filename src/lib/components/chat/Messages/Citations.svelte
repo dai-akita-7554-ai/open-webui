@@ -11,6 +11,7 @@
 		type CitedSpan
 	} from '$lib/utils/citations';
 
+	import WebCoverage from '$lib/components/vault/WebCoverage.svelte';
 	import CitationModal from './Citations/CitationModal.svelte';
 
 	const i18n = getContext<typeof import('$lib/i18n').default>('i18n');
@@ -249,8 +250,13 @@
 				{/if}
 			</div>
 		</button>
+		{#each citations.filter((c) => c.source?.access) as citation}
+			<span class="text-xs text-base-500">
+				[{citation.number}]<WebCoverage source={citation.source} testId="ordinary-web-coverage" />
+			</span>
+		{/each}
 		{#each coverageLabels as [coverage, label]}
-			{@const count = citations.filter((c) => c.source?.coverage === coverage).length}
+			{@const count = citations.filter((c) => !c.source?.access && c.source?.coverage === coverage).length}
 			{#if count}
 				<span data-testid="ordinary-web-coverage" class="text-xs text-base-500">
 					{$i18n.t(label)}
@@ -281,15 +287,7 @@
 					>
 						{decodeString(citation.source.name)}
 					</div>
-					{#each coverageLabels as [coverage, label]}
-						{#if citation.source?.coverage === coverage}
-							<span class="shrink-0">
-								{$i18n.t(label)}{citation.source.reviewed
-									? ' · ' + $i18n.t('vault.webReviewed')
-									: ''}
-							</span>
-						{/if}
-					{/each}
+					<WebCoverage source={citation.source} testId="ordinary-web-detail" />
 				</button>
 			{/each}
 		</div>

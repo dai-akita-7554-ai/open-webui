@@ -8,7 +8,7 @@ from open_webui.config import ENABLE_ADMIN_CHAT_ACCESS, ENABLE_ADMIN_EXPORT
 from open_webui.esa import search as esa_search, store as esa_store
 from open_webui.models.config import Config
 from open_webui.models.vault_limits import vault_limits
-from open_webui.utils import guide_privacy, local_images
+from open_webui.utils import doi_providers, guide_privacy, local_images
 from open_webui.utils.access_control import get_permissions
 from open_webui.utils.guide_manual import MANUAL, RESEARCH_CONSENT, WEB_OFFER_GUIDANCE, WEB_RESEARCH_GUIDANCE
 from open_webui.utils.misc import (
@@ -58,7 +58,10 @@ PDF_HELP = re.compile(
 )
 RESEARCH_HELP = re.compile(
     r'(?:(?:web|ウェブ)調査|(?:添付|参照url|資料).{0,18}(?:web|ウェブ)検索)'
-    r'.{0,12}(?:始め方|使い方|手順|する方法|設定|送信前|取得不能|分割調査|検索語の確認|停止するには)'
+    r'.{0,12}(?:始め方|使い方|手順|する方法|設定|送信前|取得不能|分割調査|検索語の確認|停止するには)|'
+    r'doi(?:から|で|を使って)(?:論文|文献|原著)(?:の?全文)?を(?:取得|検索|入手)(?:するには|する方法|できますか)|'
+    r'doiの?(?:送信確認|取得の手順|検索の使い方)|'
+    r'(?:原著本文取得|公開原稿取得|抄録のみ|書誌情報のみ)」?.{0,14}(?:意味|の違い|とは|の表示)'
 )
 BACKGROUND_CHAT_HELP = re.compile(
     r'(?:回答中|応答中|生成中|回答を待(?:っている|つ)間|回答待ち).{0,8}'
@@ -188,7 +191,7 @@ def retrieve(question, *, has_attachments=False):
         intent = 'bbs'
     if not FOREIGN.search(q) and '://' not in q:
         pdf_command = command and (q == 'pdf' or any(term in q for term in TERMS['pdf']))
-        if not intent and RESEARCH_HELP.search(q) and (command or HOW.search(q)):
+        if not intent and ((command and q == 'doi') or (RESEARCH_HELP.search(q) and (command or HOW.search(q)))):
             intent = 'web'
         elif not intent and (pdf_command or (PDF_HELP.search(q) and HOW.search(q))):
             intent = 'pdf'
@@ -290,6 +293,10 @@ async def articles(user, topics):
     values = (await vault_limits()).model_dump() if vault else {}
     default_keys = (cfg['ui.default_interface_settings'] or {}).get('ctrlEnterToSend', False)
     keys = (getattr(user.settings, 'ui', None) or {}).get('ctrlEnterToSend')
+    doi_services = 'Crossref、Europe PMC、PubMed、'
+    if guided and doi_providers.configured():
+        doi_services += 'Unpaywall、'
+    doi_services += 'doi.org、出版社や公開リポジトリなど'
     values.update(
         writing_storage=(
             '見本と特徴はブラウザーで暗号化して保存します。'
@@ -360,13 +367,14 @@ async def articles(user, topics):
             else '拡張子の許可リストは未設定です。処理できる形式は抽出機能とモデルにも依存します。'
         ),
         web_offer=WEB_OFFER_GUIDANCE if guided else '',
-        pdf_web='Web検索をオンにすると、参照中のPDFから検索語を提案できます。' + RESEARCH_CONSENT
+        pdf_web='原著の取得を頼むと、Web検索がオフでも検索するか確認します。' + RESEARCH_CONSENT
         if guided
         else '',
         web_research=WEB_RESEARCH_GUIDANCE.format(
             materials='添付資料や参照URL' if files else '参照URL',
             consent=RESEARCH_CONSENT + ('' if files else 'ファイルを添付する権限はありません。'),
-        ) if guided else '',
+            services=doi_services,
+        ) if guided else ' 現在の検索設定ではDOIからの文献取得は利用できません。',
         web_search='入力欄の地球アイコンで「Web検索」をオンにし、質問を送ります。'
         f"初回を含め最大{values.get('webRounds', 10)}回まで検索します。"
         '検索語の確認では「キャンセル」か「OK」を選びます。'
@@ -397,7 +405,7 @@ async def articles(user, topics):
             if not vault:
                 external += values['confirmation']
             if guided:
-                external += RESEARCH_CONSENT
+                external += RESEARCH_CONSENT + f'DOIの送信先には{doi_services}があります。'
         elif web:
             external = 'Web検索は使えませんが、ページ取得では指定先に接続します。'
         else:

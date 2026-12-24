@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { referenceDois, referenceUrls, publicTerms } from './documentResearch';
 import type { Limits } from './limits';
-import { researchWeb, type RoundRequest, type RoundResult } from './research';
+import { researchWeb, type Decision, type RoundRequest, type RoundResult } from './research';
 import { sourceContext, type Source } from './web';
 import { fitWeb } from './webBudget';
 
@@ -12,13 +12,14 @@ const sample =
 const page = (text: string, url = 'https://example.org'): Source => ({ url, text, title: 'Paper' });
 const call = (context = 65536) => ({
 	measure: vi.fn(async (text: string) => ({ context, tokens: text.length })),
-	infer: vi.fn(async (op: string, _: string): Promise<string> =>
-		op === 'plan' ? '{"queries":["public reference"]}' : '原著を確認。'
+	infer: vi.fn(
+		async (op: string, _: string): Promise<string> =>
+			op === 'plan' ? '{"queries":["public reference"]}' : '原著を確認。'
 	)
 });
 function request() {
 	const controller = new AbortController();
-	const ask = vi.fn(async (): Promise<'cancel' | 'thread' | 'once'> => 'once');
+	const ask = vi.fn(async (): Promise<Decision> => 'once');
 	return {
 		question,
 		controller,
@@ -33,9 +34,15 @@ function request() {
 		}),
 		search: vi.fn(
 			async (req: RoundRequest): Promise<RoundResult> => ({
-				sources: [page('Results [1].', req.urls[0])],
+				sources: req.dois
+					? req.dois.map((doi) => ({
+							...page('Results [1].', 'https://doi.org/' + doi),
+							doi,
+							access: 'fulltext' as const
+						}))
+					: [page('Results [1].', req.urls[0])],
 				visited: [],
-				attempted: req.queries,
+				attempted: req.queries.length ? req.queries : (req.dois ?? []),
 				expired: false,
 				failed: false
 			})
@@ -67,8 +74,9 @@ describe('research from an attachment or reference URL', () => {
 		expect(f.ask).toHaveBeenNthCalledWith(1, ['10.9999/snow'], 1, 'doi');
 		expect(f.ask).toHaveBeenNthCalledWith(2, ['10.9999/test07'], 2, 'doi');
 		expect(f.search.mock.calls[0][0]).toMatchObject({
-			queries: ['10.9999/snow'],
-			urls: ['https://doi.org/10.9999/snow']
+			dois: ['10.9999/snow'],
+			queries: [],
+			urls: []
 		});
 		expect(JSON.stringify(f.search.mock.calls)).not.toMatch(/Secret|hidden|Nonpublic/);
 		expect(result.queries).toEqual(['10.9999/snow', '10.9999/test07']);
@@ -291,10 +299,211 @@ it('separates local citation audits from related research even when a paper has 
 	const f = request();
 	f.question = '文献リストの中で，本文中で引用されていないものがあるか確認してください．';
 	await researchWeb(f);
+	f.question = '添付した原著を要約してください';
+	await researchWeb(f);
 	expect(f.ask).not.toHaveBeenCalled();
 	expect(f.search).not.toHaveBeenCalled();
 	f.question = 'この論文に関連する最新の研究を調べてください';
 	await researchWeb(f);
 	expect(f.ask).toHaveBeenCalledWith(['public reference'], 1, 'keywords');
 	expect(f.search.mock.calls[0][0].urls).toEqual([]);
+});
+
+it('resolves directly supplied DOI and DOI URL without disclosing URLs, private references or question', async () => {
+	const f = request();
+	f.question =
+		'10.9999/Paper.1, https://dx.doi.org/10.9999%2FPaper.2 と DOI:10.9999/PAPER.1 を要約';
+	await researchWeb(f);
+	expect(f.ask).toHaveBeenCalledWith(['10.9999/paper.1', '10.9999/paper.2'], 1, 'doi');
+	expect(f.search.mock.calls[0][0]).toMatchObject({
+		dois: ['10.9999/paper.1', '10.9999/paper.2'],
+		queries: [],
+		urls: []
+	});
+	expect(f.local.infer).not.toHaveBeenCalled();
+});
+
+it('reassembles wrapped DOI suffixes and preserves balanced parentheses', () => {
+	expect(
+		referenceDois('DOI:10.9999/sample-2025-\n  07038-5. (10.9999/x(y)).\n10.9999/foo.\nNext')
+	).toEqual(['10.9999/sample-2025-07038-5', '10.9999/x(y)', '10.9999/foo']);
+});
+
+it('ignores identifiers embedded in unrelated links and resolver query strings in an attachment', () => {
+	expect(
+		referenceDois(
+			'https://example.org/references?token=10.9999/private ' +
+				'https://example.org/10.9999/hidden https://doi.org/10.9999/public?token=10.9999/other ' +
+				'https://doi.org/10.9999/\nwrapped-\n123'
+		)
+	).toEqual(['10.9999/public', '10.9999/wrapped-123']);
+});
+
+describe('DOI consent and recovery', () => {
+	const first = '10.9999/snow';
+	const second = '10.9999/test07';
+	const response = (sources: Source[], attempted: string[]): RoundResult => ({
+		sources,
+		attempted,
+		expired: false,
+		failed: false,
+		visited: []
+	});
+	const article = (doi: string, access: Source['access'], lookup?: string): Source => ({
+		...page('Details for ' + doi),
+		access,
+		doi,
+		lookup
+	});
+
+	it('accepts a bare DOI without attachments, deduplicates across the URL field, and avoids all general queries', async () => {
+		const f = request();
+		f.input.documents = [];
+		f.question = first + ' を要約';
+		f.urls = ['https://doi.org/' + first];
+		await researchWeb(f);
+		expect(f.ask).toHaveBeenCalledWith([first], 1, 'doi');
+		expect(f.search.mock.calls[0][0]).toMatchObject({ dois: [first], queries: [], urls: [] });
+		expect(f.plan).not.toHaveBeenCalled();
+		expect(f.local.infer).not.toHaveBeenCalled();
+		f.urls = [];
+		f.web.enabled = false;
+		await researchWeb(f);
+		expect(f.search).toHaveBeenCalledOnce();
+	});
+
+	it('preserves a manually entered DOI resolver URL as a direct URL when guided Web is unavailable', async () => {
+		const f = request();
+		f.urls = ['https://doi.org/' + first];
+		f.web.enabled = false;
+		await researchWeb(f);
+		expect(f.search).toHaveBeenCalledOnce();
+		expect(f.search.mock.calls[0][0]).toMatchObject({ urls: f.urls, queries: [] });
+		expect(f.search.mock.calls[0][0]).not.toHaveProperty('dois');
+		expect(f.local.infer).not.toHaveBeenCalled();
+	});
+
+	it('cannot start a search on a refusal, help request or local rewrite even with thread permission', async () => {
+		for (const question of [
+			'Web検索せずに DOI ' + first + ' を説明',
+			'DOIとは何ですか？',
+			'以下を翻訳して。' + first
+		]) {
+			const f = request();
+			f.input.documents = [];
+			f.question = question;
+			await researchWeb(f);
+			expect(f.ask).not.toHaveBeenCalled();
+			expect(f.search).not.toHaveBeenCalled();
+			expect(f.plan).not.toHaveBeenCalled();
+		}
+	});
+
+	it('does not turn an unrelated URL containing a DOI into a second request', async () => {
+		const f = request();
+		f.question = 'https://example.org/article/10.9999/other を要約してください';
+		await researchWeb(f);
+		expect(f.ask).toHaveBeenCalledWith(['https://example.org/article/10.9999/other'], 1, 'urls');
+		expect(f.search).toHaveBeenCalledOnce();
+	});
+
+	it('reads a referenced page before offering DOI candidates and never follows embedded arbitrary links', async () => {
+		const f = request();
+		f.input.documents = [];
+		f.question = 'https://example.org/page の原著を読んで要点をまとめて';
+		f.search.mockResolvedValueOnce(response([page(sample)], []));
+		await researchWeb(f);
+		expect(f.ask.mock.calls).toEqual([
+			[['https://example.org/page'], 1, 'urls'],
+			[[first, second], 2, 'doi']
+		]);
+		expect(f.search.mock.calls[1][0]).toMatchObject({
+			dois: [first, second],
+			queries: [],
+			urls: []
+		});
+		expect(JSON.stringify(f.search.mock.calls)).not.toMatch(/hidden|Nonpublic/);
+	});
+
+	it('accepts only chosen identifiers for requests limited to a subset, and can skip a batch', async () => {
+		const f = request();
+		f.question = '参考文献のうち、VRに関する研究を取得してください';
+		f.ask.mockResolvedValueOnce([1]);
+		await researchWeb(f);
+		expect(f.ask).toHaveBeenCalledWith([first, second], 1, 'doi', true);
+		expect(f.search.mock.calls[0][0].dois).toEqual([second]);
+		const g = request();
+		g.limits.queries = 1;
+		g.ask.mockResolvedValueOnce([]).mockResolvedValueOnce([0]);
+		await researchWeb(g);
+		expect(g.search).toHaveBeenCalledOnce();
+		expect(g.search.mock.calls[0][0].dois).toEqual([second]);
+	});
+
+	it('offers only incomplete results for extra title search and replaces the source without reordering', async () => {
+		const f = request();
+		const lookup = 'Public study Sample 2025';
+		f.search
+			.mockResolvedValueOnce(
+				response(
+					[article(first, 'abstract', lookup), article(second, 'fulltext', 'already complete')],
+					[first, second]
+				)
+			)
+			.mockResolvedValueOnce(response([article(first, 'manuscript')], [lookup]));
+		const result = await researchWeb(f);
+		expect(f.ask).toHaveBeenNthCalledWith(2, [lookup], 2, 'doiLookup');
+		expect(f.search.mock.calls[1][0]).toMatchObject({ dois: [first], queries: [lookup], urls: [] });
+		expect(f.search).toHaveBeenCalledTimes(2);
+		expect(result.sources.map((s) => [s.doi, s.access])).toEqual([
+			[first, 'manuscript'],
+			[second, 'fulltext']
+		]);
+		expect(result.sources.every((s) => !('lookup' in s))).toBe(true);
+	});
+
+	it('binds approved titles to their own DOI and never replaces an abstract with a weaker result', async () => {
+		const f = request();
+		f.ask.mockResolvedValueOnce([0, 1]).mockResolvedValueOnce([1]);
+		f.search
+			.mockResolvedValueOnce(
+				response(
+					[article(first, 'metadata', 'Title 1'), article(second, 'abstract', 'Title 2')],
+					[first, second]
+				)
+			)
+			.mockResolvedValueOnce(response([article(second, 'metadata')], ['Title 2']));
+		const result = await researchWeb(f);
+		expect(f.search.mock.calls[1][0]).toMatchObject({ dois: [second], queries: ['Title 2'] });
+		expect(result.sources[1]).toMatchObject({ doi: second, access: 'abstract' });
+		expect(result.sources.every((s) => !('lookup' in s))).toBe(true);
+	});
+
+	it('never sends unapproved public metadata even with thread permission and keeps available evidence', async () => {
+		const f = request();
+		f.ask.mockResolvedValueOnce([0]).mockResolvedValueOnce('cancel');
+		f.search.mockResolvedValueOnce(
+			response([article(first, 'abstract', 'Another public study')], [first])
+		);
+		const result = await researchWeb(f);
+		expect(result).toMatchObject({
+			declined: true,
+			queries: [first],
+			sources: [{ doi: first, access: 'abstract' }]
+		});
+		expect(f.search).toHaveBeenCalledOnce();
+		expect(JSON.stringify(result)).not.toContain('Another public study');
+	});
+
+	it('applies shared query and time budgets to DOI retries', async () => {
+		const f = request();
+		f.limits.totalQueries = 2;
+		f.search.mockResolvedValueOnce(
+			response([article(first, 'abstract', 'Title'), article(second, 'fulltext')], [first, second])
+		);
+		const result = await researchWeb(f);
+		expect(result.incomplete).toBe(true);
+		expect(f.search).toHaveBeenCalledOnce();
+		expect(f.ask).toHaveBeenCalledOnce();
+	});
 });

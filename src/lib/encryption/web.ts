@@ -1,5 +1,17 @@
 import { keywords } from './rank';
+export const doiLabels = {
+	fulltext: 'vault.doiFull',
+	manuscript: 'vault.doiManuscript',
+	abstract: 'vault.doiAbstract',
+	metadata: 'vault.doiMetadata',
+	unavailable: 'vault.webUnavailable'
+} as const;
+
 export type Source = {
+	doi?: string;
+	access?: keyof typeof doiLabels;
+	// Candidate public bibliographic search shown only for a separate consent.
+	lookup?: string;
 	esa?: boolean;
 	attachmentId?: string;
 	// Replay the same selection from the encrypted original without storing the PDF in each turn.
@@ -144,18 +156,24 @@ export function sourceContext(
 					({ source }) =>
 						source.esa || source.attachmentId || !source.url || source.coverage || web.has(source)
 				)
-				.map(({ source: { title, text, attachmentId, esa, pdf, coverage, reviewed }, number }) => ({
-					number,
-					...(coverage ? { coverage, ...(reviewed ? { reviewed: true } : {}) } : {}),
-					...(pdf ? { pdf: pdf.partial ? '部分参照' : '全文参照' } : {}),
-					// Keep the original short-file input size and do not introduce its filename into the prompt.
-					title: attachmentId ? 'Attachment' : title.slice(0, esa ? 512 : 140),
-					text: coverage
-						? text
-						: attachmentId
-							? (fullAttachments.get(attachmentId) ?? text)
-							: excerpts(text, query, esa ? esaLimit(text.length) : Math.max(1, otherLimit))
-				}))
+				.map(
+					({
+						source: { title, text, attachmentId, esa, pdf, coverage, reviewed, doi, access },
+						number
+					}) => ({
+						number,
+						...(doi && access ? { doi, access } : {}),
+						...(coverage ? { coverage, ...(reviewed ? { reviewed: true } : {}) } : {}),
+						...(pdf ? { pdf: pdf.partial ? '部分参照' : '全文参照' } : {}),
+						// Keep the original short-file input size and do not introduce its filename into the prompt.
+						title: attachmentId ? 'Attachment' : title.slice(0, esa ? 512 : 140),
+						text: coverage
+							? text
+							: attachmentId
+								? (fullAttachments.get(attachmentId) ?? text)
+								: excerpts(text, query, esa ? esaLimit(text.length) : Math.max(1, otherLimit))
+					})
+				)
 		)
 	);
 }

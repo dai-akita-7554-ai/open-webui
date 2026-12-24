@@ -54,6 +54,11 @@ PDF_REMOVED = 'ここからは資料なしで回答してください。'
 pdf_calls = []
 RESEARCH_QUESTION = '引用文献を取得して、本文の主張が原著と整合するか照合してください。'
 RESEARCH_DOI = '10.9999/example.demo'
+DOI_SUMMARY = f'{RESEARCH_DOI} の論文を要約してください。'
+RETRY_DOI = '10.9999/example.retry'
+RETRY_SUMMARY = f'https://doi.org/{RETRY_DOI} の論文を要約してください。'
+LOCAL_SUMMARY = '添付資料を要約してください。'
+FETCH_REFERENCES = '添付論文の参考文献を取得してください。'
 REFERENCE_PAGE = 'https://example.invalid/3'
 
 
@@ -187,6 +192,19 @@ class ModelHandler(BaseHTTPRequestHandler):
                     text = 'RECHECK_DECLINED' if 'DEMO_RECHECK' in current else 'RESEARCH_DECLINED'
             if REFERENCE_PAGE in current and 'PAGE_DIRECT_ONLY' in prompt:
                 text = 'REFERENCE_VERIFIED [1]'
+            latest = next((str(m['content']) for m in reversed(payload['messages']) if m['role'] == 'user'), '')
+            if DOI_SUMMARY in latest:
+                web_answers.append(payload)
+                if 'ORIGINAL_START' in prompt and 'ORIGINAL_END' in prompt:
+                    text = 'DOI_FULL_PAPER [1]'
+                elif 'Web検索がオフ' in prompt:
+                    text = 'DOI_OFFLINE'
+            if RETRY_SUMMARY in latest and 'MANUSCRIPT_RESULTS' in prompt and 'ABSTRACT_ONLY' not in prompt:
+                text = 'DOI_MANUSCRIPT [1]'
+            if LOCAL_SUMMARY in latest and 'Web検索がオフ' in prompt:
+                text = 'LOCAL_SUMMARY_ONLY'
+            if FETCH_REFERENCES in latest and 'ORIGINAL_START' not in prompt:
+                text = 'DOI_FROM_ATTACHMENT_DECLINED'
         elif 'Decide whether this request needs fresh public web evidence' in prompt:
             text = 'YES'
         text = writing_response(payload) or text
@@ -1368,7 +1386,7 @@ def test_document_web(page, field, encrypted):
 
     def public_search(route):
         request = route.request.post_data_json
-        requests.append((request['queries'], request['urls']))
+        requests.append((request['queries'], request['urls'], request.get('dois', [])))
         progress.append(page.locator('[role=status]').filter(has_text='Web検索中').first.is_visible())
         route.fallback()
 
@@ -1385,10 +1403,11 @@ def test_document_web(page, field, encrypted):
         dialog.get_by_role('button', name=decision, exact=True).click()
         expect(page.locator('body')).to_contain_text(outcome, timeout=20000)
         field.wait_for()
-    assert requests == [([RESEARCH_DOI], ['https://doi.org/' + RESEARCH_DOI])]
+    assert requests == [([], [], [RESEARCH_DOI])]
     assert progress == [True]
     coverage = page.get_by_test_id('vault-web-coverage' if encrypted else 'ordinary-web-coverage')
     expect(coverage.last).to_contain_text('全文参照')
+    expect(coverage.filter(has_text='原著本文取得').last).to_be_visible()
     # A URL supplied by the user requires approval even on the previously granted thread.
     field.fill(f'このページを要約してください {REFERENCE_PAGE}')
     page.wait_for_timeout(350)
@@ -1397,20 +1416,40 @@ def test_document_web(page, field, encrypted):
     assert len(requests) == 1
     dialog.get_by_role('button', name='OK', exact=True).click()
     expect(page.locator('body')).to_contain_text('REFERENCE_VERIFIED', timeout=20000)
-    assert requests[1:] == [([], [REFERENCE_PAGE])]
+    assert requests[1:] == [([], [REFERENCE_PAGE], [])]
     field.wait_for()
     if encrypted:
         toggle = page.get_by_role('button', name='Web検索（検索結果のページも取得）')
         toggle.click()
         expect(toggle).to_have_attribute('aria-pressed', 'false')
-        toggle.click()
-        expect(toggle).to_have_attribute('aria-pressed', 'true')
     else:
         # Clearing the selected tools in the composer must revoke the thread grant too.
         grant = "Object.keys(localStorage).some(k => k.startsWith('guided-web:') && localStorage[k] === 'approved')"
         assert page.evaluate(grant)
         field.press('Escape')
         page.wait_for_function('!(' + grant + ')', timeout=4000)
+
+    # The same inherited attachment can be summarized locally or used to fetch original papers.
+    field.fill(LOCAL_SUMMARY)
+    page.wait_for_timeout(350)
+    field.press('Control+Enter')
+    expect(page.locator('body')).to_contain_text('LOCAL_SUMMARY_ONLY', timeout=20000)
+    field.wait_for()
+    field.fill(FETCH_REFERENCES)
+    page.wait_for_timeout(350)
+    field.press('Control+Enter')
+    offer = page.get_by_test_id('web-offer')
+    offer.get_by_role('button', name='今回だけ検索する').click(timeout=10000)
+    expect(dialog.locator('#search-consent li')).to_have_text([RESEARCH_DOI], timeout=15000)
+    dialog.get_by_role('button', name='キャンセル', exact=True).click()
+    expect(page.locator('body')).to_contain_text('DOI_FROM_ATTACHMENT_DECLINED', timeout=20000)
+    assert len(requests) == 2
+    field.wait_for()
+    if encrypted:
+        expect(toggle).to_have_attribute('aria-pressed', 'false')
+        toggle.click()
+        expect(toggle).to_have_attribute('aria-pressed', 'true')
+    else:
         page.locator('#input-menu-button:visible').first.click()
         web = page.get_by_role('menuitemcheckbox', name='ウェブ検索')
         expect(web).not_to_be_checked()
@@ -1467,6 +1506,47 @@ def test_web_offer(page, field, encrypted, url):
         assert tools.isdisjoint({'search_web', 'fetch_url'})
         return payload['messages']
 
+    # An explicit DOI is enough to request a paper, even without an upload or URL.
+    send(DOI_SUMMARY)
+    choose('検索せずに回答')
+    expect(body).to_contain_text('DOI_OFFLINE', timeout=12000)
+    check_web_answer('Web検索がオフ')
+    send(DOI_SUMMARY)
+    choose('今回だけ検索する')
+    expect(terms.locator('li')).to_have_text([RESEARCH_DOI], timeout=15000)
+    for provider in ('Crossref', 'Europe PMC', 'doi.org'):
+        expect(page.locator('dialog[open]')).to_contain_text(provider)
+    selection = terms.get_by_role('checkbox')
+    expect(selection).to_be_checked()
+    selection.uncheck()
+    approve = page.locator('dialog[open]').get_by_role('button', name='OK', exact=True)
+    expect(page.locator('dialog[open]').get_by_role('button', name='この組をスキップ')).to_be_visible()
+    selection.check()
+    assert calls == []
+    approve.click()
+    expect(body).to_contain_text('DOI_FULL_PAPER', timeout=20000)
+    messages = check_web_answer('Web調査は終了')
+    assert RESEARCH_DOI in str(messages) and 'ORIGINAL_END' in str(messages)
+    assert calls == [[]]
+    calls.clear()
+    print('PASS: DOI with Web off, decline, one-time consent and full XML', encrypted, flush=True)
+    # Searching by public title after a DOI lookup needs a fresh decision.
+    send(RETRY_SUMMARY)
+    choose('今回だけ検索する')
+    expect(terms.locator('li')).to_have_text([RETRY_DOI], timeout=15000)
+    assert calls == []
+    approve.click()
+    lookup = 'Rain observations Sample 2024'
+    expect(terms.locator('li')).to_have_text([lookup], timeout=15000)
+    expect(page.locator('dialog[open]')).to_contain_text('DuckDuckGo')
+    assert calls == [[]]
+    approve.click()
+    expect(body).to_contain_text('DOI_MANUSCRIPT', timeout=20000)
+    coverage = page.get_by_test_id('vault-web-coverage' if encrypted else 'ordinary-web-coverage')
+    expect(coverage.filter(has_text='公開原稿取得').last).to_be_visible()
+    assert calls == [[], [lookup]]
+    calls.clear()
+    # One-time access must not enable Web for the next question.
     send(COMPANY_QUESTION)
     choose('検索せずに回答')
     expect(body).to_contain_text('OFF_CONFIRMED', timeout=12000)
@@ -1697,6 +1777,7 @@ def exercise(browser, url, admin, bbs_admin, encrypted):
     test_esa(page, field, encrypted, url)
     if encrypted:
         test_vault_pdf(page, field)
+    ask('操作ガイド DOI', '論文名・著者名・年などで追加検索')
     test_web_offer(page, field, encrypted, url)
     test_document_web(page, field, encrypted)
     check_writing(page, url, field, encrypted, replay_local_answer)

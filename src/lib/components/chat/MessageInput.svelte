@@ -1,6 +1,7 @@
 <script lang="ts">
 	import WritingControls from './WritingControls.svelte';
 	import EsaControl from './EsaControl.svelte';
+	import { supportsWeb } from '$lib/encryption/webAdvice';
 	export let esaEnabled = false;
 	export let writing: { selected: string; disabled: boolean; choose: (id: string) => void } | undefined = undefined;
 	import SendButton from './MessageInput/SendButton.svelte';
@@ -845,7 +846,10 @@
 
 	let modelCapabilitiesById: ModelCapabilitiesById = {};
 	$: modelCapabilitiesById = Object.fromEntries(
-		($models ?? []).map((model) => [model.id, model.info?.meta?.capabilities ?? {}])
+		($models ?? []).map((model) => [
+			model.id,
+			{ ...model.info?.meta?.capabilities, web_search: supportsWeb(model.info?.meta) }
+		])
 	);
 
 	const getCapableModelIds = (

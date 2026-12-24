@@ -234,6 +234,35 @@ class AnswerTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn('分割調査', await self.answer(question))
                 self.assertNotIn('DOI', await self.answer('操作ガイド PDFの再参照'))
 
+    async def test_doi_help_matches_offers_access_labels_and_optional_service(self):
+        question = 'このチャットでDOIから論文を取得するにはどうすればいいですか？'
+        privacy = 'このチャットの履歴は誰が読めますか？'
+        for self.user.encrypted_storage in (False, True):
+            with self.subTest(encrypted=self.user.encrypted_storage):
+                self.permissions['features']['web_search'] = True
+                self.permissions['chat']['file_upload'] = False
+                self.cfg['web.search.engine'] = 'duckduckgo'
+                with patch.object(guide.doi_providers, 'configured', return_value=False):
+                    text = await self.answer(question)
+                    for fragment in (
+                        'Web検索を使用しますか？', '今回だけ検索する', '検索せずに回答', 'このスレッドでWeb検索を有効にする',
+                        'Crossref', 'Europe PMC', 'PubMed', 'doi.org', '送信前', '毎回', '検索語を改めて確認',
+                        'DOIにチェック', 'DOIを再照会', 'DuckDuckGo',
+                        '原著本文取得', '公開原稿取得', '抄録のみ', '書誌情報のみ', '抄録全体', '添付する権限',
+                    ):
+                        self.assertIn(fragment, text)
+                    self.assertNotIn('Unpaywall', text)
+                    self.assertNotIn('Unpaywall', await self.answer(privacy))
+                with patch.object(guide.doi_providers, 'configured', return_value=True):
+                    self.assertIn('Unpaywall', await self.answer(question))
+                    self.assertIn('Unpaywall', await self.answer(privacy))
+                    self.cfg['web.search.engine'] = 'other'
+                    self.assertIn('DOIからの文献取得は利用できません', await self.answer(question))
+                    self.assertNotIn('Crossref', await self.answer(question))
+                    self.permissions['features']['web_search'] = False
+                    self.assertNotIn('Unpaywall', await self.answer(question))
+                    self.assertNotIn('Unpaywall', await self.answer(privacy))
+
     async def test_chat_title_help(self):
         q = 'このチャットのタイトルはどう決まりますか？'
         self.assertIn('冒頭30文字', await self.answer(q))

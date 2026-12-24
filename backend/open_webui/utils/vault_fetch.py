@@ -62,7 +62,32 @@ def target(value, previous=None):
     return url.with_fragment(None)
 
 
-async def download(url, limits, visited=None):
+def check_scholarly_url(url, domains=None):
+    if (
+        url.scheme != 'https'
+        or url.port != 443
+        or not is_host_allowed(url.raw_host, domains)
+        or any(
+            key.lower()
+            in {
+                'token',
+                'key',
+                'password',
+                'signature',
+                'access_token',
+                'api_key',
+                'x-amz-signature',
+                'x-amz-credential',
+                'x-amz-security-token',
+                'email',
+            }
+            for key in url.query
+        )
+    ):
+        raise ValueError('Unsafe scholarly URL')
+
+
+async def download(url, limits, visited=None, *, metadata=False, scholarly=False, domains=None):
     loop = asyncio.get_running_loop()
     start = loop.time()
     async with (
@@ -77,22 +102,37 @@ async def download(url, limits, visited=None):
         asyncio.timeout(limits.pageSeconds) as timeout,
     ):
         for _ in range(6):
+            if scholarly:
+                check_scholarly_url(url, domains)
             if visited is not None:
                 if str(url) in visited:
                     raise ValueError('Already visited')
                 visited.add(str(url))
             async with session.get(url, allow_redirects=False) as response:
                 if response.status in {301, 302, 303, 307, 308}:
+                    if metadata:
+                        # A provider URL may include a contact email. Never forward it.
+                        raise ValueError('Metadata redirect')
                     url = target(response.headers['Location'], url)
                     continue
                 if response.status != 200 or not is_identity_encoding(response.headers.getall('Content-Encoding', [])):
                     raise ValueError('Unsupported response')
                 kind = response.content_type
-                if kind not in {'application/pdf', 'text/html', 'application/xhtml+xml'}:
+                if metadata:
+                    if kind not in {
+                        'application/json',
+                        'application/xml',
+                        'text/xml',
+                        'application/vnd.crossref-api-message+json',
+                    }:
+                        raise ValueError('Unsupported metadata')
+                elif kind not in {'application/pdf', 'text/html', 'application/xhtml+xml'}:
                     raise ValueError('Unsupported document')
                 pdf = kind == 'application/pdf'
                 timeout.reschedule(start + (limits.webPdfSeconds if pdf else limits.pageSeconds))
                 maximum = (limits.webPdfMB if pdf else limits.pageMB) * 1_000_000
+                if metadata:
+                    maximum = min(maximum, 10_000_000)
                 if (response.content_length or 0) > maximum:
                     raise ValueError('Document too large')
                 data = bytearray()
@@ -104,14 +144,15 @@ async def download(url, limits, visited=None):
     raise ValueError('Too many redirects')
 
 
-async def fetch_one(value, limits, visited=None):
+async def fetch_one(value, limits, visited=None, *, scholarly=False, domains=None):
     import json
 
-    url, kind, data = await download(target(value), limits, visited)
+    url, kind, data = await download(target(value), limits, visited, scholarly=scholarly, domains=domains)
     proc = await asyncio.create_subprocess_exec(
         sys.executable,
         str(Path(__file__).with_name('vault_extract.py')),
         kind,
+        *(['scholarly'] if scholarly else []),
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL,
@@ -120,7 +161,7 @@ async def fetch_one(value, limits, visited=None):
         async with asyncio.timeout(limits.extractSeconds):
             out, _ = await proc.communicate(data)
             result = json.loads(out)
-            if not result['text']:
+            if not result['text'] and not (scholarly and result.get('pdf_links')):
                 raise ValueError('No text')
             return {**result, 'url': url, 'title': result['title'] or url}
     finally:
