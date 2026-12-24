@@ -2665,6 +2665,7 @@
 															selectedFilterIds = [];
 
 															webSearchEnabled = false;
+															onWebSearchToggle(false);
 															imageGenerationEnabled = false;
 															videoGenerationEnabled = false;
 															codeInterpreterEnabled = false;
@@ -3044,7 +3045,10 @@
 												<button
 													aria-label={$i18n.t('Web Search')}
 													aria-pressed={webSearchEnabled}
-													on:click|preventDefault={() => (webSearchEnabled = !webSearchEnabled)}
+													on:click|preventDefault={() => {
+														webSearchEnabled = false;
+														onWebSearchToggle(false);
+													}}
 													type="button"
 													class="group p-[0.375rem] flex gap-1.5 items-center text-sm rounded-full transition-colors duration-300 focus:outline-hidden max-w-full overflow-hidden {webSearchEnabled ||
 													($settings?.webSearch ?? false) === 'always'

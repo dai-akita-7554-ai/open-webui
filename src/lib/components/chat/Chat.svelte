@@ -564,6 +564,11 @@
 	): Promise<WebDecision | null> {
 		const question = parent?.content;
 		if (typeof question !== 'string') return {};
+		// A change of model or capabilities can also turn the visible switch off.
+		if (guidedWeb && !webSearchActive) {
+			resetGuided();
+			saveWebChoice($chatId);
+		}
 		if (searchIntent(question) === 'never') return { offline: true };
 		const { ids, pages, images } = researchFiles(branch, chatFiles, $user?.id ?? '');
 		const withReferences = !!(

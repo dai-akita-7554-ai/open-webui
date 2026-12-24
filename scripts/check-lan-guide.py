@@ -183,7 +183,7 @@ class ModelHandler(BaseHTTPRequestHandler):
                 if 'ORIGINAL_START' in prompt and 'ORIGINAL_END' in prompt and 'DRAFT_SAMPLE' in prompt:
                     text = 'RESEARCH_VERIFIED [1]'
                 elif 'ORIGINAL_START' not in prompt:
-                    text = 'RESEARCH_DECLINED'
+                    text = 'RECHECK_DECLINED' if 'DEMO_RECHECK' in current else 'RESEARCH_DECLINED'
             if REFERENCE_PAGE in current and 'PAGE_DIRECT_ONLY' in prompt:
                 text = 'REFERENCE_VERIFIED [1]'
         elif 'Decide whether this request needs fresh public web evidence' in prompt:
@@ -1277,6 +1277,33 @@ def test_document_web(page, field, encrypted):
     dialog.get_by_role('button', name='OK', exact=True).click()
     expect(page.locator('body')).to_contain_text('REFERENCE_VERIFIED', timeout=20000)
     assert requests[1:] == [([], [REFERENCE_PAGE])]
+    field.wait_for()
+    if encrypted:
+        toggle = page.get_by_role('button', name='Web検索（検索結果のページも取得）')
+        toggle.click()
+        expect(toggle).to_have_attribute('aria-pressed', 'false')
+        toggle.click()
+        expect(toggle).to_have_attribute('aria-pressed', 'true')
+    else:
+        # Clearing the selected tools in the composer must revoke the thread grant too.
+        grant = "Object.keys(localStorage).some(k => k.startsWith('guided-web:') && localStorage[k] === 'approved')"
+        assert page.evaluate(grant)
+        field.press('Escape')
+        page.wait_for_function('!(' + grant + ')', timeout=4000)
+        page.locator('#input-menu-button:visible').first.click()
+        web = page.get_by_role('menuitemcheckbox', name='ウェブ検索')
+        expect(web).not_to_be_checked()
+        web.click()
+        page.get_by_role('button', name='続行', exact=True).click()
+    # Turning on Web search from the menu must reach the same flow as accepting an offer.
+    field.fill(RESEARCH_QUESTION + ' DEMO_RECHECK')
+    page.wait_for_timeout(350)
+    field.press('Control+Enter')
+    expect(dialog.locator('#search-consent li')).to_have_text([RESEARCH_DOI], timeout=15000)
+    dialog.get_by_role('button', name='キャンセル', exact=True).click()
+    field.wait_for()
+    expect(page.locator('body')).to_contain_text('RECHECK_DECLINED', timeout=20000)
+    assert len(requests) == 2
     page.unroute(target, public_search)
     print('PASS: DOI and URL approval, refusal, inherited file, progress and long source', encrypted, flush=True)
 
