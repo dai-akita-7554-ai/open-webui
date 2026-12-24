@@ -10,6 +10,7 @@ from uuid import uuid4
 import httpx
 from fastapi import HTTPException
 from open_webui.routers import writing
+from open_webui.utils import local_model
 from open_webui.utils.answer_queue import AnswerQueue
 from pydantic import ValidationError
 
@@ -26,9 +27,9 @@ class WritingInferenceTests(IsolatedAsyncioTestCase):
         self.style = dict(
             **self.form, use_samples=True, rules='句点は全角ピリオド', answer_id=uuid4(), answer='90分です。'
         )
-        self.config = self.enterContext(patch.object(writing, 'get_openai_runtime_config'))
+        self.config = self.enterContext(patch.object(local_model, 'get_openai_runtime_config'))
         self.config.return_value = True, ['http://127.0.0.1:18081/v1'], [], {}
-        self.access = self.enterContext(patch.object(writing, 'check_model_access'))
+        self.access = self.enterContext(patch.object(local_model, 'check_model_access'))
         self.creation = self.enterContext(patch.object(writing.Chats, 'require_chat_creation_permission'))
         self.proof = self.enterContext(patch.object(writing, 'authorize'))
         self.queue = self.enterContext(patch.object(writing, 'answers', AnswerQueue(1)))

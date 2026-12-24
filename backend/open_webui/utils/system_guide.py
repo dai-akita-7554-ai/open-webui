@@ -49,6 +49,12 @@ FILE_HELP = re.compile(
     r'(?:どこから|どうやって|どのように|何枚|何件|何mbまで).{0,10}(?:添付|アップロード)|'
     r'ファイル(?:サイズ|容量|の上限|を送)|対応形式|pdfの上限|画像.{0,8}(?:何枚|枚数|上限)'
 )
+# Distinguish questions about the attachment controls from requests to read a paper.
+PDF_HELP = re.compile(
+    r'pdf(?:は|の|も|を|って)?(?:(?:自動再?参照|再参照|再添付)(?:は|の|を|方法|するには|でき|され|が必要)|'
+    r'(?:同じ(?:スレッド|チャット|会話)|次の質問|[2二]回目|その後).{0,14}(?:再?参照(?:され|でき)|使え|引き継))|'
+    r'(?:全文参照|部分参照)」?(?:の(?:違い|意味|表示)|とは|って何)'
+)
 FOREIGN = re.compile(
     r'(?:chatgpt|line|discord|gmail|slack|google|github|excel|word|latex|teams|zoom|'
     r'outlook|bitlocker|ssh|postgresql|linux|windows|iphone|android|ecサイト|メール|pdf|'
@@ -119,7 +125,7 @@ def best_article(q):
     # Prefer the longest matching label, never append an unrelated second article.
     scores = {}
     for key, terms in TERMS.items():
-        if key in ('overview', 'lock', 'bbs', 'makai', 'local_image'):
+        if key in ('overview', 'lock', 'bbs', 'makai', 'local_image', 'pdf'):
             continue
         matches = [term for term in terms if term in q]
         if matches:
@@ -172,7 +178,10 @@ def retrieve(question, *, has_attachments=False):
     ):
         intent = 'bbs'
     if not FOREIGN.search(q) and '://' not in q:
-        if any(term in q for term in TERMS['makai']) and (command or MAKAI_HELP.search(q)):
+        pdf_command = command and (q == 'pdf' or any(term in q for term in TERMS['pdf']))
+        if not intent and (pdf_command or (PDF_HELP.search(q) and HOW.search(q))):
+            intent = 'pdf'
+        elif any(term in q for term in TERMS['makai']) and (command or MAKAI_HELP.search(q)):
             intent = 'makai'
         elif re.search(r'画像(?:を生成|生成)(?:する|の|を|は|が|って)?(?:には|使い方|手順|ボタン|アイコン|どこ|でき|したい|方法|モデル|上限|サイズ)', q) or (
             (command or LOCAL.search(q)) and re.search(r'画像(?:生成|を生成)', q) and (command or HOW.search(q))
@@ -375,12 +384,13 @@ async def articles(user, topics):
     sections = []
     for topic in topics:
         item = MANUAL[topic]
+        feature = 'files' if topic == 'pdf' else topic
         if topic in ('admin', 'approval') and not admin:
             body = 'この操作は管理者専用です。現在は一般ユーザーです。管理者に依頼してください。'
         elif topic == 'vision' and not files:
             body = '現在の設定または権限では画像を添付できません。'
-        elif topic in features and not features[topic]:
-            body = f'現在の設定または権限では{names[topic]}を利用できません。管理者に確認してください。'
+        elif feature in features and not features[feature]:
+            body = f'現在の設定または権限では{names[feature]}を利用できません。管理者に確認してください。'
         else:
             body = (item.encrypted if vault and item.encrypted else item.common).format(**values)
             if topic in ('files', 'vision') and not vault and cfg['rag.file.max_count']:

@@ -125,6 +125,11 @@ export async function extract(file: File, signal: AbortSignal): Promise<Passage[
 		if (typeof text !== 'string' || text.includes('\u0000')) throw Error('Unsupported document');
 		return split(text);
 	}
+	return (await extractPdfPages(file, signal)).flatMap((text, i) => split(text, i + 1));
+}
+
+// Keep page boundaries and empty pages. Indexing chunks overlap and cannot reconstruct a PDF.
+export async function extractPdfPages(file: File, signal: AbortSignal): Promise<string[]> {
 	const pdf = await import('pdfjs-dist');
 	pdf.GlobalWorkerOptions.workerSrc = workerUrl;
 	const job = pdf.getDocument({ data: await file.arrayBuffer(), isEvalSupported: false });
@@ -135,17 +140,20 @@ export async function extract(file: File, signal: AbortSignal): Promise<Passage[
 	try {
 		signal.throwIfAborted();
 		const doc = await job.promise;
-		const chunks: Passage[] = [];
+		const pages: string[] = [];
 		for (let i = 1; i <= doc.numPages; i++) {
 			signal.throwIfAborted();
 			const page = await doc.getPage(i);
 			const content = await page.getTextContent();
-			chunks.push(
-				...split(content.items.map((item) => ('str' in item ? item.str : '')).join(' '), i)
+			pages.push(
+				content.items
+					.map((item) => ('str' in item ? item.str : ''))
+					.join(' ')
+					.trim()
 			);
 			page.cleanup();
 		}
-		return chunks;
+		return pages;
 	} finally {
 		signal.removeEventListener('abort', cancel);
 		await job.destroy();

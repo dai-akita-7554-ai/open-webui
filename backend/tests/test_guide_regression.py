@@ -357,3 +357,24 @@ class AnswerTests(unittest.IsolatedAsyncioTestCase):
             answer, ref = await guide.chat_guide(self.user, {'messages': [msg], 'files': files}, {})
             self.assertIn('【操作ガイド】添付ファイル', answer)
             self.assertFalse(ref)
+
+    async def test_pdf_reference_by_account_and_permission(self):
+        question = '添付したPDFは次の質問でも自動で参照されますか？'
+        for encrypted in (False, True):
+            self.user.encrypted_storage = encrypted
+            self.permissions['chat']['file_upload'] = True
+            text = await self.answer(question)
+            self.assertIn('同じ分岐', text)
+            if encrypted:
+                for phrase in (
+                    '自動参照', '「×」', '「ファイル」', '「＋」', '原本', '会話履歴', 'Python',
+                    '全文参照', '部分参照', '抜粋', '画像', 'ローカルモデル', '復号', '計測時に全文', 'Web検索',
+                ):
+                    self.assertIn(phrase, text)
+                self.assertIn('自動参照', await self.answer('このチャットで添付を外すと？'))
+                self.assertIn('自動参照', await self.answer('添付の上限は？'))
+            else:
+                self.assertIn('モデル', text)
+                self.assertNotIn('「×」', text)
+            self.permissions['chat']['file_upload'] = False
+            self.assertIn('利用できません', await self.answer(question))

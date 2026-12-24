@@ -47,6 +47,10 @@ LAYOUT_QUERIES = [
 ]
 web_answers = []
 bbs_calls = []
+PDF_SUMMARY = '雪の研究の内容を簡潔にまとめてください。'
+PDF_CITATIONS = '参考文献のうち本文中で引用されていないものを調べ、該当する英語の文献名を日本語の文で答えてください。'
+PDF_REMOVED = 'ここからは資料なしで回答してください。'
+pdf_calls = []
 
 
 class ModelHandler(BaseHTTPRequestHandler):
@@ -58,7 +62,9 @@ class ModelHandler(BaseHTTPRequestHandler):
         self.send_header('Content-Type', 'application/json')
         self.end_headers()
         if self.path == '/props':
-            self.wfile.write(b'{"model_alias":"Qwen3.5-122B-A10B","total_slots":2}')
+            alias = MODEL if self.headers.get('Authorization') == 'Bearer mock' else 'Qwen3.5-122B-A10B'
+            props = dict(model_alias=alias, total_slots=2, default_generation_settings={'n_ctx': 65536})
+            self.wfile.write(json.dumps(props).encode())
             return
         if self.path == '/metrics':
             self.wfile.write(b'llamacpp:requests_processing 0\nllamacpp:requests_deferred 0\n')
@@ -102,6 +108,13 @@ class ModelHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         payload = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        if self.path == '/tokenize':
+            # Deterministic one-token-per-character limit, independent of the actual local tokenizer.
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.end_headers()
+            self.wfile.write(json.dumps({'tokens': [1] * len(payload['content'])}).encode())
+            return
         if payload.get('model') in ('Qwen3-Embedding-0.6B', 'Qwen3.5-122B-A10B'):
             self.board_response(payload)
             return
@@ -143,6 +156,9 @@ class ModelHandler(BaseHTTPRequestHandler):
                 text = 'SERVICE_ONLY'
         if payload.get('stream'):
             current = str(payload['messages'][-1]['content'])
+            if any(question in current for question in (PDF_SUMMARY, PDF_CITATIONS, PDF_REMOVED)):
+                pdf_calls.append(payload['messages'])
+                text = '架空の測定結果を報告した資料です。'
             if any(key in current for key in (COMPANY_QUESTION, 'DEMO_ONCE', 'DEMO_LAYOUT', 'DEMO_THREAD', 'DEMO_REFUSE')):
                 web_answers.append(payload)
             if COMPANY_QUESTION in current and 'Web検索がオフ' in prompt:
@@ -292,6 +308,7 @@ def staging_server(stage):
                         raise RuntimeError('Staging version mismatch')
                     check_assets(client, stage)
                     assert client.get('/api/v1/vault/esa/status').status_code in (401, 403)
+                    assert client.post('/api/v1/vault/context-size', json={}).status_code in (401, 403)
                     assert client.post('/api/v1/vault/styles', json={}).status_code in (401, 403)
                     assert client.get('/api/v1/system-load').status_code in (401, 403)
                     features = client.get('/api/config').raise_for_status().json()['features']
@@ -1063,6 +1080,94 @@ def replay_local_answer(messages):
     return answer
 
 
+def test_vault_pdf(page, field):
+    """Use the actual browser renderer and PDF extractor, with no fixture files on disk."""
+    new_chat = page.locator('aside').get_by_text('新しいチャット', exact=True)
+    remove = page.get_by_test_id('vault-pdf-remove')
+    status = page.get_by_test_id('vault-pdf-status')
+    markers = [f'PAPERPAGE{i:02d}' for i in range(1, 14)]
+    leaks = []
+
+    def track(req):
+        if req.method not in ('PUT', 'POST', 'PATCH') or req.url.endswith('/vault/context-size'):
+            return
+        if req.url.endswith('/vault/infer') and req.post_data_json.get('stream'):
+            return
+        if any(term in (req.post_data_buffer or b'') for term in (b'PAPERPAGE', b'Bluebird', b'study.pdf')):
+            leaks.append('unexpected plaintext PDF data')
+
+    def attach(name, repeat=0):
+        source = page.context.browser.new_page()
+        try:
+            pages = [
+                'We measured snow depth using the method in [1].',
+                *['Results.'] * 11,
+                'References: [1] Snowfall. [2] Bluebird.',
+            ]
+            source.set_content(
+                '<style>section { break-after: page; font: 8px/9px monospace }</style>'
+                + ''.join(
+                    f'<section>{marker} {line} {"Depth was five centimeters. " * repeat}</section>'
+                    for marker, line in zip(markers, pages)
+                )
+            )
+            pdf = source.pdf(format='A4')
+        finally:
+            source.close()
+        page.locator('main form input[type=file][multiple]:not([accept])').last.set_input_files(
+            dict(name=name, mimeType='application/pdf', buffer=pdf)
+        )
+        expect(page.locator('main')).to_contain_text(name)
+        field.wait_for()
+
+    def send(question):
+        pdf_calls.clear()
+        answers = page.locator('article[data-role=assistant]')
+        previous = answers.count()
+        field.fill(question)
+        field.press('Control+Enter')
+        expect(answers).to_have_count(previous + 1, timeout=20000)
+        field.wait_for()
+        assert len(pdf_calls) == 1
+        return pdf_calls.pop()
+
+    page.on('request', track)
+    new_chat.click()
+    attach('study.pdf')
+    summary = send(PDF_SUMMARY)
+    new_chat.click()
+    expect(remove).to_have_count(0)
+    assert 'PAPERPAGE' not in str(send(PDF_REMOVED))
+    page.locator(f'aside button[title="{PDF_SUMMARY}"]').click()
+    expect(page.locator('article[data-role=assistant]')).to_have_count(1)
+    followup = send(PDF_CITATIONS)
+    coverage = []
+    for messages in (summary, followup):
+        current = messages[-1]['content']
+        coverage.append((sum(marker in current for marker in markers), 'Bluebird' in current))
+    assert coverage == [(13, True), (13, True)], coverage
+    expect(status).to_have_count(2)
+    expect(status.filter(has_text='全文参照')).to_have_count(2)
+    if os.environ.get('LAN_CHAT_REAL_MODEL_CHECK') == '1':
+        assert 'bluebird' in replay_local_answer(followup).lower()
+        print('PASS: real local model identified the uncited PDF entry on the follow-up', flush=True)
+
+    remove.click()
+    for _ in range(2):
+        assert 'PAPERPAGE' not in str(send(PDF_REMOVED))
+        expect(remove).to_have_count(0)
+    expect(page.locator('aside button[title="study.pdf"]')).to_have_count(1)
+    new_chat.click()
+    attach('large-study.pdf', repeat=260)
+    partial = send(PDF_SUMMARY)[-1]['content']
+    assert 0 < partial.count('Depth') < 13 * 260 and len(partial) < 65536
+    assert '部分参照' in partial
+    expect(status).to_contain_text('部分参照')
+    page.remove_listener('request', track)
+    assert not leaks
+    print('PASS: vault PDF full text, reopened thread, follow-up, removal and partial text', flush=True)
+
+
 def check_consent_rounds(page, terms, calls):
     original = page.viewport_size
     dialog = page.locator('dialog[open]').filter(has=page.locator('#search-consent'))
@@ -1225,6 +1330,7 @@ def exercise(browser, url, admin, bbs_admin, encrypted):
         request.update(answer_id='00000000-0000-4000-8000-000000000001', answer='回答です。', rules='')
         assert client.post('/api/v1/vault/writing/restyle', json=request).status_code == 403
         assert client.post('/api/v1/vault/esa/sync').status_code == 403
+        assert client.post('/api/v1/vault/context-size', json=dict(proof='0' * 64, model=MODEL)).status_code == 403
         assert client.post('/api/v1/vault/esa/search', json=dict(proof='0' * 64, question='test')).status_code == 403
         assert 'error' not in client.get('/api/v1/vault/esa/status').raise_for_status().json()
         if not encrypted:
@@ -1360,6 +1466,8 @@ def exercise(browser, url, admin, bbs_admin, encrypted):
     if encrypted:
         expect(page.locator('[data-role=assistant]').last).to_contain_text(MARKER)
     test_esa(page, field, encrypted)
+    if encrypted:
+        test_vault_pdf(page, field)
     test_web_offer(page, field, encrypted, url)
     check_writing(page, url, field, encrypted, replay_local_answer)
     if encrypted:

@@ -55,15 +55,21 @@ export async function saveAttachment(
 	}
 }
 
-export async function readAttachment(session: Unlock, ref: Ref) {
-	const { value } = await readRecord(session, ref);
+export async function readAttachment(session: Unlock, ref: Ref, signal?: AbortSignal) {
+	const { value } = await readRecord(session, ref, signal);
 	const parts: BlobPart[] = [];
 	if (value.chunked === 1) {
 		const size = value.size;
 		if (!Number.isSafeInteger(size) || size <= 0 || size > 500_000_000)
 			throw Error('Invalid attachment size');
 		for (let i = 0; i * BLOCK < size; i++) {
-			const data = await vaultRequest<string>('attachments/' + ref.id + '/' + i);
+			signal?.throwIfAborted();
+			const data = await vaultRequest<string>(
+				'attachments/' + ref.id + '/' + i,
+				'GET',
+				undefined,
+				signal
+			);
 			const bytes = await openChunk(session, ref.id, i, size, data);
 			if (bytes.byteLength !== Math.min(size - i * BLOCK, BLOCK))
 				throw Error('Incomplete attachment');

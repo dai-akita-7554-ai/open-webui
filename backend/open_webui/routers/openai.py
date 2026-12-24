@@ -1549,6 +1549,9 @@ async def generate_chat_completion(
         if not bypass_system_prompt:
             web_advice.answer_prompt(None, payload, mode)
 
+    pdf_target = getattr(request.state, 'vault_pdf_target', None)
+    if pdf_target and tether_model is not None:
+        raise HTTPException(403)
     # `relay` is closed with the response; the shared pool session never is.
     session = relay = None
     if tether_model is not None:
@@ -1581,6 +1584,8 @@ async def generate_chat_completion(
     from urllib.parse import urlsplit
 
     local = not tether_model and urlsplit(url).hostname in ('127.0.0.1', 'localhost', '::1')
+    if pdf_target and (not local or pdf_target != (url.rstrip('/') + '/chat/completions', payload['model'])):
+        raise HTTPException(403)
     if getattr(request.state, 'local_web_plan', False) and not local:
         raise HTTPException(403, 'Web planning requires a local model')
     await prepare_vision(request, payload, user.id if local else None)
@@ -1669,6 +1674,10 @@ async def generate_chat_completion(
             request_url = f'{url}/responses'
         else:
             request_url = f'{url}/chat/completions'
+    if pdf_target:
+        if request_url != f'{url}/chat/completions':
+            raise HTTPException(403)
+        request_url = pdf_target[0]
     requested_model = payload.get('model')
     # For Chat Completions, strip image parts from multimodal tool messages
     # (Chat Completions doesn't support images in tool content).
@@ -1703,7 +1712,11 @@ async def generate_chat_completion(
         ticket = await answers.enter(user.id, request.is_disconnected if attached else None)
 
     try:
-        session = session or await get_session()
+        if pdf_target:
+            # The shared session allows environment proxies. Pin PDF answers to the verified local endpoint.
+            session = relay = aiohttp.ClientSession(trust_env=False, cookie_jar=aiohttp.DummyCookieJar())
+        else:
+            session = session or await get_session()
 
         r = await session.request(
             method='POST',
@@ -1713,7 +1726,11 @@ async def generate_chat_completion(
             cookies=cookies,
             ssl=AIOHTTP_CLIENT_SESSION_SSL,
             timeout=get_client_timeout(stream=is_streaming_request),
+            **({'allow_redirects': False} if pdf_target else {}),
         )
+        if pdf_target and r.status >= 300:
+            # Upstream errors and redirect headers can quote private content.
+            return JSONResponse(status_code=502, content={'error': 'Local inference failed.'})
 
         # Check if response is SSE
         if 'text/event-stream' in r.headers.get('Content-Type', ''):

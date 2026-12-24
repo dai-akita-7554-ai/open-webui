@@ -17,7 +17,8 @@
 	} from '$lib/apis/vault';
 	import { saveAttachment, readAttachment } from '$lib/encryption/attachment';
 	import { encode, type Unlock } from '$lib/encryption/vault';
-	import { extract, selectAttachment } from '$lib/encryption/knowledge';
+	import { extract, extractPdfPages, selectAttachment } from '$lib/encryption/knowledge';
+	import { priorPdfs, fitPdfs, type Paper } from '$lib/encryption/pdf';
 	import Knowledge from './Knowledge.svelte';
 	import AnswerWait from '$lib/components/common/AnswerWait.svelte';
 	import GuideLinks from '$lib/components/common/GuideLinks.svelte';
@@ -119,7 +120,13 @@
 		esaEnabled?: boolean;
 		vaultDocuments?: string[];
 		title?: string;
-		chat: { writingId?: string; history: History; title?: string; models?: string[] };
+		chat: {
+			writingId?: string;
+			history: History;
+			title?: string;
+			models?: string[];
+			files?: ChatMessage['files'];
+		};
 	};
 	let draft = '';
 	let editing: ChatMessage | undefined;
@@ -139,6 +146,7 @@
 	$: groups = branches(history);
 	let busy = false;
 	let attached: Entry[] = [];
+	$: canAttach = $user?.role === 'admin' || ($user?.permissions?.chat?.file_upload ?? true);
 	$: attachedImages = attached.filter((e) => imageName(e.label)).length;
 	$: hasImages = attachedImages > 0;
 	let analyzing = false;
@@ -177,6 +185,10 @@
 		document.getElementById('search-input')?.focus();
 	}
 	function attachMany(list: FileList | null) {
+		if (!canAttach) {
+			error = $i18n.t('You do not have permission to upload files.');
+			return;
+		}
 		const items = Array.from(list ?? []);
 		if (items.length)
 			void run(async () => {
@@ -198,6 +210,9 @@
 	$: history = documentData?.chat?.history;
 	$: messages = branch(history);
 	$: files = entries.filter((e) => e.kind === 'file');
+	$: inheritedPdfs = pythonMode
+		? []
+		: priorPdfs(messages, files, attached, documentData?.chat.files);
 	$: chats = entries.filter(
 		(e) => e.kind === 'chat' && e.label.toLowerCase().includes(query.toLowerCase())
 	);
@@ -391,6 +406,15 @@
 		if (current.id === entry.id) newChat();
 	}
 
+	async function stopReferencing(entry: Entry) {
+		const data = structuredClone(documentData);
+		const h = data.chat.history;
+		if (!h.currentId) return;
+		const leaf = h.messages[h.currentId];
+		leaf.removedPdfs = [...(leaf.removedPdfs ?? []), entry.id];
+		await persist(data);
+	}
+
 	async function append(
 		role: string,
 		content: string,
@@ -404,6 +428,7 @@
 		const data = structuredClone(documentData);
 		const h = data.chat.history;
 		const parent = parentId ? h.messages[parentId] : null;
+		const edited = original ?? (role === 'user' ? editParent : undefined);
 		h.messages[id] = {
 			id,
 			role,
@@ -417,8 +442,15 @@
 			// Keep legacy drafts plain text when edited. New replies use the normal citation renderer.
 			...(original?.writingDraft ? { writingDraft: true } : {}),
 			...(original ? { model: original.model, localImage: original.localImage } : {}),
+			...(edited?.removedPdfs ? { removedPdfs: edited.removedPdfs } : {}),
 			childrenIds: [],
-			files: original?.files ?? references.map((e) => ({ id: e.id, name: e.label }))
+			files:
+				edited?.files ??
+				references.map((e) => ({
+					id: e.id,
+					name: e.label,
+					...(role === 'user' && !attached.includes(e) ? { automatic: true } : {})
+				}))
 		};
 		if (parent) parent.childrenIds = [...(parent.childrenIds ?? []), id];
 		h.currentId = id;
@@ -565,7 +597,13 @@
 		let question = retry?.content ?? draft;
 		if (typeof question !== 'string') throw Error($i18n.t('vault.invalid'));
 		if (!model) return;
-		const inputs = retry ? references(retry) : attached;
+		// Edited and regenerated questions already have the original inputs, including
+		// the PDFs referenced at that point. Never inherit files from later turns.
+		const inputs = retry
+			? references(retry)
+			: editParent
+				? attached
+				: [...attached, ...inheritedPdfs];
 		const codeMode = retry ? retry.pythonMode : pythonMode;
 		if (!question.trim()) {
 			if (codeMode || !inputs.some((e) => imageName(e.label))) return;
@@ -581,7 +619,7 @@
 			task.signal.throwIfAborted();
 			if (retry) return;
 			canStop = false;
-			await append('user', question, inputs, evidence, undefined, parentId);
+			await append('user', question, evidence ? inputs : attached, evidence, undefined, parentId);
 			editParent = undefined;
 			webUrls = draft = '';
 			attached = [];
@@ -592,7 +630,7 @@
 		const hasAttachments = inputs.length > 0;
 		// Resolve help before external searches or opening selected private material.
 		if (
-			!retry &&
+			(!retry || (!retry.research && hasAttachments)) &&
 			(esaEnabled || web.enabled || webUrls.trim() || selection.length || inputs.length || codeMode)
 		) {
 			const { content } = await vaultRequest<{ content: string }>(
@@ -609,10 +647,12 @@
 			);
 			if (content) {
 				await saveQuestion();
-				await append('assistant', content);
+				await append('assistant', content, [], undefined, undefined, retry?.id);
 				return;
 			}
 		}
+		if (hasAttachments && !canAttach)
+			throw Error($i18n.t('You do not have permission to upload files.'));
 		let choice: Choice = 'skip';
 		const privateInput =
 			esaEnabled || !!(hasAttachments || selection.length || webUrls.trim() || codeMode);
@@ -634,13 +674,36 @@
 				'. Use numpy, scipy, pandas, matplotlib (Agg), openpyxl or standard library. Save outputs to /output. Show the code, do not claim to have run it.';
 		}
 		const documents: Source[] = [];
+		const papers: Paper[] = [];
+		let hasPdf = false;
 		const fullAttachments = new Map<string, string>();
 		for (const entry of codeMode ? [] : inputs) {
-			const file = await loadFile(entry);
+			const file = await readAttachment(session, entry, task.signal);
+			task.signal.throwIfAborted();
 			if (imageTypes.includes(file.type)) {
 				parts.push(await imagePart(file));
 			} else {
 				progress = file.name;
+				const saved = retry?.research?.sources.find((s) => s.pdf && s.attachmentId === entry.id);
+				const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
+				hasPdf ||= isPdf || !!saved;
+				// Legacy regenerations keep the previous chunking, sources and numbering.
+				if (saved || (!retry && isPdf)) {
+					const pages = await within(limits.extractSeconds, task.signal, (s) =>
+						extractPdfPages(file, s)
+					);
+					if (!pages.some(Boolean)) throw Error($i18n.t('vault.unsupported'));
+					const source = saved ?? {
+						title: entry.label,
+						url: '',
+						text: '',
+						attachmentId: entry.id,
+						pdf: { partial: true }
+					};
+					papers.push({ source, pages });
+					if (!retry) documents.push(source);
+					continue;
+				}
 				const pages = await within(limits.extractSeconds, task.signal, (s) => extract(file, s));
 				if (!pages.length) throw Error($i18n.t('vault.unsupported'));
 				if (pages.length > 12 || pages.reduce((n, p) => n + p.text.length, 0) > 12000) {
@@ -715,7 +778,6 @@
 			parts[0].text +=
 				'\nesaのコメントは記事本文と区別し、WIP・アーカイブは明示してください。根拠不足の場合は推測で補わないでください。';
 		const baseQuestion = parts[0].text;
-		parts[0].text += sourceContext(evidence.sources, question, fullAttachments);
 		const context: { role: string; content: string | typeof parts }[] = [];
 		const prior = codeMode
 			? []
@@ -738,8 +800,39 @@
 			context.push({ role, content: replay });
 		}
 		task.signal.throwIfAborted();
-		progress = '';
-		context.push({ role: 'user', content: parts.length === 1 ? parts[0].text : parts });
+		async function prepareQuestion() {
+			if (papers.length) {
+				progress = $i18n.t('vault.pdfMeasuring');
+				for (const { source } of papers) fullAttachments.set(source.attachmentId!, '');
+				const other = sourceContext(evidence.sources, question, fullAttachments);
+				const texts = await fitPdfs(
+					papers,
+					question,
+					[
+						...context.map(({ content }) =>
+							typeof content === 'string' ? content : content[0].text
+						),
+						baseQuestion + other
+					],
+					prior.length + parts.length - 1,
+					(text) =>
+						vaultRequest(
+							'context-size',
+							'POST',
+							{ proof: session.proof, model, text },
+							task.signal
+						),
+					!!retry,
+					$i18n.t('vault.pdfNoRoom')
+				);
+				for (const [id, text] of texts) fullAttachments.set(id, text);
+			}
+			task.signal.throwIfAborted();
+			progress = '';
+			parts[0].text = baseQuestion + sourceContext(evidence.sources, question, fullAttachments);
+			context.push({ role: 'user', content: parts.length === 1 ? parts[0].text : parts });
+		}
+		await prepareQuestion();
 		await saveQuestion(evidence);
 		const target = retry?.id ?? documentData.chat.history.currentId;
 		if (!target) throw Error($i18n.t('vault.invalid'));
@@ -762,7 +855,8 @@
 							: choice === 'once' || choice === 'thread' || (choice !== 'offline' && web.enabled)
 								? 'empty'
 								: 'off',
-						has_attachments: hasAttachments
+						has_attachments: hasAttachments,
+						has_pdf: hasPdf
 					},
 					task.signal,
 					(text) => {
@@ -792,11 +886,11 @@
 					const added = await research(question, choice);
 					evidence.sources.push(...added.sources);
 					evidence.queries.push(...added.queries);
+					context.pop();
+					await prepareQuestion();
 					const data = structuredClone(documentData);
 					data.chat.history.messages[target].research = evidence;
 					await persist(data);
-					parts[0].text = baseQuestion + sourceContext(evidence.sources, question, fullAttachments);
-					context[context.length - 1].content = parts.length === 1 ? parts[0].text : parts;
 					answerId = crypto.randomUUID();
 					generating = true;
 					answer = await generate();
@@ -1050,7 +1144,10 @@
 						<button
 							class={button}
 							aria-label={$i18n.t('vault.attach')}
-							disabled={busy || attached.includes(entry)}
+							disabled={busy ||
+								!canAttach ||
+								attached.includes(entry) ||
+								inheritedPdfs.includes(entry)}
 							on:click={() => {
 								void run(async () => {
 									addEntry(entry);
@@ -1229,18 +1326,40 @@
 								on:click={() =>
 									python.open(
 										message.python || pythonBlock(message.content),
-										(messages[mi - 1]?.files ?? []).map((f) => f.id || f.file?.id || '')
+										(messages[mi - 1]?.files ?? [])
+											.filter((f) => !f.automatic)
+											.map((f) => f.id || f.file?.id || '')
 									)}>{$i18n.t('vault.review')}</button
 							>
 						{/if}
 						{#each message.files ?? [] as file}
 							{@const entry = files.find((e) => e.id === (file.id ?? file.file?.id))}
+							{@const coverage = message.research?.sources.find(
+								(s) => s.pdf && s.attachmentId === (file.id ?? file.file?.id)
+							)?.pdf}
 							{#if entry && (message.role === 'user' || message.localImage) && imageName(entry.label)}
 								{#key entry.id}<PrivateImage {entry} {loadFile} proof={session.proof} />{/key}
 							{:else if entry && message.python && /\.png$/i.test(entry.label)}
 								{#key entry.id}<Plot {entry} {loadFile} />{/key}
 							{/if}
-							{#if entry}<button
+							{#if coverage}
+								<div class="flex items-center gap-2 mb-2 text-sm">
+									<button
+										class="truncate underline"
+										disabled={!entry}
+										on:click={() => entry && run(() => download(entry))}
+										>{entry?.label ?? file.name}</button
+									>
+									<span
+										data-testid="vault-pdf-status"
+										class="shrink-0 text-xs font-medium {coverage.partial
+											? 'text-amber-700 dark:text-amber-300'
+											: 'text-base-600 dark:text-base-300'}"
+										title={$i18n.t(coverage.partial ? 'vault.pdfPartialHint' : 'vault.pdfFullHint')}
+										>{$i18n.t(coverage.partial ? 'vault.pdfPartial' : 'vault.pdfFull')}</span
+									>
+								</div>
+							{:else if entry}<button
 									class="underline text-sm block mb-2"
 									on:click={() => run(() => download(entry))}>{entry.label}</button
 								>{/if}
@@ -1465,6 +1584,22 @@
 			{#key current?.id + '/' + history?.currentId}
 				<ImageTokenTip newChat={!messages.length} count={pythonMode ? 0 : attachedImages} />
 			{/key}
+			{#if inheritedPdfs.length}
+				<div class="flex items-center gap-2 overflow-x-auto px-2 pt-2 text-xs">
+					<span class="shrink-0 text-base-500">{$i18n.t('vault.pdfAuto')}</span>
+					{#each inheritedPdfs as entry (entry.id)}
+						<button
+							data-testid="vault-pdf-remove"
+							class="flex items-center gap-1 shrink-0 max-w-[75%] rounded-xl bg-base-100 dark:bg-base-800 px-2 py-1.5"
+							disabled={busy || !!editing}
+							aria-label={$i18n.t('vault.pdfRemove', { name: entry.label })}
+							title={$i18n.t('vault.pdfRemove', { name: entry.label })}
+							on:click={() => run(() => stopReferencing(entry))}
+							><span class="truncate">{entry.label}</span><span aria-hidden="true">×</span></button
+						>
+					{/each}
+				</div>
+			{/if}
 			{#if attached.length}
 				<div class="flex items-center gap-2 overflow-x-auto px-2 pt-2">
 					{#each attached as entry (entry.id)}
@@ -1536,7 +1671,7 @@
 						type="file"
 						multiple
 						bind:this={filePicker}
-						disabled={busy}
+						disabled={busy || !canAttach}
 						on:change={(event) => {
 							attachMany(event.currentTarget.files);
 							event.currentTarget.value = '';
@@ -1547,10 +1682,10 @@
 						class={icon}
 						aria-label={$i18n.t('vault.attach')}
 						title={$i18n.t('vault.attach')}
-						disabled={busy}
+						disabled={busy || !canAttach}
 						on:click={() => filePicker.click()}><Plus className="size-5" /></button
 					>
-					<ImagePicker disabled={busy} pick={attachMany} />
+					<ImagePicker disabled={busy || !canAttach} pick={attachMany} />
 					{#if localImages}
 						<LocalImageButton disabled={busy || !!editing || !limits || !model} open={() => imageDialog.open()} />
 					{/if}

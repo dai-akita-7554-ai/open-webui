@@ -35,6 +35,7 @@ from open_webui.utils.auth import get_admin_user, get_human_user
 from open_webui.utils.chat import dispatch_chat_completion
 from open_webui.utils.answer_queue import answering
 from open_webui.utils import local_images, local_service, system_guide, web_advice
+from open_webui.utils.local_model import local_target, measure_context
 from open_webui.utils.models import check_model_access, get_all_models
 from open_webui.utils.vault_embedding import embed
 from open_webui.utils.vault_fetch import read_pages
@@ -402,11 +403,15 @@ async def read_record(kind: LegacyKind, item_id: str, user=Depends(owner), db: A
     return {'payload': record.payload, 'label': record.label, 'revision': record.revision}
 
 
-async def attachment_limit(user):
+async def require_attachments(user):
     if user.role != 'admin' and not await has_permission(
         user.id, 'chat.file_upload', await Config.get('user.permissions')
     ):
-        raise HTTPException(403)
+        raise HTTPException(403, 'ファイルの添付が許可されていません。')
+
+
+async def attachment_limit(user):
+    await require_attachments(user)
     limit = await Config.get('rag.file.max_size')
     configured = await vault_limits()
     maximum = max(configured.pdfMB, configured.textMB, configured.imageMB, configured.sheetMB) * 1_000_000
@@ -829,6 +834,27 @@ class Message(BaseModel):
     content: str | list[TextPart | ImagePart]
 
 
+class ContextSize(Proof):
+    model: str = Field(min_length=1, max_length=512)
+    text: str | None = None
+
+
+@router.post('/context-size')
+async def context_size(
+    request: Request, form: ContextSize, user=Depends(owner), db: AsyncSession = Depends(get_async_session)
+):
+    if not user.encrypted_storage:
+        raise HTTPException(403)
+    # Do not echo an oversized document in a validation error.
+    if form.text is not None and len(form.text) > 2**20:
+        raise HTTPException(413)
+    await authorize(db, user.id, form, migrating=False)
+    await db.rollback()
+    await require_documents(user)
+    target = await local_target(request, form.model, user)
+    return await measure_context(target, form.text, request.is_disconnected)
+
+
 class Inference(Proof):
     answer_id: UUID | None = None
     stream: bool = False
@@ -839,6 +865,7 @@ class Inference(Proof):
     # payload, which may include private files, search results and tool prompts.
     guide_question: str | None = None
     has_attachments: bool = False
+    has_pdf: bool = False
     messages: list[Message] = Field(min_length=1)
 
 
@@ -867,6 +894,14 @@ async def standard_plan(request: Request, form: StandardPlan, user=Depends(owner
 async def infer(request: Request, form: Inference, user=Depends(owner), db: AsyncSession = Depends(get_async_session)):
     await authorize(db, user.id, form, migrating=False)
     await db.rollback()
+    if form.has_pdf:
+        if form.purpose != 'answer' or not form.has_attachments:
+            raise HTTPException(422)
+        await require_documents(user)
+        url, _, model = await local_target(request, form.model, user)
+        request.state.vault_pdf_target = (url, model)
+    elif form.has_attachments and form.purpose == 'answer':
+        await require_attachments(user)
     return await run_inference(request, form, user, [m.model_dump() for m in form.messages])
 
 
@@ -946,10 +981,7 @@ class EmbedForm(Proof):
 
 async def require_documents(user):
     await Chats.require_chat_creation_permission(user.id)
-    if user.role != 'admin' and not await has_permission(
-        user.id, 'chat.file_upload', await Config.get('user.permissions')
-    ):
-        raise HTTPException(403)
+    await require_attachments(user)
 
 
 @router.post('/embed')

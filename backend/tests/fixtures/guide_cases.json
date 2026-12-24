@@ -337,5 +337,15 @@
   {"id": 336, "question": "このチャットで文章サンプルを変更したら、もう一度分析が必要ですか？", "topic": "writing", "mode": "direct"},
   {"id": 337, "question": "文体プロファイルの文章サンプルを回答の仕上げに使うには？", "topic": "writing", "mode": "direct"},
   {"id": 338, "question": "「文章サンプルを変更しました。もう一度分析しますか？」を英訳して", "topic": null, "mode": "normal"},
-  {"id": 339, "question": "文体プロファイルの文章サンプルを回答に使う設定の説明文を書いて", "topic": null, "mode": "normal"}
+  {"id": 339, "question": "文体プロファイルの文章サンプルを回答に使う設定の説明文を書いて", "topic": null, "mode": "normal"},
+  {"id": 340, "question": "前に送ったPDFは同じスレッドなら後からも参照できますか？", "topic": "pdf", "mode": "direct"},
+  {"id": 341, "question": "暗号化チャットでPDFの自動参照を解除するには？", "topic": "pdf", "mode": "direct"},
+  {"id": 342, "question": "添付したPDFは次の質問でも自動で参照されますか？", "topic": "pdf", "mode": "direct"},
+  {"id": 343, "question": "「全文参照」と「部分参照」の違いは何ですか？", "topic": "pdf", "mode": "direct"},
+  {"id": 344, "question": "最初に添付したPDFを再参照して、文献リストと本文を照合してください。", "topic": null, "mode": "normal"},
+  {"id": 345, "question": "参考文献のうち、本文で一度も引用していないものを教えて", "topic": null, "mode": "normal"},
+  {"id": 346, "question": "このチャットに添付したPDFの「部分参照」の意味を本文に沿って解説して", "topic": null, "mode": "normal"},
+  {"id": 347, "question": "このチャットで添付したPDFを全文参照して表の数字を検算してください", "topic": null, "mode": "normal"},
+  {"id": 348, "question": "操作ガイド PDFの再参照", "topic": "pdf", "mode": "direct"},
+  {"id": 349, "question": "PDFを再添付しました。最終章の提案は実現可能ですか？", "topic": null, "mode": "normal"}
 ]

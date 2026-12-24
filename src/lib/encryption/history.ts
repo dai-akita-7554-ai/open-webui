@@ -7,7 +7,8 @@ export type ChatMessage = {
 	content: string;
 	parentId: string | null;
 	childrenIds: string[];
-	files?: { id?: string; file?: { id?: string }; name?: string }[];
+	files?: { id?: string; file?: { id?: string }; name?: string; automatic?: boolean }[];
+	removedPdfs?: string[];
 	model?: string;
 	timestamp?: number;
 	python?: string;

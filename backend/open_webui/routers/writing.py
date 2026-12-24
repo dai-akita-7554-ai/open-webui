@@ -8,14 +8,11 @@ from uuid import UUID
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
-from open_webui.config import BYPASS_ADMIN_ACCESS_CONTROL
 from open_webui.internal.db import get_async_session
 from open_webui.models.chats import Chats
-from open_webui.routers.openai import get_openai_runtime_config
 from open_webui.routers.vault import Proof, authorize, owner
 from open_webui.utils.answer_queue import answering, answers
-from open_webui.utils.model_ids import strip_provider_model_prefix
-from open_webui.utils.models import check_model_access, get_all_models
+from open_webui.utils.local_model import local_target
 from open_webui.utils.web_advice import OFF, UNAVAILABLE
 from open_webui.utils.writing_edits import WritingEdits
 from pydantic import BaseModel, ConfigDict, Field
@@ -83,39 +80,6 @@ class Restyle(Input):
     rules: str = Field(max_length=3000)
     samples: list[Annotated[str, Field(min_length=1, max_length=1600)]] = Field(max_length=3)
     use_samples: bool = Field(default=False, strict=True)
-
-
-async def local_target(request, model_id, user):
-    if model_id not in request.app.state.MODELS:
-        await get_all_models(request, user=user)
-    model = request.app.state.MODELS.get(model_id)
-    provider = request.app.state.OPENAI_MODELS.get(model_id)
-    if (
-        not model
-        or not provider
-        or any(
-            m.get(k) for m in (model, provider) for k in ('pipe', 'pipeline', 'preset', 'router', 'tether', 'owner_id')
-        )
-    ):
-        raise HTTPException(403, 'Select a direct local model.')
-    if user.role != 'admin' or not BYPASS_ADMIN_ACCESS_CONTROL:
-        try:
-            await check_model_access(user, model)
-        except Exception:
-            raise HTTPException(403, 'Model access denied.') from None
-    enabled, urls, keys, configs = await get_openai_runtime_config()
-    index = provider.get('urlIdx')
-    if not enabled or not isinstance(index, int) or not 0 <= index < len(urls):
-        raise HTTPException(403)
-    url = urls[index].rstrip('/')
-    config = configs.get(str(index), configs.get(urls[index], {}))
-    # Match the entire configured destination. No proxy, URL credentials, redirects or remote adapters.
-    if not config.get('enable', True) or not re.fullmatch(
-        r'https?://(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?(?:/v1)?', url
-    ):
-        raise HTTPException(403, 'Local model required.')
-    key = keys[index] if index < len(keys) else ''
-    return url + '/chat/completions', key, strip_provider_model_prefix(model_id, config.get('prefix_id'))
 
 
 async def complete(request, user, target, messages, answer_id=None, *, background=False):
