@@ -135,6 +135,15 @@ def start():
         return dict(items=[article], pages=1, queries=0, failed=False)
 
     minds.profiles = residents
+    # Reopen an existing pair outside the web data directory in both account flows.
+    from open_webui.bbs.store import Store
+    from open_webui.makai.store import Paper
+
+    matrix = Path(os.environ['LAN_CHAT_MATRIX_DIR'])
+    assert matrix == Path(os.environ['HOME']).resolve().parent / 'relocated'
+    matrix.mkdir(mode=0o700)
+    Store(matrix / 'bbs.sqlite3').init(residents())
+    Paper(matrix / 'makai.sqlite3').init(auto=False)
     news.consider = lambda profile: False
     bbs_web.lookup = lookup
     bbs_web.read_link = read_link

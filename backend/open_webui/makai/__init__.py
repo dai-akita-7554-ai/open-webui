@@ -18,7 +18,7 @@ async def start(board):
     try:
         from open_webui.utils.local_images import models
 
-        paper = Paper(board.store.path.with_name('makai.sqlite3'))
+        paper = Paper(board.store.path.with_name('makai.sqlite3'), external=getattr(board.store, 'external', None))
         settings = await asyncio.to_thread(board.store.settings)
         auto = (
             settings['enabled']

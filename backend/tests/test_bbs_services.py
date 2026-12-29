@@ -1,7 +1,9 @@
 """Loopback-only fixtures for the two BBS model services and public search boundary."""
 
 import json
+import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -130,6 +132,25 @@ class PublicTests(unittest.IsolatedAsyncioTestCase):
 
 
 class PrivacyTests(unittest.IsolatedAsyncioTestCase):
+    async def test_missing_external_storage_does_not_interrupt_chat_or_initialize_a_board(self):
+        from open_webui.routers import bbs
+
+        with tempfile.TemporaryDirectory() as scratch:
+            data = Path(scratch) / 'data'
+            data.mkdir()
+            missing = Path(scratch) / 'not-mounted'
+            with (
+                patch.object(bbs, 'DATA_DIR', data),
+                patch.object(bbs, 'UVICORN_WORKERS', 1),
+                patch.object(bbs.answers, 'slots', 1),
+                patch.dict(bbs.os.environ, LAN_CHAT_BBS='true', LAN_CHAT_MATRIX_DIR=str(missing)),
+                self.assertLogs(bbs.log, 'ERROR') as logs,
+            ):
+                self.assertIsNone(await bbs.start(True))
+                self.assertNotIn(scratch, str(logs.output))
+            self.assertFalse(missing.exists())
+            self.assertFalse((data / 'matrix').exists())
+
     async def test_disabled_startup_never_creates_a_database_or_client(self):
         from open_webui.routers import bbs
 

@@ -438,7 +438,10 @@ def _reject_repeat(db, thread_id, title, body):
 
 
 class Store:
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, *, external=None):
+        self.external = external
+        if external:
+            external.check(path)
         self.path = Path(path).resolve()
         source = Path(__file__).resolve().parents[3]
         if self.path.is_relative_to(source) or any((d / '.git').exists() for d in self.path.parents):
@@ -446,6 +449,8 @@ class Store:
 
     @contextmanager
     def _session(self, write=False):
+        if self.external:
+            self.external.check(self.path)
         with closing(sqlite3.connect(self.path.as_uri() + '?mode=rw', uri=True)) as db, db:
             db.row_factory = sqlite3.Row
             db.execute('PRAGMA foreign_keys=ON')
@@ -453,13 +458,16 @@ class Store:
             yield db
 
     def init(self, profiles):
-        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if not self.path.exists():
-            self.path.touch(mode=0o600, exist_ok=False)
-        with closing(sqlite3.connect(self.path)) as db, db:
+        if self.external:
+            self.external.check(self.path)
+        else:
+            self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if not self.path.exists():
+                self.path.touch(mode=0o600, exist_ok=False)
+        with closing(sqlite3.connect(self.path.as_uri() + '?mode=rw', uri=True)) as db, db:
             version = db.execute('PRAGMA user_version').fetchone()[0]
             application = db.execute('PRAGMA application_id').fetchone()[0]
-            if version == 0 and not application:
+            if not self.external and version == 0 and not application:
                 if db.execute('SELECT 1 FROM sqlite_master LIMIT 1').fetchone():
                     raise ValueError('Expected an empty database')
             elif version != 1 or application != 0x42425331:
@@ -476,6 +484,8 @@ class Store:
                 (start,),
             ):
                 _index_links(db, post, body, created, opening)
+        if self.external:
+            self.external.remember()
 
     def rebuild_indexes(self):
         """Offline maintenance for a private copy. Do not regenerate or rewrite the original embeddings."""

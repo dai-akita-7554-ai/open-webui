@@ -18,7 +18,8 @@ from open_webui.bbs.store import Store
 class LightweightTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.store = Store(self.root / 'data' / 'matrix' / 'bbs.sqlite3')
+        self.store = Store(self.root / 'hdd' / 'community' / 'matrix' / 'bbs.sqlite3')
+        self.enterContext(patch.dict('sys.modules', {'open_webui.env': SimpleNamespace(DATA_DIR=self.root / 'data')}))
         self.enterContext(patch.dict(os.environ, LAN_CHAT_LOCAL_GPU='true', LAN_CHAT_IMAGE_DIR=''))
         self.proc = SimpleNamespace(returncode=None, kill=Mock(), wait=AsyncMock())
 
@@ -59,11 +60,14 @@ class LightweightTests(unittest.IsolatedAsyncioTestCase):
             for sample in ({}, dict(vram=memory(5), ram=memory(12)), dict(vram=memory(8), ram=memory(4))):
                 load.return_value = sample
                 with self.assertRaises(RuntimeError):
-                    await lightweight._start(self.store.path, '/tmp', 'test.sock')
+                    await lightweight._start('/tmp', 'test.sock')
             spawn.assert_not_awaited()
             load.return_value = dict(vram=memory(6), ram=memory(5))
-            await lightweight._start(self.store.path, '/tmp', 'test.sock')
+            await lightweight._start('/tmp', 'test.sock')
             args, options = spawn.await_args
+            engine = self.root / 'engine'
+            self.assertEqual(args[0], str(engine / 'llama-b12844/llama-server'))
+            self.assertTrue(all(Path(path).parent == engine for path in options['env']['LD_LIBRARY_PATH'].split(':')))
             for flag, value in (
                 ('--model', str(self.root / 'illustration/weights/z-encoder.gguf')),
                 ('--host', 'test.sock'),
@@ -79,6 +83,13 @@ class LightweightTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn('WEBUI_SECRET_KEY', options['env'])
             self.assertEqual(options['stderr'], asyncio.subprocess.DEVNULL)
 
+            images = self.root / 'custom-images'
+            with patch.dict(os.environ, LAN_CHAT_IMAGE_DIR=str(images)):
+                await lightweight._start('/tmp', 'test.sock')
+            override = spawn.await_args.args
+            self.assertEqual(override[0], args[0])
+            self.assertEqual(override[override.index('--model') + 1], str(images / 'weights/z-encoder.gguf'))
+
     async def test_arrival_before_process_handle_is_ready(self):
         await self.enterAsyncContext(asyncio.timeout(3))
         spawning, finish = asyncio.Event(), asyncio.Event()
@@ -93,7 +104,7 @@ class LightweightTests(unittest.IsolatedAsyncioTestCase):
             patch.object(lightweight.sampler, 'snapshot', return_value=dict(vram=memory, ram=memory)),
             patch.object(asyncio, 'create_subprocess_exec', side_effect=spawn),
         ):
-            task = asyncio.create_task(lightweight._start(self.store.path, '/tmp', 'test.sock'))
+            task = asyncio.create_task(lightweight._start('/tmp', 'test.sock'))
             await spawning.wait()
             task.cancel()
             await asyncio.sleep(0)
@@ -132,7 +143,7 @@ class LightweightTests(unittest.IsolatedAsyncioTestCase):
             row = dict(finish_reason='stop', message=dict(content='{"action":"skip"}'))
             return web.json_response(dict(choices=[row]))
 
-        async def start(board_path, temp, socket):
+        async def start(temp, socket):
             self.assertEqual(Path(temp).stat().st_mode & 0o077, 0)
             app = web.Application()
             app.router.add_route('*', '/{tail:.*}', handler)
@@ -144,7 +155,7 @@ class LightweightTests(unittest.IsolatedAsyncioTestCase):
 
         messages = [dict(role='system', content='選んでください'), dict(role='user', content='{}')]
         with patch.object(lightweight, '_start', side_effect=start):
-            async with lightweight.visit(self.store.path) as complete:
+            async with lightweight.visit() as complete:
                 self.assertEqual(await complete(messages, {}, {'max_tokens': 192}), {'action': 'skip'})
         self.assertEqual(seen, ['/props', '/apply-template', '/tokenize', '/v1/chat/completions'])
         self.proc.kill.assert_called_once()
@@ -159,7 +170,7 @@ class LightweightTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.Event().wait()
 
         async def launch():
-            async with lightweight.visit(self.store.path):
+            async with lightweight.visit():
                 self.fail('Unexpected ready state')
 
         with (

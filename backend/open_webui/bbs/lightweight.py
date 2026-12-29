@@ -39,15 +39,17 @@ def residents(store):
     return frozenset()
 
 
-async def _start(board_path, temp, socket):
+async def _start(temp, socket):
+    from open_webui.env import DATA_DIR
+    from open_webui.utils import local_images
+
     load = await sampler.snapshot(fresh=True)
     if any((load.get(key) or {}).get('free', 0) < limit * 1024**3 for key, limit in [('vram', 6), ('ram', 5)]):
         raise RuntimeError('Insufficient resources for BBS model')
-    root = board_path.parents[2]
-    engine = root / 'engine' / 'llama-b12844'
-    cuda = root / 'engine' / 'cudart-llama-b12844-bin-ubuntu-cuda-12.8-x64'
-    images = Path(os.getenv('LAN_CHAT_IMAGE_DIR') or root / 'illustration').resolve()
-    model = images / 'weights' / 'z-encoder.gguf'
+    # Executables stay in the application installation even when the board moves.
+    engine = DATA_DIR.parent / 'engine' / 'llama-b12844'
+    cuda = DATA_DIR.parent / 'engine' / 'cudart-llama-b12844-bin-ubuntu-cuda-12.8-x64'
+    model = local_images.root() / 'weights' / 'z-encoder.gguf'
     spawn = asyncio.create_subprocess_exec(
         str(engine / 'llama-server'),
         '--host',
@@ -160,10 +162,10 @@ async def _release(process):
 
 
 @contextlib.asynccontextmanager
-async def visit(board_path):
+async def visit():
     with tempfile.TemporaryDirectory(dir='/dev/shm') as temp:
         socket = str(Path(temp) / 'bbs.sock')
-        process = await _start(board_path, temp, socket)
+        process = await _start(temp, socket)
         try:
             async with aiohttp.ClientSession(
                 connector=aiohttp.UnixConnector(path=socket),

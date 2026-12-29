@@ -154,7 +154,7 @@ class Board:
             ticket.exclusive = True
             if not await self.local.idle():
                 raise Busy
-            async with lightweight.visit(self.store.path) as complete:
+            async with lightweight.visit() as complete:
                 async def generate(messages, schema, params):
                     if not await self.local.idle():
                         raise Busy

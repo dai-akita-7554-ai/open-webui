@@ -11,12 +11,12 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
-from open_webui.bbs import web
+from open_webui.bbs import storage, web
 from open_webui.bbs.local import Local
 from open_webui.bbs.runtime import Board
 from open_webui.bbs.store import Store
 from open_webui.config import ENABLE_PASSWORD_AUTH
-from open_webui.env import DATA_DIR, UVICORN_WORKERS, WEBUI_AUTH_TRUSTED_EMAIL_HEADER
+from open_webui.env import DATA_DIR, FRONTEND_BUILD_DIR, STATIC_DIR, UVICORN_WORKERS, WEBUI_AUTH_TRUSTED_EMAIL_HEADER
 from open_webui.models.auths import Auths
 from open_webui.models.users import Users
 from open_webui.routers.auths import signin_rate_limiter
@@ -39,7 +39,8 @@ async def start(authenticated):
         return None
     local = None
     try:
-        store = Store(DATA_DIR / 'matrix' / 'bbs.sqlite3')
+        directory, external = storage.location(DATA_DIR, (STATIC_DIR, FRONTEND_BUILD_DIR))
+        store = Store(directory / 'bbs.sqlite3', external=external)
         local = Local(os.getenv('LAN_CHAT_BBS_MODEL_PORT', '18081'), os.getenv('LAN_CHAT_BBS_EMBED_PORT', '18082'))
         board = Board(store, answers, local, web)
         await board.start(newspaper=True)

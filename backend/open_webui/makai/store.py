@@ -74,11 +74,14 @@ def _due(db, stamp):
 
 
 class Paper:
-    def __init__(self, path):
+    def __init__(self, path, *, external=None):
         self.path = path
+        self.external = external
 
     @contextmanager
     def connect(self, write=False):
+        if self.external:
+            self.external.check(self.path)
         with closing(sqlite3.connect(self.path.as_uri() + '?mode=rw', uri=True)) as db, db:
             db.row_factory = sqlite3.Row
             db.execute('PRAGMA foreign_keys=ON')
@@ -87,14 +90,14 @@ class Paper:
 
     def init(self, auto):
         # The parent is the BBS's checked, private, non-Git directory.
-        if not self.path.exists():
+        if not self.external and not self.path.exists():
             self.path.touch(mode=0o600, exist_ok=False)
         if self.path.is_symlink():
             raise ValueError('Expected a private file')
         with self.connect(write=True) as db:
             app = db.execute('PRAGMA application_id').fetchone()[0]
             version = db.execute('PRAGMA user_version').fetchone()[0]
-            if app == version == 0 and not db.execute('SELECT 1 FROM sqlite_master').fetchone():
+            if not self.external and app == version == 0 and not db.execute('SELECT 1 FROM sqlite_master').fetchone():
                 db.executescript('BEGIN IMMEDIATE;\n' + _SCHEMA)
                 db.execute('INSERT INTO settings(id,enabled) VALUES (1,?)', (auto,))
             elif app != 0x4D414B41 or version != 1:

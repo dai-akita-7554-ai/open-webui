@@ -280,6 +280,7 @@ def staging_server(stage):
                 LANG='C.UTF-8',
                 HOME=scratch + '/home',
                 DATA_DIR=scratch + '/data',
+                LAN_CHAT_MATRIX_DIR=str(Path(scratch).resolve() / 'relocated'),
                 STATIC_DIR=scratch + '/static',
                 FRONTEND_BUILD_DIR=str(stage / 'build'),
                 ENV='prod',
@@ -361,7 +362,9 @@ def staging_server(stage):
                     assert client.get('/api/v1/makai/admin').status_code in (401, 403)
                     assert client.get('/api/v1/makai/status').raise_for_status().json()['enabled']
                     # An isolated fixture bypasses the scheduled writer. No human publication endpoint.
-                    paper = Path(scratch) / 'data/matrix/makai.sqlite3'
+                    paper = Path(env['LAN_CHAT_MATRIX_DIR']) / 'makai.sqlite3'
+                    assert not (Path(scratch) / 'data/matrix').exists()
+                    assert (Path(scratch) / 'data/.matrix-location').is_file()
                     with closing(sqlite3.connect(paper.as_uri() + '?mode=rw', uri=True)) as db, db:
                         picture = (stage / 'static/assets/welcome.webp').read_bytes()
                         # One more entry than a full page, so omission of the cursor repeats the first page.

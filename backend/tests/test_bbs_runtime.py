@@ -65,7 +65,7 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.unloading = asyncio.Event()
 
         @asynccontextmanager
-        async def visit(path):
+        async def visit():
             self.assertTrue(self.queue.background.exclusive)
             try:
                 yield self.light
@@ -79,7 +79,7 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
     async def test_light_resident_uses_one_visit_for_search_plan_and_reply(self):
         visit = self.light_visit([plan('semantic', query='昼'), plan('reply', 1, 2), dict(DRAFT, title='')])
         result = await self.board.once(False)
-        visit.assert_called_once_with(self.store.path)
+        visit.assert_called_once_with()
         self.assertTrue(self.unloading.is_set())
         self.assertEqual(self.light.await_count, 3)
         self.local.complete.assert_not_awaited()
