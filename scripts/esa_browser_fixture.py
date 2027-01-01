@@ -19,7 +19,7 @@ def start():
     from open_webui.esa import store, sync
     from open_webui.main import app
     from open_webui.tools import builtin
-    from open_webui.utils import doi_research, middleware, vault_fetch, vault_web
+    from open_webui.utils import doi_research, lan_search, middleware, vault_fetch, vault_web
     from test_esa import sample
 
     post = sample()
@@ -35,7 +35,7 @@ def start():
     ]
     sync.publish(store.directory(), 'example', [post, service, *recent], store.Encoder())
 
-    async def web(request, form, user):
+    async def web(request, form, user, event_emitter=None):
         if form.queries != ['public fixture']:
             raise AssertionError('Unexpected public query')
         return dict(
@@ -43,7 +43,7 @@ def start():
             docs=[dict(content='PUBLIC_SAMPLE_42', metadata=dict(source='https://example.invalid/'))],
         )
 
-    async def search_web(request, engine, query, user):
+    async def search_web(request, engine, query, user, event_emitter=None):
         assert query == 'public fixture'
         return [SimpleNamespace(title='Market', link='https://example.invalid/rates', snippet='Market report')]
 
@@ -150,6 +150,26 @@ def start():
     builtin._search_web = search_web
     builtin.get_content_from_url = fetch_url
     middleware.process_web_search = web
+    # The public fixture simulates an unavailable primary, then a successful fallback.
+    async def synthetic_search(query, count, timeout, filters, fallback, progress, *, allow_primary=True):
+        import asyncio
+        import inspect
+
+        async def notify(provider):
+            if progress:
+                result = progress(provider, query)
+                if inspect.isawaitable(result):
+                    await result
+
+        await notify('Tavily')
+        if query == 'public fixture':
+            await asyncio.sleep(0.55)
+            await notify('DuckDuckGo')
+            await asyncio.sleep(0.55)
+            return await fallback()
+        return await queries(query, {}, None)
+
+    lan_search.search = synthetic_search
     vault_web.provider = queries
     vault_fetch.fetch_one = page
     doi_research.public_get = public_get

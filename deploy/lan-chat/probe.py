@@ -12,7 +12,7 @@ import time
 import httpx
 from PIL import Image, ImageDraw
 
-MODEL = 'Qwen3.5-122B-A10B'
+MODEL = 'Mistral-5-Nano-Preview'
 ROOT = Path.home() / 'lan-chat'
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('revision')
@@ -48,7 +48,7 @@ def probe(client):
     require([m['id'] for m in models] == [MODEL], 'model selection')
     require('image' in models[0]['architecture']['input_modalities'], 'vision input')
     props = client.get(api + '/props').raise_for_status().json()
-    require(props['total_slots'] == 1 and props['default_generation_settings']['n_ctx'] == 65536, 'context')
+    require(props['total_slots'] == 2 and props['default_generation_settings']['n_ctx'] == 262144, 'context')
     require(client.get(origin + '/api/v1/answer-queue').status_code in (401, 403), 'queue authentication')
     metrics = client.get(api + '/metrics').raise_for_status().text
     require('llamacpp:requests_processing' in metrics and 'llamacpp:requests_deferred' in metrics, 'metrics')
@@ -57,18 +57,22 @@ def probe(client):
     ).strip()
     env = (Path('/proc') / web_pid / 'environ').read_bytes().split(b'\0')
     require(f"LAN_CHAT_QUEUE_SLOTS={props['total_slots']}".encode() in env, 'queue capacity')
+    for key in ('DEFAULT_MODELS', 'LAN_CHAT_MAIN_MODEL', 'LAN_CHAT_FAST_TITLE_MODEL'):
+        require(f'{key}={MODEL}'.encode() in env, key)
     result = client.post('http://127.0.0.1:18082/v1/embeddings', json={
         'model': 'Qwen3-Embedding-0.6B', 'input': ['local embedding check']
     }).raise_for_status().json()
-    require(len(result['data'][0]['embedding']) > 0, 'embedding')
+    require(len(result['data'][0]['embedding']) == 1024, 'embedding')
     reply = client.post(api + '/v1/chat/completions', json={
-        'model': MODEL, 'temperature': 0, 'max_tokens': 40, 'chat_template_kwargs': {'enable_thinking': False},
+        'model': MODEL, 'temperature': 0, 'max_tokens': 512, 'chat_template_kwargs': {'reasoning_effort': 'low'},
         'messages': [{'role': 'user', 'content': [
             {'type': 'text', 'text': 'What color is the circle? One English word.'},
             {'type': 'image_url', 'image_url': {'url': png}},
         ]}],
     }).raise_for_status().json()
-    require('blue' in reply['choices'][0]['message']['content'].lower(), 'image recognition')
+    choice = reply['choices'][0]
+    require(choice.get('finish_reason') == 'stop' and 'blue' in (choice['message'].get('content') or '').lower(),
+            'image recognition')
     gpu_pids = subprocess.check_output(
         ['nvidia-smi', '--query-compute-apps=pid', '--format=csv,noheader'], text=True
     ).splitlines()
@@ -76,6 +80,8 @@ def probe(client):
         pid = subprocess.check_output(
             ['systemctl', '--user', 'show', '-p', 'MainPID', '--value', service], text=True
         ).strip()
+        engine = (Path('/proc') / pid / 'exe').resolve()
+        require(engine == ROOT / 'engine/llama-b13802/llama-server', service + ' engine')
         require(pid in gpu_pids, service + ' not on GPU')
     print('PASS', Path('/proc/sys/kernel/random/boot_id').read_text().strip(), revision,
           'HTTPS, database, authentication, CUDA, embeddings, local vision, answer queue')

@@ -57,6 +57,41 @@ export async function vaultRequest<T>(
 	return (await vaultResponse(endpoint, method, body, signal)).json();
 }
 
+// Provider events belong only to this authenticated request. Do not store
+// terms or progress in a global store, a thread record or localStorage.
+export async function searchRound<T>(
+	endpoint: 'standard-web' | 'web',
+	body: object,
+	signal: AbortSignal,
+	progress: (provider: string, query: string) => void
+): Promise<T> {
+	const response = await vaultResponse(endpoint, 'POST', { ...body, stream: true }, signal);
+	if (!response.headers.get('content-type')?.includes('application/x-ndjson')) {
+		return response.json();
+	}
+	const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
+	let buffer = '';
+	try {
+		while (true) {
+			const { value, done } = await reader.read();
+			signal.throwIfAborted();
+			if (done) break;
+			const lines = (buffer + value).split('\n');
+			buffer = lines.pop()!;
+			for (const line of lines) {
+				const event = JSON.parse(line);
+				if (event.result) return event.result;
+				if (!['Tavily', 'DuckDuckGo'].includes(event.provider) || typeof event.query !== 'string')
+					throw new Error('Web search failed');
+				progress(event.provider, event.query);
+			}
+		}
+		throw new Error('Incomplete search response');
+	} finally {
+		await reader.cancel().catch(() => {});
+	}
+}
+
 export async function streamAnswer(
 	body: Record<string, unknown>,
 	signal: AbortSignal,

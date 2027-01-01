@@ -9,8 +9,8 @@ from PIL import Image, ImageOps
 from fastapi import HTTPException
 
 from open_webui.utils import lan_ocr
+from open_webui.utils.lan_models import MAIN_MODEL as MODEL
 
-MODEL = 'Qwen3.5-122B-A10B'
 MAX_PIXELS = 40_000_000
 MAX_IMAGES = 32
 MAX_EDGE = 2048

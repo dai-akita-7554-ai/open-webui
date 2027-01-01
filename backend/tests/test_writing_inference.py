@@ -46,6 +46,16 @@ class WritingInferenceTests(IsolatedAsyncioTestCase):
     async def restyle_request(self):
         return await writing.restyle(self.request, writing.Restyle(**self.style), self.user, self.db)
 
+    async def test_local_nano_analysis_preserves_document_budget(self):
+        await local_model.complete(
+            self.request, self.user, ('http://127.0.0.1:18081/v1/chat/completions', '', local_model.NANO_MODEL),
+            [{'role': 'user', 'content': '資料に記載した時間'}], max_tokens=900,
+        )
+        payload = self.post.call_args.kwargs['json']
+        self.assertEqual(payload['max_tokens'], 900)
+        self.assertEqual(payload['chat_template_kwargs']['reasoning_effort'], 'low')
+        self.assertNotIn('tools', payload)
+
     async def test_both_modes_local_only(self):
         for private in (False, True):
             self.user.encrypted_storage = private

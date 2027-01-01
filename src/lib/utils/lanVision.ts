@@ -1,6 +1,5 @@
 import type { ChatMessage } from '$lib/encryption/history';
 
-export const visionModel = 'Qwen3.5-122B-A10B';
 export const maxImages = 32;
 export const imageTypes = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
 export const imageName = (name: string) => /\.(jpe?g|png|webp|gif)$/i.test(name);

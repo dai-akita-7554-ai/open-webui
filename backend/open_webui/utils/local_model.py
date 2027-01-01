@@ -9,6 +9,7 @@ from fastapi import HTTPException
 from open_webui.config import BYPASS_ADMIN_ACCESS_CONTROL
 from open_webui.routers.openai import get_openai_runtime_config
 from open_webui.utils.answer_queue import answering, answers
+from open_webui.utils.lan_models import NANO_MODEL
 from open_webui.utils.model_ids import strip_provider_model_prefix
 from open_webui.utils.models import check_model_access, get_all_models
 from open_webui.utils.request_lifetime import while_connected
@@ -31,6 +32,9 @@ async def complete(request, user, target, messages, answer_id=None, *, backgroun
         'max_tokens': max_tokens,
         'chat_template_kwargs': {'enable_thinking': False},
     }
+    if model == NANO_MODEL:
+        # Local analysis and restyling have their own short, tool-free output limits.
+        payload['chat_template_kwargs']['reasoning_effort'] = 'low'
     headers = {'Authorization': f'Bearer {key}'} if key else {}
     # Saved chat tasks outlive the dispatch HTTP request. They use task cancellation.
     disconnected = None if background else request.is_disconnected

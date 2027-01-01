@@ -48,6 +48,24 @@ class QueryPlanningTests(IsolatedAsyncioTestCase):
         other = await self.run_request('web_queries')
         self.assertEqual(set(other), set(normal))
 
+    async def test_nano_query_plans_only_use_low_effort(self):
+        self.request.app.state.MODELS[vault.NANO_MODEL] = self.model
+        for purpose in ('web_queries', 'answer'):
+            form = vault.Inference(
+                model=vault.NANO_MODEL, proof='f' * 64, purpose=purpose,
+                messages=[{'role': 'user', 'content': '公開資料を確認'}],
+            )
+            await vault.infer(
+                self.request, form, SimpleNamespace(id='test', role='user', encrypted_storage=True, settings=None),
+                AsyncMock(),
+            )
+            options = self.dispatch.await_args.args[1]
+            self.assertNotIn('max_tokens', options)
+            if purpose == 'web_queries':
+                self.assertEqual(options['chat_template_kwargs']['reasoning_effort'], 'low')
+            else:
+                self.assertNotIn('chat_template_kwargs', options)
+
     async def test_reject_history_in_query_planning(self):
         with self.assertRaises(HTTPException) as exc:
             await self.run_request('web_queries', 2)

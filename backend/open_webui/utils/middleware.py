@@ -66,7 +66,7 @@ from open_webui.routers.pipelines import (
 )
 from open_webui.routers.retrieval import (
     SearchForm,
-    process_web_search,
+    run_web_search as process_web_search,
 )
 from open_webui.routers.system_model import (
     generate_chat_tags,
@@ -1580,6 +1580,7 @@ async def chat_web_search_handler(request: Request, form_data: dict, extra_param
             request,
             SearchForm(queries=queries),
             user=user,
+            event_emitter=event_emitter,
         )
 
         if results:
@@ -2789,6 +2790,9 @@ async def process_chat_payload(request, form_data, user, metadata, model):
             raise Exception(f'{e}')
 
     features = form_data.pop('features', None) or {}
+    # Clients released before the two-provider disclosure may have remembered DDG only.
+    if getattr(request, 'state', None) is not None:
+        request.state.tavily_fallback = features.pop('tavily_fallback', False) is True
     if features.get('guided_search') or features.get('web_search'):
         builtin = model.get('info', {}).get('meta', {}).get('builtinTools') or {}
         if not (

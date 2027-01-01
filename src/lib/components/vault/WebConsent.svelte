@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { getContext, onDestroy } from 'svelte';
+	import { config } from '$lib/stores';
 	import type { Approval, Decision } from '$lib/encryption/research';
 	let approval: Approval | undefined;
 	const i18n: any = getContext('i18n');
@@ -87,6 +88,9 @@
 							? 'vault.confirmTerms'
 							: 'vault.external'
 		)}
+		{#if $config?.features?.tavily_fallback && approval !== 'urls' && approval !== 'doi'}
+			{$i18n.t('vault.searchProviders')}
+		{/if}
 	</p>
 	<div class="actions">
 		<button class="rounded-lg border" on:click={() => choose('cancel')}>{$i18n.t('Cancel')}</button>

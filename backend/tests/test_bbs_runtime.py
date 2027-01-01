@@ -82,6 +82,8 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         visit.assert_called_once_with()
         self.assertTrue(self.unloading.is_set())
         self.assertEqual(self.light.await_count, 3)
+        self.assertEqual(self.light.await_args_list[0].args[2]['max_tokens'], 192)
+        self.assertIn(self.light.await_args.args[2]['max_tokens'], (210, 280, 480, 1180, 2180))
         self.local.complete.assert_not_awaited()
         self.local.embed.assert_any_await('昼', query=True)
         self.local.embed.assert_awaited_with('>>2\n時は流れる？')
@@ -141,7 +143,7 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.store.context(1), before)
         self.assert_idle(posts=2)
 
-    async def test_direct_122b_request_interrupts_light_generation(self):
+    async def test_direct_primary_request_interrupts_light_generation(self):
         self.light_visit(self.blocked)
         before = self.store.context(1)
         self.local.idle.side_effect = lambda own=0: not self.entered.is_set() or own > 0

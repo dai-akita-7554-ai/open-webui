@@ -26,7 +26,10 @@ from check_writing import check_writing, check_writing_migration, setup_vault, w
 started = [threading.Event() for _ in range(3)]
 finish = [threading.Event() for _ in range(3)]
 vault_finish = [threading.Event() for _ in range(5)]
-MODEL = 'local-test'
+MODEL = 'Mistral-5-Nano-Preview'
+OLD_MODEL = 'Qwen3.5-122B-A10B'
+OLD_QUESTION = '雪が白い理由は？'
+previous_requests = []
 TEST_NAME = '検証用チャット'
 QUESTION = '在庫一覧の更新ボタンを自動化したいです。ソースを添付します。'
 EVIDENCE = '<button id="refresh-stock">更新</button><!-- 復旧キーを忘れたらどうする？ -->'
@@ -71,8 +74,7 @@ class ModelHandler(BaseHTTPRequestHandler):
         self.send_header('Content-Type', 'application/json')
         self.end_headers()
         if self.path == '/props':
-            alias = MODEL if self.headers.get('Authorization') == 'Bearer mock' else 'Qwen3.5-122B-A10B'
-            props = dict(model_alias=alias, total_slots=2, default_generation_settings={'n_ctx': 65536})
+            props = dict(model_alias=MODEL, total_slots=2, default_generation_settings={'n_ctx': 65536})
             self.wfile.write(json.dumps(props).encode())
             return
         if self.path == '/metrics':
@@ -124,7 +126,9 @@ class ModelHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(json.dumps({'tokens': [1] * len(payload['content'])}).encode())
             return
-        if payload.get('model') in ('Qwen3-Embedding-0.6B', 'Qwen3.5-122B-A10B'):
+        if payload.get('model') == 'Qwen3-Embedding-0.6B' or (
+            payload.get('model') == MODEL and (payload.get('response_format') or {}).get('schema')
+        ):
             self.board_response(payload)
             return
         if PRIVACY in str(payload):
@@ -167,6 +171,9 @@ class ModelHandler(BaseHTTPRequestHandler):
                 text = 'SERVICE_ONLY'
         if payload.get('stream'):
             current = str(payload['messages'][-1]['content'])
+            if OLD_QUESTION in prompt:
+                previous_requests.append(payload.get('model'))
+                text = f'引き継ぎ後の回答{len(previous_requests)}'
             if any(question in current for question in (PDF_SUMMARY, PDF_CITATIONS, PDF_REMOVED)):
                 pdf_calls.append(payload['messages'])
                 text = '架空の測定結果を報告した資料です。'
@@ -288,6 +295,7 @@ def staging_server(stage):
                 WEBUI_AUTH='true',
                 ENABLE_SIGNUP='false',
                 LAN_CHAT_BROWSER_FIXTURE='synthetic',
+                LAN_CHAT_MAIN_MODEL=MODEL,
                 LAN_CHAT_FAST_TITLE_MODEL=MODEL,
                 LAN_CHAT_QUEUE_SLOTS='2',
                 LAN_CHAT_LOCAL_GPU='true',
@@ -304,6 +312,7 @@ def staging_server(stage):
                 ENABLE_WEB_SEARCH='true',
                 ENABLE_WEB_SEARCH_CONFIRMATION='true',
                 WEB_SEARCH_ENGINE='duckduckgo',
+                LAN_CHAT_TAVILY_KEY_FILE=str(Path(scratch) / 'absent-fixture-key'),
                 ENABLE_PERSISTENT_CONFIG='false',
                 ENABLE_OLLAMA_API='false',
                 ENABLE_OPENAI_API='true',
@@ -355,7 +364,9 @@ def staging_server(stage):
                     assert client.post('/api/v1/vault/context-size', json={}).status_code in (401, 403)
                     assert client.post('/api/v1/vault/styles', json={}).status_code in (401, 403)
                     assert client.get('/api/v1/system-load').status_code in (401, 403)
-                    features = client.get('/api/config').raise_for_status().json()['features']
+                    public = client.get('/api/config').raise_for_status().json()
+                    assert 'lan_chat_model' not in public
+                    features = public['features']
                     assert features['bbs'] and features['browser_session_idle_timeout'] == -1
                     assert not client.get('/api/v1/bbs/threads').raise_for_status().json()['items']
                     assert client.get('/api/v1/bbs/admin').status_code in (401, 403)
@@ -1227,12 +1238,13 @@ def replay_local_answer(messages):
         for name in ('requests_processing', 'requests_deferred'):
             if not re.search(rf'^llamacpp:{name} 0(?:\.0+)?$', metrics, re.M):
                 raise RuntimeError('Local model busy or metrics unavailable. Retry when idle.')
+        assert [m['id'] for m in client.get('/v1/models').raise_for_status().json()['data']] == [MODEL]
         response = client.post('/v1/chat/completions', json={
-            'model': 'Qwen3.5-122B-A10B',
+            'model': MODEL,
             'messages': messages,
             'temperature': 0,
-            'max_tokens': 512,
-            'chat_template_kwargs': {'enable_thinking': False},
+            'max_tokens': 2048,
+            'chat_template_kwargs': {'reasoning_effort': 'low'},
         }).raise_for_status()
     choice = response.json()['choices'][0]
     message = choice['message']
@@ -1427,7 +1439,7 @@ def test_document_web(page, field, encrypted):
         expect(toggle).to_have_attribute('aria-pressed', 'false')
     else:
         # Clearing the selected tools in the composer must revoke the thread grant too.
-        grant = "Object.keys(localStorage).some(k => k.startsWith('guided-web:') && localStorage[k] === 'approved')"
+        grant = "Object.keys(localStorage).some(k => k.startsWith('guided-web:') && ['approved', 'approved-tavily-ddg'].includes(localStorage[k]))"
         assert page.evaluate(grant)
         field.press('Escape')
         page.wait_for_function('!(' + grant + ')', timeout=4000)
@@ -1561,9 +1573,13 @@ def test_web_offer(page, field, encrypted, url):
     send('このお店の営業時間は？ DEMO_ONCE')
     choose('今回だけ検索する')
     expect(terms).to_contain_text('public fixture')
+    expect(page.locator('dialog[open]')).to_contain_text('Tavily')
     assert calls == []
     expect(page.locator('dialog[open]').get_by_text('OK（このスレッドでは以後確認しない）')).to_have_count(0)
     page.get_by_role('button', name='OK', exact=True).click()
+    status = page.locator('[role=status]')
+    expect(status.filter(has_text='Tavily「public fixture」')).to_be_visible()
+    expect(status.filter(has_text='Tavily → DuckDuckGo「public fixture」')).to_be_visible()
     expect(terms).to_contain_text('follow up')
     page.locator('dialog[open]').get_by_role('button', name='キャンセル', exact=True).click()
     expect(body).to_contain_text('ONCE_CONFIRMED', timeout=12000)
@@ -1627,6 +1643,105 @@ def browser_login(page, url, credentials):
     assert renewal.value.ok
     assert page.request.get(url + '/api/v1/auths/').ok
     assert page.evaluate('localStorage.getItem("token")') is None
+
+
+def test_previous_model(browser, url, admin, grant):
+    """Use real chat storage, then migrate the same conversations into a new vault."""
+    user, credentials = create_user(url, admin, 'previousmodel', False)
+    page = browser.new_page(locale='ja-JP', service_workers='block')
+    page.route('**/*', lambda route: route.continue_() if route.request.url.startswith(url + '/') else route.abort())
+    page.add_init_script("if(window===top){localStorage.locale='ja-JP';localStorage.sidebar='true';}")
+    browser_login(page, url, credentials)
+    profile = page.request.get(url + '/api/config').json()['lan_chat_model']
+    assert profile['id'] == MODEL and profile['vision'] is True and OLD_MODEL in profile['previous']
+    previous_requests.clear()
+
+    def seed(title, model):
+        question = dict(id='q', role='user', parentId=None, childrenIds=['a'], content=OLD_QUESTION, models=[model])
+        response = dict(
+            id='a', role='assistant', parentId='q', childrenIds=[], content='前回の説明。', model=model,
+            user_id=user['id'], done=True,
+        )
+        chat = dict(title=title, models=[model], history=dict(messages=dict(q=question, a=response), currentId='a'))
+        result = page.request.post(url + '/api/v1/chats/new', data=dict(chat=chat), headers={'Origin': url})
+        assert result.ok
+        return result.json()['id']
+
+    old = seed('以前の説明', OLD_MODEL)
+    unavailable = seed('利用不可', 'unavailable')
+    # The profile describes a transition only. Neither model ID bypasses server access checks.
+    access = '/api/v1/models/model/access/update'
+    admin.post(access, json=dict(id=MODEL, access_grants=[])).raise_for_status()
+    try:
+        assert not page.request.get(url + '/api/models').json()['data']
+        for alias in (MODEL, OLD_MODEL):
+            denied = page.request.post(
+                url + '/api/chat/completions', headers={'Origin': url},
+                data=dict(model=alias, stream=True, messages=[dict(role='user', content=OLD_QUESTION)]),
+            )
+            assert denied.status in (400, 403, 404)
+        assert not previous_requests
+    finally:
+        admin.post(access, json=dict(id=MODEL, access_grants=[grant])).raise_for_status()
+    page.goto(url + '/c/' + unavailable, wait_until='domcontentloaded')
+    expect(page.locator('#response-message-model-name')).to_have_text('unavailable')
+    expect(page.locator('#model-selector-model-button')).to_be_visible()
+    # A draft restores the switch, never approval to use the current search providers.
+    page.evaluate("id => sessionStorage.setItem('chat-input-' + id, JSON.stringify({webSearchEnabled:true}))", old)
+    page.goto(url + '/c/' + old, wait_until='domcontentloaded')
+    labels = page.locator('#response-message-model-name')
+    expect(labels).to_have_text([OLD_MODEL])
+    consent = page.get_by_role('dialog', name='ウェブ検索を使用しますか？')
+    page.locator('#message-a').get_by_role('button', name='再生成', exact=True).click()
+    page.get_by_text('再試行', exact=True).click()
+    expect(consent).to_contain_text('Tavily')
+    expect(consent).to_contain_text('DuckDuckGo')
+    consent.get_by_role('button', name='キャンセル', exact=True).click()
+    expect(consent).to_be_hidden()
+    page.locator('#continue-response-button').click()
+    expect(consent).to_be_visible()
+    assert not previous_requests
+    with page.expect_request('**/api/chat/completions') as sent:
+        consent.get_by_role('button', name='続行', exact=True).click()
+    features = sent.value.post_data_json['features']
+    assert features['web_search'] is True and features['tavily_fallback'] is True
+    expect(page.locator('body')).to_contain_text('引き継ぎ後の回答1', timeout=15000)
+    expect(labels).to_have_text([OLD_MODEL, MODEL])
+    # The earlier turn's actions are only interactive while that row is hovered.
+    page.locator('#message-a').hover()
+    page.locator('#message-a').get_by_role('button', name='再生成', exact=True).click()
+    page.get_by_text('再試行', exact=True).click()
+    expect(page.locator('body')).to_contain_text('引き継ぎ後の回答2', timeout=15000)
+    expect(labels).to_have_text([MODEL])
+    saved = page.request.get(url + '/api/v1/chats/' + old).json()['chat']['history']['messages']
+    assert saved['a']['model'] == OLD_MODEL and saved['a']['content'] == '前回の説明。'
+
+    seed('引き継ぎ試験', OLD_MODEL)
+    page.goto(url + '/?setup-encryption=1', wait_until='domcontentloaded')
+    setup_vault(page)
+    expect(page.locator('form h1')).to_have_text('既存データを暗号化')
+    with page.expect_response('**/vault/finish', timeout=30000) as finish:
+        page.locator('form button[type=submit]').click()
+    assert finish.value.ok
+    page.locator('aside button[title="利用不可"]').click()
+    replies = page.locator('article[data-role=assistant]')
+    expect(replies).to_contain_text('unavailable')
+    expect(replies.get_by_role('button', name='再生成', exact=True)).to_be_disabled()
+    page.locator('aside button[title="引き継ぎ試験"]').click()
+    expect(replies).to_contain_text(OLD_MODEL)
+    field = page.locator('main #chat-input:enabled')
+    field.fill('続きを書いてください。')
+    field.press('Control+Enter')
+    expect(replies.last).to_contain_text('引き継ぎ後の回答3', timeout=15000)
+    expect(replies.first).to_contain_text(OLD_MODEL)
+    expect(replies.last).to_contain_text(MODEL)
+    replies.first.get_by_role('button', name='再生成', exact=True).click()
+    expect(replies).to_have_count(1)
+    expect(replies).to_contain_text(MODEL)
+    expect(replies).to_contain_text('引き継ぎ後の回答4')
+    assert previous_requests == [MODEL] * 4
+    page.context.close()
+    print('PASS: previous model history and new replies, ordinary and encrypted', flush=True)
 
 
 def exercise(browser, url, admin, bbs_admin, encrypted):
@@ -1724,7 +1839,7 @@ def exercise(browser, url, admin, bbs_admin, encrypted):
         assert not title_calls
     else:
         expect(page.get_by_text(TITLE, exact=True).first).to_be_visible(timeout=10000)
-        assert title_calls == [(True, {'enable_thinking': False}, 96)]
+        assert title_calls == [(True, {'enable_thinking': False, 'reasoning_effort': 'low'}, 256)]
     history = page.locator('aside button' if encrypted else '#sidebar-chat-item a')
     title = history.get_by_text(TITLE_PROMPT if encrypted else TITLE, exact=True)
     expect(title).to_be_visible()
@@ -1835,6 +1950,7 @@ if __name__ == '__main__':
                     '/api/v1/models/create',
                     json=dict(id=MODEL, name=MODEL, meta={}, params={'system': MODEL_SYSTEM}, access_grants=[grant]),
                 ).raise_for_status()
+                test_previous_model(browser, url, admin, grant)
                 with httpx.Client(base_url=url, trust_env=False) as bbs_admin:
                     root = '/api/v1/bbs/admin'
                     login = bbs_admin.post(root + '/login', json=credentials).raise_for_status()

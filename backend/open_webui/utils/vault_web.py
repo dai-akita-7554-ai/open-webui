@@ -3,12 +3,14 @@
 import asyncio
 import json
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
 from yarl import URL
 
 from open_webui.retrieval.web.main import get_filtered_results
+from open_webui.utils import lan_search
 
 # Isolate provider logs and timeouts. No prompts in argv, environment or error output.
 _PROVIDER = """
@@ -16,6 +18,11 @@ import json, logging, sys
 logging.disable(logging.CRITICAL)
 from ddgs import DDGS
 data = json.load(sys.stdin)
+if data['backend'] == 'duckduckgo':
+    # DDGS silently switches to auto if the requested backend is unavailable.
+    from ddgs.engines import ENGINES
+    if 'duckduckgo' not in ENGINES['text']:
+        raise ValueError('Provider unavailable')
 with DDGS(timeout=data['timeout']) as engine:
     rows = engine.text(data['query'], safesearch='moderate', max_results=data['count'], backend=data['backend'])
     json.dump(rows,sys.stdout)
@@ -94,6 +101,7 @@ class WebRound:
     snippets: dict[str, dict] = field(default_factory=dict)
     pages: dict[str, dict] = field(default_factory=dict)
     failed: bool = False
+    progress: Callable[[str, str], None] | None = None
 
     def sources(self):
         return [*self.pages.values(), *(v for k, v in self.snippets.items() if k not in self.pages)]
@@ -109,10 +117,17 @@ async def search_queries(queries, config, limits, state):
             state.attempted.append(query)
             try:
                 async with asyncio.timeout(limits.webSeconds):
-                    rows = await provider(query, config, limits)
-                    filtered = await asyncio.to_thread(
-                        get_filtered_results, rows, config.get('web.search.domain.filter_list')
-                    )
+                    domains = config.get('web.search.domain.filter_list')
+                    if config.get('lan_chat_search'):
+                        # Only approved chat terms. Automated BBS visits have a separate policy.
+                        fallback = {**config, 'web.search.ddgs_backend': 'duckduckgo'}
+                        filtered = await lan_search.search(
+                            query, limits.results, limits.webSeconds, domains,
+                            lambda: provider(query, fallback, limits), state.progress,
+                        )
+                    else:
+                        rows = await provider(query, config, limits)
+                        filtered = await asyncio.to_thread(get_filtered_results, rows, domains)
                     for rank, source in enumerate(clean_results(filtered, limits.results)):
                         key = page_key(source['url'])
                         if key not in state.visited:

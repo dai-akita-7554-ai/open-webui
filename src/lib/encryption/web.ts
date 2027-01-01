@@ -25,7 +25,7 @@ export type Source = {
 	title: string;
 	text: string;
 };
-export type WebState = { enabled: boolean; remember: boolean };
+export type WebState = { enabled: boolean; remember: boolean; tavily?: boolean };
 export function queriesFromReply(reply: string, maximum: number, previous: string[] = []) {
 	const key = (s: string) => s.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ');
 	const seen = new Set(previous.map(key));

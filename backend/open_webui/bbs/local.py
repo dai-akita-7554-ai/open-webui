@@ -7,9 +7,9 @@ import re
 
 import aiohttp
 
-from open_webui.bbs import DraftError
+from open_webui.bbs import DraftError, markers
+from open_webui.utils.lan_models import MAIN_MODEL as MODEL, NANO_MODEL
 
-MODEL = 'Qwen3.5-122B-A10B'
 EMBED_MODEL = 'Qwen3-Embedding-0.6B'
 DIMENSIONS = 1024
 
@@ -66,10 +66,15 @@ class Local:
 
 async def complete_json(client, endpoint, model, messages, schema, params):
     # Closing an in-flight request on cancellation also signals llama.cpp to stop.
+    template = {'enable_thinking': False}
+    if model == NANO_MODEL:
+        # Keep a separate reasoning budget so the schema can finish within max_tokens.
+        template['reasoning_effort'] = 'low'
+        params = {**params, 'reasoning_budget_tokens': 0}
     payload = {
         **params,
         'model': model,
-        'chat_template_kwargs': {'enable_thinking': False},
+        'chat_template_kwargs': template,
         'messages': messages,
         'response_format': {'type': 'json_object', 'schema': schema},
         'stream': False,
@@ -86,6 +91,6 @@ async def complete_json(client, endpoint, model, messages, schema, params):
     if row.get('finish_reason') != 'stop':
         raise ValueError('Incomplete generation')
     obj = json.loads(message['content'])
-    if not isinstance(obj, dict):
+    if not isinstance(obj, dict) or any(markers.contains(v) for v in obj.values() if isinstance(v, str)):
         raise ValueError('Invalid generation')
     return obj

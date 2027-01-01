@@ -99,6 +99,7 @@ from open_webui.retrieval.web.bocha import search_bocha
 from open_webui.retrieval.web.brave import search_brave
 from open_webui.retrieval.web.brave_llm_context import search_brave_llm_context
 from open_webui.retrieval.web.duckduckgo import search_duckduckgo
+from open_webui.utils import lan_search, vault_web
 from open_webui.retrieval.web.exa import search_exa
 from open_webui.retrieval.web.external import search_external
 from open_webui.retrieval.web.firecrawl import search_firecrawl
@@ -2299,7 +2300,7 @@ async def process_web(
 
 
 async def search_web(
-    request: Request, engine: str, query: str, user=None, *, config: dict | None = None
+    request: Request, engine: str, query: str, user=None, *, config: dict | None = None, event_emitter=None
 ) -> list[SearchResult]:
     """Dispatch a web search query to the configured engine and return results.
 
@@ -2479,6 +2480,43 @@ async def search_web(
         else:
             raise Exception('No SERPLY_API_KEY found in environment variables')
     elif engine == 'duckduckgo':
+        if lan_search.configured():
+            from types import SimpleNamespace
+
+            if (
+                not user or not config.get('web.search.enable')
+                or config.get('web.search.engine') != engine
+                or (user.role != 'admin' and not await has_permission(
+                    user.id, 'features.web_search', config['user.permissions']
+                ))
+            ):
+                raise HTTPException(403, 'Web access disabled')
+
+            async def progress(provider, term):
+                if event_emitter:
+                    await event_emitter({
+                        'type': 'status',
+                        'data': {
+                            'action': 'web_search_queries_generated', 'queries': [term],
+                            'provider': provider, 'done': False,
+                        },
+                    })
+
+            limits = SimpleNamespace(results=config['web.search.result_count'] or 5, webSeconds=30)
+            fallback = {**config, 'web.search.ddgs_backend': 'duckduckgo'}
+            try:
+                rows = await lan_search.search(
+                    query, limits.results, limits.webSeconds, config.get('web.search.domain.filter_list'),
+                    lambda: vault_web.provider(query, fallback, limits), progress,
+                    allow_primary=getattr(getattr(request, 'state', None), 'tavily_fallback', False) is True,
+                )
+            finally:
+                if event_emitter:
+                    await event_emitter({
+                        'type': 'status',
+                        'data': {'action': 'web_search_queries_generated', 'hidden': True, 'done': True},
+                    })
+            return [SearchResult(link=row['href'], title=row['title'], snippet=row['body']) for row in rows]
         return await asyncio.to_thread(
             search_duckduckgo,
             query,
@@ -2679,6 +2717,10 @@ async def search_web(
 
 @router.post('/process/web/search')
 async def process_web_search(request: Request, form_data: SearchForm, user=Depends(get_verified_user)):
+    return await run_web_search(request, form_data, user)
+
+
+async def run_web_search(request: Request, form_data: SearchForm, user, event_emitter=None):
     config = await Config.get_many(*RETRIEVAL_CONFIG_KEYS.values())
     if not config['web.search.enable']:
         raise HTTPException(
@@ -2696,8 +2738,6 @@ async def process_web_search(request: Request, form_data: SearchForm, user=Depen
     result_items = []
 
     try:
-        logging.debug('trying to web search with %s', (config['web.search.engine'], form_data.queries))
-
         # Use semaphore to limit concurrent requests based on WEB_SEARCH_CONCURRENT_REQUESTS
         # 0 or None = unlimited (previous behavior), positive number = limited concurrency
         # Set to 1 for sequential execution (rate-limited APIs like Brave free tier)
@@ -2715,6 +2755,7 @@ async def process_web_search(request: Request, form_data: SearchForm, user=Depen
                         query,
                         user,
                         config=config,
+                        event_emitter=event_emitter,
                     )
 
             search_tasks = [search_query_with_semaphore(query) for query in form_data.queries]
@@ -2727,11 +2768,15 @@ async def process_web_search(request: Request, form_data: SearchForm, user=Depen
                     query,
                     user,
                     config=config,
+                    event_emitter=event_emitter,
                 )
                 for query in form_data.queries
             ]
 
-        search_results = await asyncio.gather(*search_tasks)
+        # Cancel sibling and queued searches before an error response leaves the server.
+        async with asyncio.TaskGroup() as group:
+            pending = [group.create_task(task) for task in search_tasks]
+        search_results = [task.result() for task in pending]
 
         for result in search_results:
             if result:

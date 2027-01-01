@@ -134,7 +134,7 @@ class ArticleTests(unittest.IsolatedAsyncioTestCase):
                 complete = AsyncMock(return_value=DRAFT)
                 with patch.object(news, 'random') as rng:
                     rng.random.return_value = roll
-                    draft = await minds._write(view, profile, target, {}, complete)
+                    draft = await minds._write(view, profile, target, minds._sampling(profile), complete)
                 prefix = f'>>{number}\n' if number else ''
                 self.assertEqual(draft['body'], URL if bare else f'{prefix}月が見える。\n\n出典（2026-01-02）\n{URL}')
                 self.assertTrue(draft['used_web'])
@@ -194,7 +194,7 @@ class ArticleTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_news_query_decline_unsafe_input_and_failure(self):
         self.db.mark(1, 0, person(route=[0, 1, 0, 0]))
-        for query in ('', 'https://example.invalid/', 'x@example.invalid', '<|system|>', 'a' * 162):
+        for query in ('', 'https://example.invalid/', 'x@example.invalid', '<|system|>', '[THINK]', 'a' * 162):
             self.local.complete.side_effect = [{'query': query}, plan('skip')]
             await self.board.once(True)
         self.web.lookup.assert_not_awaited()

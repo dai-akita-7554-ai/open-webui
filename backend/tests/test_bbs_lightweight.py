@@ -66,8 +66,11 @@ class LightweightTests(unittest.IsolatedAsyncioTestCase):
             await lightweight._start('/tmp', 'test.sock')
             args, options = spawn.await_args
             engine = self.root / 'engine'
-            self.assertEqual(args[0], str(engine / 'llama-b12844/llama-server'))
-            self.assertTrue(all(Path(path).parent == engine for path in options['env']['LD_LIBRARY_PATH'].split(':')))
+            self.assertEqual(args[0], str(engine / 'llama-b13802/llama-server'))
+            self.assertEqual(
+                [Path(path) for path in options['env']['LD_LIBRARY_PATH'].split(':')],
+                [engine / 'llama-b13802', engine / 'cudart-llama-b13802-bin-ubuntu-cuda-12.8-x64'],
+            )
             for flag, value in (
                 ('--model', str(self.root / 'illustration/weights/z-encoder.gguf')),
                 ('--host', 'test.sock'),
@@ -78,7 +81,7 @@ class LightweightTests(unittest.IsolatedAsyncioTestCase):
                 ('--cache-type-v', 'q8_0'),
             ):
                 self.assertEqual(args[args.index(flag) + 1], value)
-            for flag in ('--offline', '--no-context-shift', '--no-webui', '--no-mmproj'):
+            for flag in ('--offline', '--no-context-shift', '--no-webui', '--no-mmproj', '--no-chat-input-special'):
                 self.assertIn(flag, args)
             self.assertNotIn('WEBUI_SECRET_KEY', options['env'])
             self.assertEqual(options['stderr'], asyncio.subprocess.DEVNULL)
@@ -136,6 +139,8 @@ class LightweightTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(data, dict(content='template', add_special=False, parse_special=True))
                 return web.json_response(dict(tokens=[4, 5]))
             self.assertEqual(data['model'], lightweight.MODEL)
+            self.assertNotIn('reasoning_budget_tokens', data)
+            self.assertEqual(data['chat_template_kwargs'], {'enable_thinking': False})
             self.assertEqual(data['messages'], messages)
             self.assertNotIn('tools', data)
             self.assertNotIn('Cookie', request.headers)

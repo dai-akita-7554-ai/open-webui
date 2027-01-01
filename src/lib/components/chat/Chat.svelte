@@ -1,5 +1,6 @@
 <script lang="ts">
-	import { maxImages, visionModel } from '$lib/utils/lanVision';
+	import { maxImages } from '$lib/utils/lanVision';
+	import { restoreChatModel } from '$lib/utils/lanModels';
 	import { notifyWritingFallback } from '$lib/writing/notice';
 	import { captureSession, getAccessToken, clearAccessToken } from '$lib/stores/session';
 	import { getMachines } from '$lib/apis/machines';
@@ -542,14 +543,16 @@
 	const handledWeb = new Set<string>();
 	type WebDecision = { offline?: boolean; sources?: Source[]; incomplete?: boolean };
 	const webKey = (id: string) => 'guided-web:' + $user?.id + ':' + id;
+	const approvalKey = () => ($config?.features?.tavily_fallback ? 'approved-tavily-ddg' : 'approved');
 	function saveWebChoice(id: string) {
 		if (!id || $temporaryChat || isTemporaryChatId(id)) return;
-		if (guidedWeb) localStorage.setItem(webKey(id), skipQueryChecks ? 'approved' : 'confirm');
+		if (guidedWeb) localStorage.setItem(webKey(id), skipQueryChecks ? approvalKey() : 'confirm');
 		else localStorage.removeItem(webKey(id));
 	}
 	function enableGuided(remember = false) {
 		skipQueryChecks = remember;
-		guidedWeb = webSearchConfirmed = webSearchEnabled = true;
+		guidedWeb = webSearchEnabled = true;
+		manualWebApproval = null;
 		saveWebChoice($chatId);
 	}
 	function resetGuided() {
@@ -564,13 +567,13 @@
 		signal: AbortSignal
 	): Promise<WebDecision | null> {
 		const question = parent?.content;
-		if (typeof question !== 'string') return {};
+		if (typeof question !== 'string') return { offline: true };
 		// A change of model or capabilities can also turn the visible switch off.
 		if (guidedWeb && !webSearchActive) {
 			resetGuided();
 			saveWebChoice($chatId);
 		}
-		if (offlineIntent(question)) {
+		if (offlineIntent(question) || (webSearchActive && needsWebSearchConfirmation())) {
 			handledWeb.add(parent.id);
 			return { offline: true };
 		}
@@ -661,8 +664,12 @@
 	let codeInterpreterEnabled = false;
 	let webSearchActive = false;
 	let showWebSearchConfirm = false;
-	let pendingWebSearchPrompt: string | null = null;
-	let webSearchConfirmed = false;
+	let pendingWebSearchAction: (() => Promise<unknown>) | null = null;
+	let manualWebApproval: string | null = null;
+	const needsWebSearchConfirmation = () =>
+		!guidedWeb &&
+		($config?.features?.enable_web_search_confirmation || $config?.features?.tavily_fallback) &&
+		manualWebApproval !== approvalKey();
 
 	// Before webSearchActive, so it sees the new defaults in the same update
 	$: if (!loading && modelDefaults && !equal(selectedModelIds, defaultsModelIds)) {
@@ -682,29 +689,47 @@
 		);
 	}
 
-	const openWebSearchConfirm = () => {
+	const openWebSearchConfirm = (resume: (() => Promise<unknown>) | null = null) => {
+		const signal = chatLoadController.signal;
 		window.setTimeout(() => {
+			if (signal.aborted) return;
+			pendingWebSearchAction = resume;
 			showWebSearchConfirm = true;
 		}, 0);
 	};
 
+	// Editing, regenerating and continuing do not go through submitHandler.
+	const deferWebSearch = (question: unknown, resume: () => Promise<unknown>) => {
+		if (
+			typeof question !== 'string' ||
+			!webSearchActive ||
+			!needsWebSearchConfirmation() ||
+			offlineIntent(question)
+		)
+			return false;
+		openWebSearchConfirm(resume);
+		return true;
+	};
+
 	const handleWebSearchToggle = (enabled: boolean) => {
-		if (!enabled) webController?.abort();
+		if (!enabled) {
+			webController?.abort();
+			resetWebSearchConfirmation();
+		}
 		if (!enabled && guidedWeb) {
 			resetGuided();
 			saveWebChoice($chatId);
 		}
 		if ($selectedFolder && !$chatId && !($voiceCall && callMode === 'current')) return;
-		if (enabled && $config?.features?.enable_web_search_confirmation && !webSearchConfirmed) {
+		if (enabled && needsWebSearchConfirmation()) {
 			webSearchEnabled = false;
-			pendingWebSearchPrompt = null;
 			openWebSearchConfirm();
 		}
 	};
 
 	const resetWebSearchConfirmation = () => {
-		webSearchConfirmed = false;
-		pendingWebSearchPrompt = null;
+		manualWebApproval = null;
+		pendingWebSearchAction = null;
 		showWebSearchConfirm = false;
 	};
 
@@ -1369,6 +1394,7 @@
 		writingId = '';
 		esaEnabled = false;
 		resetGuided();
+		resetWebSearchConfirmation();
 		webSearchEnabled = false;
 		imageGenerationEnabled = false;
 		codeInterpreterEnabled = false;
@@ -1418,6 +1444,7 @@
 		writingId = '';
 		esaEnabled = false;
 		resetGuided();
+		resetWebSearchConfirmation();
 		webSearchEnabled = false;
 		imageGenerationEnabled = false;
 		codeInterpreterEnabled = false;
@@ -3941,6 +3968,8 @@
 		const activeRunIds = runIds;
 		const targetId = chatIdProp || $chatId;
 		if (switching) {
+			resetGuided();
+			resetWebSearchConfirmation();
 			tabs?.resetForChatSwitch();
 			machineContext = null;
 			history = { messages: {}, currentId: null };
@@ -4002,10 +4031,17 @@
 					messageCount: Object.keys(chatContent?.history?.messages ?? {}).length
 				});
 
-				selectedModels =
-					(chatContent?.models ?? undefined) !== undefined
-						? chatContent.models
-						: [chatContent.models ?? ''];
+				const savedModels = Array.isArray(chatContent.models)
+					? chatContent.models.filter((id: unknown) => typeof id === 'string' && id)
+					: [];
+				const savedLeaf = chatContent.history?.messages?.[
+					chat.current_message_id ?? chatContent.history?.currentId
+				];
+				const previous = savedLeaf?.selectedModelId ?? savedLeaf?.model;
+				selectedModels = savedModels.length
+					? savedModels
+					: [typeof previous === 'string' ? previous : ''];
+				const hadModel = selectedModels.some(Boolean);
 				if ($machines === null) {
 					const servers = await getMachines(getAccessToken());
 					if (signal.aborted) return;
@@ -4038,13 +4074,13 @@
 
 				if (signal.aborted) return;
 
-				// An empty model list is not evidence that the chat's models are gone.
-				if (($models ?? []).length > 0) {
-					selectedModels = selectedModels.filter(
-						(modelId) =>
-							modelId.startsWith('agent:') || ($models ?? []).map((m) => m.id).includes(modelId)
-					);
-				}
+				// Only an explicitly retired model can upgrade automatically. Leave an
+				// unavailable saved selection empty until the user chooses a model.
+				selectedModels = selectedModels.map((id) =>
+					id.startsWith('agent:')
+						? id
+						: restoreChatModel(id, $models ?? [], $config?.lan_chat_model)
+				);
 
 				if (!($user?.role === 'admin' || ($user?.permissions?.chat?.multiple_models ?? true))) {
 					selectedModels = selectedModels.length > 0 ? [selectedModels[0]] : [''];
@@ -4053,7 +4089,7 @@
 					selectedModels.length === 0 ||
 					(selectedModels.length === 1 && selectedModels[0] === '')
 				) {
-					selectedModels = normalizeSelectedModels(selectedModels);
+					selectedModels = hadModel ? [''] : normalizeSelectedModels(selectedModels);
 					noteChatDebug('normalized empty selected models after load', { selectedModels });
 				}
 
@@ -4190,7 +4226,7 @@
 					await setDefaults(restored);
 					if (signal.aborted) return;
 					const savedWeb = localStorage.getItem(webKey(id));
-					if (savedWeb && webOffer?.available()) enableGuided(savedWeb === 'approved');
+					if (savedWeb && webOffer?.available()) enableGuided(savedWeb === approvalKey());
 					if (agentModels && !modelDefaults) {
 						// An agent's defaults wait for the machine to list it, and add to what is picked.
 						if (!restored) {
@@ -4887,7 +4923,8 @@
 	const submitPrompt = async (
 		inputContent: string,
 		inputFiles: any[],
-		bridgeRequest: { userMessageId: string; modelId: string } | null = null
+		bridgeRequest: { userMessageId: string; modelId: string } | null = null,
+		offline = false
 	) => {
 		if (selectedModels.includes('')) throw new Error($i18n.t('Model not selected'));
 		if ($selectedFolder && !$chatId && !bridgeRequest && !($voiceCall && callMode === 'current')) {
@@ -4982,7 +5019,8 @@
 		}
 
 		const result = await sendMessage(history, userMessageId, {
-			modelId: bridgeRequest?.modelId ?? null
+			modelId: bridgeRequest?.modelId ?? null,
+			offline
 		});
 		if (
 			result.status === 'rejected' &&
@@ -5467,7 +5505,7 @@
 			toast.warning($i18n.t('Please connect all required integrations before sending a message'));
 			return { status: 'rejected' };
 		}
-		if (selectedModelIds.includes(visionModel)) {
+		if ($config?.lan_chat_model?.vision && selectedModelIds.includes($config.lan_chat_model.id)) {
 			const images = files.filter(
 				(f) => f.type === 'image' || isRasterImageContentType(f.content_type)
 			);
@@ -5512,13 +5550,11 @@
 			$selectedFolder && !$chatId && !bridgeRequest && !($voiceCall && callMode === 'current');
 		if (
 			!openingFolderTab &&
-			$config?.features?.enable_web_search_confirmation &&
+			needsWebSearchConfirmation() &&
 			!offlineIntent(userPrompt ?? '') &&
-			webSearchActive &&
-			!webSearchConfirmed
+			webSearchActive
 		) {
-			pendingWebSearchPrompt = bridgeRequest ? null : (userPrompt ?? '');
-			openWebSearchConfirm();
+			openWebSearchConfirm(bridgeRequest ? null : () => submitHandler(userPrompt ?? ''));
 			return { status: 'deferred' };
 		}
 
@@ -5618,6 +5654,7 @@
 		{
 			messages = null,
 			webFallback = false,
+			offline = false,
 			modelId = null,
 			modelIdx = null,
 			regenerationPrompt = null,
@@ -5625,6 +5662,7 @@
 		}: {
 			messages?: any[] | null;
 			webFallback?: boolean;
+			offline?: boolean;
 			modelId?: string | null;
 			modelIdx?: number | null;
 			regenerationPrompt?: string | null;
@@ -5661,6 +5699,10 @@
 			atSelectedModel = undefined;
 		}
 		const selectedModelIds = modelId ? [modelId] : selectedModels;
+		if (!selectedModelIds.length || selectedModelIds.some((id) => !id || !getModel(id))) {
+			toast.error($i18n.t('Model not selected'));
+			return { status: 'rejected' as const };
+		}
 		webController?.abort();
 		const controller = new AbortController();
 		webController = controller;
@@ -5669,13 +5711,15 @@
 		let webTurn: WebDecision | null = {};
 		try {
 			processing = 'uploading';
-			webTurn = await webDecision(
-				parent,
-				createMessagesList(_history, parentId),
-				selectedModelIds[0],
-				webFallback,
-				signal
-			);
+			webTurn = offline
+				? { offline: true }
+				: await webDecision(
+						parent,
+						createMessagesList(_history, parentId),
+						selectedModelIds[0],
+						webFallback,
+						signal
+					);
 		} catch (e) {
 			if (signal.aborted) return { status: 'rejected' as const };
 			toast.warning(e instanceof Error ? e.message : $i18n.t('vault.failed'));
@@ -5811,8 +5855,11 @@
 		};
 	};
 
-	const getFeatures = () => {
+	const getFeatures = (allowWeb: boolean) => {
 		let features = {};
+		// Check again at dispatch, including resumed and queued messages. A restored
+		// toggle or a grant for guided queries cannot authorize a native tool call.
+		const web = allowWeb && webSearchActive && !guidedWeb && !needsWebSearchConfirmation();
 
 		if ($config?.features)
 			features = {
@@ -5840,7 +5887,8 @@
 						? codeInterpreterEnabled
 						: false,
 				esa: esaEnabled,
-				web_search: webSearchActive
+				web_search: web,
+				...(web && $config.features.tavily_fallback ? { tavily_fallback: true } : {})
 			};
 
 		if ($settings?.memory ?? $config?.features?.enable_memories ?? false) {
@@ -6054,7 +6102,7 @@
 				machine_id: machineEnabled && requestMachineId ? requestMachineId : null,
 				machine_cwd: !_chatId ? requestMachineCwd : undefined,
 				features: {
-					...getFeatures(),
+					...getFeatures(_chatId === $chatId && !webTurn.offline && !webTurn.sources),
 					...(webTurn.offline || webTurn.sources || guidedWeb
 						? {
 								web_search: false,
@@ -6323,6 +6371,7 @@
 			toast.error($i18n.t('Model not selected'));
 			return;
 		}
+		if (deferWebSearch(prompt, () => submitMessage(parentId, prompt))) return;
 		if ($mobile && document.activeElement instanceof HTMLElement) {
 			document.activeElement.blur();
 		}
@@ -6434,6 +6483,12 @@
 			}
 
 			const currentModels = atSelectedModel ? [atSelectedModel.id] : selectedModels;
+			if (!currentModels.length || currentModels.includes('')) {
+				toast.error($i18n.t('Model not selected'));
+				return;
+			}
+			if (deferWebSearch(userMessage.content, () => regenerateResponse(message, suggestionPrompt)))
+				return;
 			const options = {
 				...(suggestionPrompt
 					? {
@@ -6463,11 +6518,27 @@
 		if (history.messages[message.id].done == true) {
 			const responseMessage = history.messages[message.id];
 			const previousModel = responseMessage?.selectedModelId ?? responseMessage.model;
-			const model =
-				($models ?? []).find((m) => m.id === previousModel) ??
-				(previousModel === 'Qwen3-32B' ? $models?.find((m) => m.id === visionModel) : undefined);
+			const nextModel = restoreChatModel(previousModel, $models ?? [], $config?.lan_chat_model);
+			const model = ($models ?? []).find((m) => m.id === nextModel);
 
 			if (model) {
+				const question = history.messages[message.parentId]?.content;
+				const offline = typeof question !== 'string' || !!offlineIntent(question);
+				if (deferWebSearch(question, () => continueResponse(message))) return;
+				if (nextModel !== previousModel) {
+					// Appending to the historical assistant message would misattribute the
+					// continuation. Start a separate turn and leave the draft untouched.
+					if (
+						history.currentId !== message.id ||
+						atSelectedModel ||
+						!equal(selectedModels, [nextModel])
+					) {
+						toast.error($i18n.t('Model not selected'));
+						return;
+					}
+					await submitPrompt($i18n.t('Continue Response'), [], null, offline);
+					return;
+				}
 				delete getMessageStream(_chatId, responseMessage.id).sequence;
 				responseMessage.done = false;
 				responseMessage.meta = { ...responseMessage.meta, styling: !!writingId && !isShared };
@@ -6480,7 +6551,7 @@
 					history,
 					responseMessage.id,
 					_chatId,
-					{ continueResponse: true }
+					{ continueResponse: true, webTurn: { offline } }
 				);
 			} else {
 				toast.error($i18n.t('Model not found'));
@@ -6895,12 +6966,12 @@
 	let showDeleteConfirm = false;
 
 	const confirmWebSearch = async () => {
-		const userPrompt = pendingWebSearchPrompt;
-		pendingWebSearchPrompt = null;
-		webSearchConfirmed = true;
+		const resume = pendingWebSearchAction;
+		pendingWebSearchAction = null;
+		manualWebApproval = approvalKey();
 
-		if (userPrompt !== null) {
-			await submitHandler(userPrompt);
+		if (resume) {
+			await resume();
 		} else {
 			webSearchEnabled = true;
 		}
@@ -7131,7 +7202,7 @@
 		data-testid="ordinary-web-progress"
 		class="fixed left-1/2 top-16 -translate-x-1/2 z-40 rounded-xl shadow bg-white dark:bg-base-900 p-3 max-w-[95vw] flex items-center gap-3 text-sm"
 	>
-		<span role="status">{webProgress}</span>
+		<span role="status" class="min-w-0 break-words">{webProgress}</span>
 		<button
 			class="shrink-0 rounded-lg border px-2 py-1"
 			on:click={() => webController?.abort()}>{$i18n.t('Cancel')}</button
@@ -7141,17 +7212,17 @@
 <WebSearchConfirmDialog
 	bind:show={showWebSearchConfirm}
 	title={$i18n.t('Use Web Search?')}
-	message={($config?.features?.web_search_confirmation_content ?? '').trim() !== ''
-		? ($config?.features?.web_search_confirmation_content ?? '')
-		: $i18n.t('Your query will be sent to the configured web search provider.')}
+	message={(($config?.features?.web_search_confirmation_content ?? '').trim() ||
+		$i18n.t('Your query will be sent to the configured web search provider.')) +
+		($config?.features?.tavily_fallback ? ' ' + $i18n.t('vault.searchProviders') : '')}
 	confirmLabel={$i18n.t('Continue')}
 	cancelLabel={$i18n.t('Cancel')}
 	on:confirm={confirmWebSearch}
 	on:cancel={() => {
-		if (pendingWebSearchPrompt === null) {
+		if (!pendingWebSearchAction) {
 			webSearchEnabled = false;
 		}
-		pendingWebSearchPrompt = null;
+		pendingWebSearchAction = null;
 	}}
 />
 

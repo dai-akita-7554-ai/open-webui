@@ -594,6 +594,7 @@ type Document = {
 };
 
 type Config = {
+	lan_chat_model?: import('$lib/utils/lanModels').ChatProfile;
 	onboarding?: boolean;
 	file?: {
 		max_size?: number | null;
@@ -638,6 +639,7 @@ type Config = {
 		enable_login_form: boolean;
 		enable_web_search?: boolean;
 		guided_web_search?: boolean;
+		tavily_fallback?: boolean;
 		enable_web_search_confirmation?: boolean;
 		web_search_confirmation_content?: string;
 		enable_google_drive_integration: boolean;

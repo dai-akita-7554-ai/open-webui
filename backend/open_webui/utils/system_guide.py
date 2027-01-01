@@ -8,7 +8,8 @@ from open_webui.config import ENABLE_ADMIN_CHAT_ACCESS, ENABLE_ADMIN_EXPORT
 from open_webui.esa import search as esa_search, store as esa_store
 from open_webui.models.config import Config
 from open_webui.models.vault_limits import vault_limits
-from open_webui.utils import doi_providers, guide_privacy, local_images
+from open_webui.utils import doi_providers, guide_privacy, lan_search, local_images
+from open_webui.utils.lan_models import MAIN_MODEL
 from open_webui.utils.access_control import get_permissions
 from open_webui.utils.guide_manual import MANUAL, RESEARCH_CONSENT, WEB_OFFER_GUIDANCE, WEB_RESEARCH_GUIDANCE
 from open_webui.utils.misc import (
@@ -269,6 +270,12 @@ async def articles(user, topics):
     web = bool(cfg['web.search.enable'] and allowed('features', 'web_search'))
     search = web and (not vault or cfg['web.search.engine'] == 'duckduckgo')
     guided = search and cfg['web.search.engine'] == 'duckduckgo'
+    combined = guided and lan_search.configured()
+    provider_notice = (
+        '検索中は検索先と検索語を表示します。まずTavilyで検索し、利用できない場合や有効な結果がない場合は'
+        '同じ検索語をDuckDuckGoに送ります。送信先の変更前に保存したスレッドの自動許可は引き継ぎません。'
+        if combined else ''
+    )
     files = allowed('chat', 'file_upload')
     installed = local_images.available_to(user) if 'local_image' in topics else []
     features = {
@@ -366,7 +373,10 @@ async def articles(user, topics):
             if cfg['rag.file.allowed_extensions']
             else '拡張子の許可リストは未設定です。処理できる形式は抽出機能とモデルにも依存します。'
         ),
-        web_offer=WEB_OFFER_GUIDANCE if guided else '',
+        main_model=MAIN_MODEL,
+        chat_model=f'このサーバーの主モデルは {MAIN_MODEL} です。'
+        '過去の回答には当時のモデル名が残ります。旧モデルの会話を続けるときや再生成では、利用できる現在の主モデルを使います。',
+        web_offer=WEB_OFFER_GUIDANCE + provider_notice if guided else '',
         pdf_web='原著の取得を頼むと、Web検索がオフでも検索するか確認します。' + RESEARCH_CONSENT
         if guided
         else '',
@@ -374,6 +384,7 @@ async def articles(user, topics):
             materials='添付資料や参照URL' if files else '参照URL',
             consent=RESEARCH_CONSENT + ('' if files else 'ファイルを添付する権限はありません。'),
             services=doi_services,
+            providers='Tavily（利用できない場合や有効な結果がない場合はDuckDuckGo）' if combined else 'DuckDuckGo',
         ) if guided else ' 現在の検索設定ではDOIからの文献取得は利用できません。',
         web_search='入力欄の地球アイコンで「Web検索」をオンにし、質問を送ります。'
         f"初回を含め最大{values.get('webRounds', 10)}回まで検索します。"
@@ -385,7 +396,7 @@ async def articles(user, topics):
         if search
         else '現在の構成では暗号化チャットのWeb検索は使用できません。',
         confirmation='通常の検索前の確認が有効です。'
-        if cfg['web.search.confirmation.enable']
+        if cfg['web.search.confirmation.enable'] or combined
         else '通常の検索前の確認は無効です。',
         availability='利用できる追加機能は'
         + ('、'.join(names[k] for k, v in features.items() if v) or 'ありません')
@@ -401,7 +412,7 @@ async def articles(user, topics):
         else:
             access += '管理者向けの一括出力は無効です。'
         if search:
-            external = 'Web検索を実行すると検索語が外部サービスに送信されます。'
+            external = 'Web検索を実行すると検索語が外部サービスに送信されます。' + provider_notice
             if not vault:
                 external += values['confirmation']
             if guided:

@@ -105,7 +105,7 @@
 	import ImageTokenTip from './ImageTokenTip.svelte';
 	import ImagePicker from './ImagePicker.svelte';
 	import LocalImageButton from './LocalImageButton.svelte';
-	import { checkImage, inlineImage, maxImages, visionModel } from '$lib/utils/lanVision';
+	import { checkImage, inlineImage, maxImages } from '$lib/utils/lanVision';
 	import ModelSelector from './ModelSelector.svelte';
 	import ModelControls from './MessageInput/ModelControls.svelte';
 
@@ -860,6 +860,8 @@
 
 	let visionCapableModels = [];
 	$: visionCapableModels = getCapableModelIds(selectedModelIds, 'vision', modelCapabilitiesById);
+	$: localVision = !!$config?.lan_chat_model?.vision &&
+		visionCapableModels.includes($config.lan_chat_model.id);
 
 	const isNativeMedia = (contentType: string) => {
 		const capability = getMediaCapability(contentType);
@@ -1237,7 +1239,7 @@
 		}
 
 		const localImage = !filesystemUploadMachine && !process &&
-			selectedModelIds.includes(visionModel) && isRasterImageContentType(file.type);
+			localVision && isRasterImageContentType(file.type);
 		if (localImage) {
 			if (files.filter(isAttachedImage).length >= maxImages) {
 				toast.error($i18n.t('vision.count', { count: maxImages }));
@@ -1395,7 +1397,7 @@
 	};
 
 	const inputFilesHandler = async (inputFiles) => {
-		if (selectedModelIds.includes(visionModel)) {
+		if (localVision) {
 			try {
 				inputFiles = await Promise.all(Array.from(inputFiles as File[]).map(normalizeImageFile));
 				const images = inputFiles.filter((file: File) => isRasterImageContentType(file.type));
@@ -1497,7 +1499,7 @@
 					return;
 				}
 
-				if (selectedModelIds.includes(visionModel) && (!$temporary || !getFilesystemUploadMachine())) {
+				if (localVision && (!$temporary || !getFilesystemUploadMachine())) {
 					await uploadFileHandler(imageFile, false);
 					return;
 				}
@@ -1507,7 +1509,7 @@
 					let imageUrl = event.target.result;
 
 					// Compress the image if settings or config require it
-					if (!selectedModelIds.includes(visionModel))
+					if (!localVision)
 						imageUrl = await compressImageHandler(imageUrl, $settings, $config);
 
 					if ($temporary) {
@@ -2403,14 +2405,14 @@
 								</div>
 							{/if}
 
-							{#if selectedModelIds.includes(visionModel)}
+							{#if localVision}
 								{#key chatId + '/' + history?.currentId}
 									<ImageTokenTip newChat={!hasChatContent} count={files.filter(isAttachedImage).length} />
 								{/key}
 							{/if}
 							{#if files.length > 0}
 								<div
-									class="mx-2 mt-2 pb-1 flex items-center gap-1.5 {files.length > 4 && selectedModelIds.includes(visionModel) ? 'overflow-x-auto px-1 pt-1 [&>*]:shrink-0' : 'flex-wrap'}"
+									class="mx-2 mt-2 pb-1 flex items-center gap-1.5 {files.length > 4 && localVision ? 'overflow-x-auto px-1 pt-1 [&>*]:shrink-0' : 'flex-wrap'}"
 									dir={$settings?.chatDirection ?? 'auto'}
 								>
 									{#each files as file, fileIdx}
@@ -2423,7 +2425,7 @@
 												<div class="relative flex items-center">
 													<Image
 														src={fileUrl}
-														ocrProof={selectedModelIds.includes(visionModel) ? '' : null}
+														ocrProof={localVision ? '' : null}
 														alt=""
 														imageClassName="h-14 w-20 rounded-xl object-contain border border-base-200 dark:border-base-700"
 														mask={file.file?.meta?.data?.mask
@@ -2873,7 +2875,7 @@
 											{/if}
 										</svelte:fragment>
 									</InputMenu>
-									{#if fileUploadEnabled && visionCapableModels.includes(visionModel)}
+									{#if fileUploadEnabled && localVision}
 										<ImagePicker pick={(list) => inputFilesHandler(Array.from(list))} />
 									{/if}
 									{#if openLocalImage}
@@ -3166,7 +3168,7 @@
 											<WritingControls {...writing} context={{owner: $_user.id, model: selectedModelIds.length === 1 ? selectedModelIds[0] : ''}} />
 										{/key}
 									{/if}
-									{#if $models !== null && !($models.length === 1 && $models[0].id === visionModel)}
+									{#if $models !== null && !($models.length === 1 && localVision)}
 										<div class="flex min-w-0 max-w-[10rem] items-center sm:max-w-[13rem]">
 											<ModelSelector
 												bind:this={modelSelector}

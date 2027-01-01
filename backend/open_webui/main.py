@@ -273,6 +273,7 @@ from open_webui.utils.headers import get_headers_and_cookies
 from open_webui.utils.images.connections import migrate_legacy_image_config
 from open_webui.utils.json_codec import JSONCodec
 from open_webui.utils.json_response import apply_jiter_request_json
+from open_webui.utils.lan_models import chat_profile
 from open_webui.utils.logger import start_logger
 from open_webui.utils.middleware import (
     background_tasks_handler,
@@ -2652,7 +2653,11 @@ async def get_app_config(request: Request):
                     ),
                     'enable_web_search': config.get('web.search.enable'),
                     'guided_web_search': config.get('web.search.engine') == 'duckduckgo',
-                    'enable_web_search_confirmation': config.get('web.search.confirmation.enable'),
+                    'tavily_fallback': config.get('web.search.engine') == 'duckduckgo'
+                    and bool(os.getenv('LAN_CHAT_TAVILY_KEY_FILE')),
+                    'enable_web_search_confirmation': config.get('web.search.confirmation.enable') or (
+                        config.get('web.search.engine') == 'duckduckgo' and bool(os.getenv('LAN_CHAT_TAVILY_KEY_FILE'))
+                    ),
                     'web_search_confirmation_content': config.get('web.search.confirmation.content'),
                     'enable_code_execution': config.get('code_execution.enable'),
                     'enable_code_interpreter': config.get('code_interpreter.enable'),
@@ -2691,6 +2696,7 @@ async def get_app_config(request: Request):
         **(
             {
                 # Availability is checked by the client, against the model list it loads.
+                'lan_chat_model': chat_profile(),
                 'default_models': ','.join(group_defaults) if group_defaults else config.get('ui.default_models'),
                 'fallback_default_models': config.get('ui.default_models'),
                 'default_pinned_models': config.get('ui.default_pinned_models'),

@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { getContext, onDestroy } from 'svelte';
 	import { toast } from 'svelte-sonner';
-	import { vaultRequest } from '$lib/apis/vault';
+	import { searchRound, vaultRequest } from '$lib/apis/vault';
 	import type { Limits } from '$lib/encryption/limits';
 	import { researchWeb, type ResearchInput, type RoundResult } from '$lib/encryption/research';
 	import { searchIntent, type Choice } from '$lib/encryption/webAdvice';
@@ -95,6 +95,12 @@
 				{ proof, model, operation, text, document: !!input?.documents.length },
 				signal
 			);
+		let label = '';
+		const show = (text: string) => {
+			if (signal.aborted) return;
+			if (onProgress) onProgress(text);
+			else stage = text;
+		};
 		try {
 			return await researchWeb({
 				input,
@@ -113,14 +119,24 @@
 				ask: (terms, round, material, selectSubset) =>
 					consent.ask(terms, round, !once && !material, material, signal, selectSubset),
 				remember: onRemember,
-				search: (request, abort) =>
-					proof
-						? vaultRequest<RoundResult>('web', 'POST', { proof, ...request }, abort)
-						: vaultRequest<RoundResult>('standard-web', 'POST', request, abort),
+				search: (request, abort) => {
+					const attempted = new Set<string>();
+					return searchRound<RoundResult>(
+						proof ? 'web' : 'standard-web',
+						proof ? { proof, ...request } : request,
+						abort,
+						(provider, query) => {
+							const fallback = provider === 'DuckDuckGo' && attempted.has(query);
+							attempted.add(query);
+							const route = fallback ? 'Tavily → DuckDuckGo' : provider;
+							const term = Array.from(query).slice(0, 60).join('');
+							show(label + ' · ' + route + '「' + term + (term === query ? '' : '…') + '」');
+						}
+					);
+				},
 				progress: (key, round, count, part, parts) => {
-					const label = $i18n.t('vault.' + key, { round, count, part, parts });
-					if (onProgress) onProgress(label);
-					else stage = label;
+					label = $i18n.t('vault.' + key, { round, count, part, parts });
+					show(label);
 				},
 				warn: (key) => toast.warning($i18n.t('vault.' + key)),
 				message: (key) => $i18n.t('vault.' + key)
@@ -140,6 +156,9 @@
 >
 	<h2 class="font-semibold text-lg">{$i18n.t('webOffer.title')}</h2>
 	<p class="text-sm mt-3">{$i18n.t('webOffer.detail')}</p>
+	{#if $config?.features?.tavily_fallback}
+		<p class="text-sm mt-2">{$i18n.t('vault.searchProviders')}</p>
+	{/if}
 	{#if $config?.features?.enable_web_search_confirmation && $config.features.web_search_confirmation_content}
 		<p class="text-sm mt-2">{$config.features.web_search_confirmation_content}</p>
 	{/if}
@@ -158,7 +177,7 @@
 <WebConsent bind:this={consent} />
 {#if stage}<p
 		role="status"
-		class="fixed left-1/2 top-16 -translate-x-1/2 z-40 rounded-xl shadow bg-white dark:bg-base-900 px-4 py-2 text-sm"
+		class="fixed left-1/2 top-16 -translate-x-1/2 z-40 w-max max-w-[92vw] break-words rounded-xl shadow bg-white dark:bg-base-900 px-4 py-2 text-sm"
 	>
 		{stage}
 	</p>{/if}

@@ -2,7 +2,7 @@
 
 import json
 
-from open_webui.bbs import minds
+from open_webui.bbs import markers, minds
 
 CONTEXT = 24576
 _MARGIN = 32
@@ -50,9 +50,7 @@ async def fit(messages, max_tokens, count):
     if '資料' in view:
         for general, personal in ((240, 600), (96, 320), (48, 144), (18, 48)):
             _shorten(view, general, personal)
-            # Match the escaping in minds._messages, including untrusted template delimiters.
-            content = json.dumps(view, ensure_ascii=False, separators=(',', ':')).replace('<', r'\u003c')
-            candidate = [system, dict(user, content=content)]
+            candidate = [system, dict(user, content=markers.prompt_data(view))]
             if await fits(candidate):
                 return candidate
     raise ValueError('BBS context exceeds the model limit')

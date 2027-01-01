@@ -38,6 +38,8 @@ from open_webui.utils.auth import get_admin_user, get_human_user
 from open_webui.utils.chat import dispatch_chat_completion
 from open_webui.utils.answer_queue import answering
 from open_webui.utils import doi_providers, doi_research, local_images, local_service, system_guide, web_advice
+from open_webui.utils import lan_search
+from open_webui.utils.lan_models import NANO_MODEL
 from open_webui.utils.local_model import complete, local_target, measure_context
 from open_webui.utils.models import check_model_access, get_all_models
 from open_webui.utils.request_lifetime import while_connected
@@ -769,6 +771,7 @@ class PublicSearch(BaseModel):
     expand: bool = Field(default=True, deprecated=True)
     queries: list[str]
     remaining_ms: int | None = Field(default=None, gt=0)
+    stream: bool = False
     visited: list[str] = Field(default_factory=list)
 
     @field_validator('dois')
@@ -838,11 +841,60 @@ async def approved_search(form, user, request=None):
         raise HTTPException(422, 'Check search limits')
     if count and config.get('web.search.engine') != 'duckduckgo':
         raise HTTPException(409, 'Configure DuckDuckGo for encrypted search.')
+    streaming = form.stream and form.remaining_ms is not None
+    if lan_search.configured():
+        # Old open tabs have no provider disclosure and may still remember a DDG-only grant.
+        config = {**config, 'lan_chat_search': streaming, 'web.search.ddgs_backend': 'duckduckgo'}
+    if streaming:
+        # Authenticate and validate the entire round before opening the response.
+        return SearchStream(
+            _search_stream(form, config, limits),
+            media_type='application/x-ndjson',
+            headers={'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no'},
+        )
+    return await _search_round(form, config, limits, request.is_disconnected if request else None)
+
+
+class SearchStream(StreamingResponse):
+    async def stream_response(self, send):
+        try:
+            await super().stream_response(send)
+        finally:
+            # Disconnects can interrupt send() while the async generator is at yield.
+            await self.body_iterator.aclose()
+
+
+async def _search_stream(form, config, limits):
+    events = asyncio.Queue()
+
+    def progress(provider, query):
+        events.put_nowait({'provider': provider, 'query': query})
+
+    async def run():
+        try:
+            result = await _search_round(form, config, limits, None, progress)
+            events.put_nowait({'result': result})
+        except Exception:
+            events.put_nowait({'error': True})
+
+    task = asyncio.create_task(run())
+    try:
+        while True:
+            event = await events.get()
+            yield json.dumps(event, ensure_ascii=False) + '\n'
+            if 'provider' not in event:
+                return
+    finally:
+        # StreamingResponse owns the disconnect listener. Reap all child searches.
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+async def _search_round(form, config, limits, disconnected, progress=None):
     prior = {page_key(url) for url in form.visited}
-    state = WebRound(visited=prior.copy())
+    state = WebRound(visited=prior.copy(), progress=progress)
     seconds = min(limits.webTotal, form.remaining_ms / 1000) if form.remaining_ms else limits.webTotal
     expired = False
-    disconnected = request.is_disconnected if request else None
     try:
         async with asyncio.timeout(seconds):
             if form.dois:
@@ -1100,10 +1152,15 @@ async def run_inference(request, form, user, messages):
         request.state.local_web_plan = True
         if form.purpose == 'web_advice':
             messages.insert(0, {'role': 'system', 'content': web_advice.ADVICE})
-        if (model.get('openai') or {}).get('owned_by') == 'llamacpp' or model.get('provider') == 'llama.cpp':
+            # Include Nano's reasoning in the budget, only for the YES/NO request.
+            options = {'chat_template_kwargs': {'enable_thinking': False}, 'temperature': 0, 'max_tokens': 12}
+            if form.model == NANO_MODEL:
+                options['chat_template_kwargs']['reasoning_effort'] = 'low'
+                options['max_tokens'] = 128
+        elif form.model == NANO_MODEL:
+            options = {'chat_template_kwargs': {'enable_thinking': False, 'reasoning_effort': 'low'}, 'temperature': 0}
+        elif (model.get('openai') or {}).get('owned_by') == 'llamacpp' or model.get('provider') == 'llama.cpp':
             options = {'chat_template_kwargs': {'enable_thinking': False}, 'temperature': 0}
-    if form.purpose == 'web_advice':
-        options.update(chat_template_kwargs={'enable_thinking': False}, temperature=0, max_tokens=12)
     try:
         answer_id = str(form.answer_id or uuid4()) if form.purpose == 'answer' else None
         with answering(answer_id):
@@ -1122,11 +1179,13 @@ async def run_inference(request, form, user, messages):
             if planning or not form.stream or result.status_code >= 400:
                 raise ValueError()
             return answer_stream(result)
-        content = result['choices'][0]['message']['content']
+        choice = result['choices'][0]
+        content = choice['message']['content']
         if not isinstance(content, str):
             raise ValueError()
         if form.purpose == 'web_advice':
-            return {'recommend': content.strip().upper() == 'YES'}
+            complete = choice.get('finish_reason', 'stop') == 'stop'
+            return {'recommend': complete and content.strip().upper() == 'YES'}
         return {'content': content}
     except Exception:
         raise HTTPException(502, 'Inference failed. Check model access and availability.') from None

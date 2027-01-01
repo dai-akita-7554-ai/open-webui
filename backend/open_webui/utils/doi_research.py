@@ -219,7 +219,7 @@ async def _retry(article, query, config):
         return
     if article.best['access'] == 'manuscript' or not article.budget:
         return
-    search = vault_web.WebRound(visited=article.state.visited.copy())
+    search = vault_web.WebRound(visited=article.state.visited.copy(), progress=article.state.progress)
     results = await vault_web.search_queries([query], config, article.limits, search)
     article.state.failed |= search.failed
     # Secondary links from search may be accepted versions. Never use snippets.

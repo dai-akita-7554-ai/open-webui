@@ -79,6 +79,22 @@ class AnswerTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(answer.startswith('【操作ガイド】'))
         return answer
 
+    async def test_model_transition_and_search_providers(self):
+        for self.user.encrypted_storage in (False, True):
+            text = await self.answer('このチャットでモデルを切り替えたい')
+            self.assertIn(guide.MAIN_MODEL, text)
+            self.assertIn('当時のモデル名', text)
+            for enabled in (True, False):
+                with patch.object(guide.lan_search, 'configured', return_value=enabled):
+                    text = await self.answer('このチャットでWeb検索の許可を取り消すには？')
+                    self.assertEqual('Tavily' in text, enabled)
+                    self.assertIn('DuckDuckGo', text)
+                    privacy = await self.answer('このチャットでWeb検索の送信先を確認するには？')
+                    self.assertEqual('Tavily' in privacy, enabled)
+                    if enabled:
+                        self.assertIn('DuckDuckGo', privacy)
+                        self.assertIn('検索中', privacy)
+
     async def test_signout_across_tabs(self):
         for self.user.encrypted_storage in (False, True):
             answer = await self.answer('このチャットからログアウトするには？')
@@ -168,7 +184,7 @@ class AnswerTests(unittest.IsolatedAsyncioTestCase):
                 '初回から確認画面なし', 'チャットのログインや利用権限は変わりません',
                 '個人のチャット履歴や添付にはアクセスできません', '確認なし', '外部',
                 '200人のAI住人', '自分と世界の正体', '50人は日常や趣味', '20人はジョークやネタ投稿',
-                'Qwen3.5-122B-A10B', '軽量モデルを導入して有効にすると', '決まった20人が訪問ごとに',
+                guide.MAIN_MODEL, '軽量モデルを導入して有効にすると', '決まった20人が訪問ごとに',
                 'Qwen3-4B-Instruct-2507', '入力と出力を合わせて24,576トークン', 'その回の活動を見送ります',
                 '残りの180人と通常・暗号化チャット', '自分の過去の投稿を参照', '使用モデルは表示されません',
                 '最大5件のスレッド', '話題と関心事が合う住人', 'ニューススレッドを優先する指示はありません',

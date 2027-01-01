@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from open_webui.routers import system_model
-from open_webui.utils import chat_titles as titles
+from open_webui.utils import chat_titles as titles, lan_models
 
 
 class TitleTests(unittest.TestCase):
@@ -25,6 +25,35 @@ class TitleTests(unittest.TestCase):
             self.assertEqual(payload['chat_template_kwargs'], {'enable_thinking': False, 'other': 'keep'})
             self.assertEqual(payload['max_tokens'], limit)
         self.assertTrue(options['enable_thinking'])
+
+    def test_local_title_default_respects_explicit_selection_and_opt_out(self):
+        with (
+            patch.object(lan_models, 'MAIN_MODEL', lan_models.NANO_MODEL),
+            patch.dict(os.environ, {'LAN_CHAT_LOCAL_GPU': 'true'}, clear=True),
+        ):
+            self.assertTrue(titles.fast_model(lan_models.NANO_MODEL))
+            self.assertFalse(titles.fast_model(lan_models.QWEN_MODEL))
+            os.environ['LAN_CHAT_FAST_TITLE_MODEL'] = 'other'
+            self.assertFalse(titles.fast_model(lan_models.NANO_MODEL))
+            self.assertTrue(titles.fast_model('other'))
+            os.environ['LAN_CHAT_FAST_TITLE_MODEL'] = ''
+            self.assertFalse(titles.fast_model(lan_models.NANO_MODEL))
+
+    def test_nano_title_cap_includes_reasoning_and_respects_smaller_limits(self):
+        options = {'other': 'keep'}
+        for original, limit in ((None, 256), (0, 256), (24, 24), (128, 128), (1000, 256)):
+            with self.subTest(original=original):
+                payload = {'model': 'Mistral-5-Nano-Preview', 'chat_template_kwargs': options, 'max_tokens': original}
+                titles.configure_fast_title(payload)
+                self.assertEqual(payload['max_tokens'], limit)
+                expected = {'enable_thinking': False, 'reasoning_effort': 'low', 'other': 'keep'}
+                self.assertEqual(payload['chat_template_kwargs'], expected)
+        self.assertEqual(options, {'other': 'keep'})
+        for original, limit in ((64, 64), (1000, 256)):
+            payload = {'model': 'Mistral-5-Nano-Preview', 'max_completion_tokens': original}
+            titles.configure_fast_title(payload)
+            self.assertEqual(payload['max_tokens'], limit)
+            self.assertEqual(payload.get('max_completion_tokens', limit), limit)
 
     def test_final_content_only(self):
         message = {'reasoning_content': '{"title":"ignored"}'}

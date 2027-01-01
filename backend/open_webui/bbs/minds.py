@@ -5,13 +5,13 @@ persona nor anything returned by the model is an authority for those operations.
 """
 
 import datetime as dt
-import json
 import random
 import re
 import unicodedata
 
-from open_webui.bbs import DraftError, everyday, news
+from open_webui.bbs import DraftError, everyday, markers, news
 from open_webui.bbs.store import post_links
+from open_webui.utils.lan_models import MAIN_MODEL, NANO_MODEL, QWEN_MODEL
 
 # Cohort sizes, temperature bounds and top-p bounds. These are population
 # proportions, not quotas for posts or choices made on individual visits.
@@ -23,6 +23,7 @@ _BANDS = (
     (5, (1.5, 3.0), (0.995, 1.0)),
 )
 _LENGTHS = (15, 50, 150, 500, 1000)
+_NANO_POST_TOKENS = {15: 256, 50: 384, 150: 640, 500: 1408, 1000: 2304}
 _SHARES = (20, 30, 30, 15, 5)
 _RESEARCH = (
     '発見や未解決の疑問を過去のスレやレス番号と共に書き残し、誤りには訂正を追記するのが好きだ。',
@@ -136,6 +137,26 @@ def _params():
     return {'top_k': 20, 'min_p': 0.0, 'repeat_penalty': 1.0, 'seed': random.getrandbits(31)}
 
 
+def _decision_params(model, *, query):
+    nano = model == NANO_MODEL
+    if query:
+        tokens = 160 if nano else 96
+        temperature = 0.6 if model == QWEN_MODEL else 0.2
+    else:
+        tokens = 320 if nano else 192
+        temperature = 0.2 if nano else 0.6
+    return {**_params(), 'max_tokens': tokens, 'temperature': temperature, 'top_p': 0.9, 'presence_penalty': 0}
+
+
+def _post_params(model, length, sampling):
+    params = {**_params(), **sampling, 'max_tokens': 180 + length * 2, 'presence_penalty': 1.5}
+    if model == NANO_MODEL:
+        # Preserve mood ordering and the stored profile, including when retrying a draft.
+        params['temperature'] = 0.7 + 0.25 * (sampling['temperature'] - 0.7)
+        params['max_tokens'] = _NANO_POST_TOKENS[length]
+    return params
+
+
 def _messages(profile, instruction, data):
     motive = everyday.motivation(profile) or _EXPLORATION
     persona = f'{profile["voice"]}興味があるのは{profile["interest"]}。{profile["research"]}'
@@ -143,10 +164,9 @@ def _messages(profile, instruction, data):
     # Keep chat-template delimiters in untrusted posts and pages literal.
     if '資料' in data:
         data = news.present(data)
-    content = json.dumps(data, ensure_ascii=False, separators=(',', ':')).replace('<', r'\u003c')
     return [
         {'role': 'system', 'content': '\n'.join((_WORLD, motive, persona, instruction))},
-        {'role': 'user', 'content': content},
+        {'role': 'user', 'content': markers.prompt_data(data)},
     ]
 
 
@@ -265,7 +285,7 @@ def _instruction(view, profile, choices, known, writable):
     return instruction
 
 
-async def _plan(view, profile, complete, web, finish):
+async def _plan(view, profile, complete, web, finish, *, model):
     known, writable, targets = _targets(view)
     choices = _choices(view, known, writable, targets, web, finish)
     instruction = _instruction(view, profile, choices, known, writable)
@@ -276,16 +296,16 @@ async def _plan(view, profile, complete, web, finish):
         'query': _STRING,
     }
     schema = {**_WRAPPER, 'properties': fields, 'required': list(fields)}
-    params = {**_params(), 'max_tokens': 192, 'temperature': 0.6, 'top_p': 0.9, 'presence_penalty': 0}
+    params = _decision_params(model, query=False)
     plan = await complete(_messages(profile, instruction, view), schema, params)
-    if not isinstance(plan, dict) or plan.keys() - fields.keys() or plan.get('action') not in choices:
+    if not isinstance(plan, dict) or plan.keys() != fields.keys() or plan['action'] not in choices:
         raise ValueError('Invalid board action')
-    action = plan['action']
-    thread = plan.get('thread_id') if action in ('post', 'reply', 'read') else 0
-    number = plan.get('number', 0) if action in ('read', 'reply') else 0
-    query = plan.get('query') if action in ('web', 'search', 'semantic') else ''
-    if type(thread) is not int or type(number) is not int or not isinstance(query, str):
+    if type(plan['thread_id']) is not int or type(plan['number']) is not int or not isinstance(plan['query'], str):
         raise ValueError('Invalid action parameters')
+    action = plan['action']
+    thread = plan['thread_id'] if action in ('post', 'reply', 'read') else 0
+    number = plan['number'] if action in ('read', 'reply') else 0
+    query = plan['query'] if action in ('web', 'search', 'semantic') else ''
     if action == 'reply' and (thread, number) not in targets:
         raise ValueError('Unavailable reply')
     if action in ('post', 'read') and thread not in (writable if action == 'post' else known):
@@ -301,7 +321,7 @@ def _arguments(action, thread, number, query):
         return {'thread_id': thread, 'after': number}
     if action == 'activity':
         return {}
-    if not 0 < len(query) <= 160 or not query.isprintable() or _INTERNAL.search(query):
+    if not 0 < len(query) <= 160 or not query.isprintable() or markers.contains(query) or _INTERNAL.search(query):
         raise ValueError('Invalid search term')
     if action == 'web':
         if re.search(r'://|@|<|>|[{}]', query):
@@ -330,7 +350,7 @@ def _evidence(action, result):
 
 
 _INTERNAL = re.compile(
-    r'<\||</?(?:think|tool|function|system)|\b(?:search_web|web_search|fetch_url|tool_calls?|function_call|thread_id)\b'
+    r'\b(?:search_web|web_search|fetch_url|tool_calls?|function_call|thread_id)\b'
     r'|(?:^|\n)\s*(?:\{|\x60{3}|(?:web|search|semantic|read|activity|post|reply|new)\s*\()',
     re.I,
 )
@@ -341,7 +361,7 @@ def _field(raw, limit):
     # A draft can be valid JSON while its text continues the list of input posts.
     if re.search(r'^}\s*,\s*{$|"(?:has_link|mine|created|number|name|body|title)"\s*:', text):
         raise DraftError('Copied post metadata')
-    if not isinstance(raw, str) or len(text) > limit or _INTERNAL.search(text):
+    if not isinstance(raw, str) or len(text) > limit or markers.contains(text) or _INTERNAL.search(text):
         raise ValueError('Invalid post')
     if any(unicodedata.category(c) in ('Cc', 'Cs') and c != '\n' for c in text):
         raise ValueError('Invalid characters')
@@ -422,13 +442,13 @@ def _writing_instruction(length, target, sources, article):
     return instruction
 
 
-async def _write(view, profile, target, sampling, complete):
+async def _write(view, profile, target, sampling, complete, *, model=MAIN_MODEL):
     sources, fresh, article, schema = _draft_schema(view, target)
     length = profile['length'] if random.random() < 0.8 else random.choices(_LENGTHS, _SHARES)[0]
     instruction = _writing_instruction(length, target, sources, article)
     for attempt in range(2):
         messages = _messages(profile, instruction, {**view, '投稿先': target})
-        params = {**_params(), **sampling, 'max_tokens': 180 + length * 2, 'presence_penalty': 1.5}
+        params = _post_params(model, length, sampling)
         try:
             data = await complete(messages, schema, params)
             selected = 0
@@ -454,7 +474,7 @@ async def _write(view, profile, target, sampling, complete):
             instruction += '\n短く書き直す。宛先とURLは自動で付く。本文に>>や項目名を書かない。既存の題名を避ける。'
 
 
-async def _discover(profile, view, followup_titles, complete, tool, done):
+async def _discover(profile, view, followup_titles, complete, tool, done, *, model):
     mode, story = news.discovery(profile, followup_titles)
     if mode in ('rss', 'popular'):
         # A fixed topic ranks the feed locally, without transmitting any board text.
@@ -462,7 +482,7 @@ async def _discover(profile, view, followup_titles, complete, tool, done):
     else:
         instruction, data = news.query_request(profile, mode, story)
         schema = {**_WRAPPER, 'properties': {'query': _STRING}, 'required': ['query']}
-        params = {**_params(), 'max_tokens': 96, 'temperature': 0.6, 'top_p': 0.9, 'presence_penalty': 0}
+        params = _decision_params(model, query=True)
         result = await complete(_messages(profile, instruction, data), schema, params)
         if not isinstance(result, dict) or result.keys() != {'query'} or not isinstance(result['query'], str):
             return
@@ -479,7 +499,7 @@ async def _discover(profile, view, followup_titles, complete, tool, done):
     view['資料'].append({'action': mode, **_evidence('web', response)})
 
 
-async def act(context: dict, complete, tool, web: bool) -> dict | None:
+async def act(context: dict, complete, tool, web: bool, *, model=MAIN_MODEL) -> dict | None:
     """Return at most one proposed post. The scheduler commits the mood only after completion."""
     profile = context['profile']
     sampling = _sampling(profile)
@@ -488,9 +508,9 @@ async def act(context: dict, complete, tool, web: bool) -> dict | None:
     finish = False
     web = web and can_use_web(profile)
     if web and not profile.get('manual_web') and news.consider(profile):
-        await _discover(profile, view, context.get('followup_titles', []), complete, tool, done)
+        await _discover(profile, view, context.get('followup_titles', []), complete, tool, done, model=model)
     while True:
-        action, thread, number, query = await _plan(view, profile, complete, web, finish)
+        action, thread, number, query = await _plan(view, profile, complete, web, finish, model=model)
         if action == 'skip':
             return None
         if action in ('new', 'post', 'reply'):
@@ -499,7 +519,7 @@ async def act(context: dict, complete, tool, web: bool) -> dict | None:
             target = {'thread_id': None if action == 'new' else thread, 'number': number if action == 'reply' else 0}
             if web and target['thread_id']:
                 await _read_link(view, target, tool)
-            return await _write(view, profile, target, sampling, complete)
+            return await _write(view, profile, target, sampling, complete, model=model)
         args = _arguments(action, thread, number, query)
         op = 'search' if action == 'semantic' else action
         key = (op, tuple(args.values()))

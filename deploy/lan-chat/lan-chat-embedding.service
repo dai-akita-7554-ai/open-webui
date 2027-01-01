@@ -1,0 +1,17 @@
+[Unit]
+Description=LAN Chat Qwen3 document embeddings
+
+[Service]
+WorkingDirectory=%h/lan-chat
+Environment=LD_LIBRARY_PATH=%h/lan-chat/engine/llama-b13802:%h/lan-chat/engine/cudart-llama-b13802-bin-ubuntu-cuda-12.8-x64
+ExecStart=%h/lan-chat/engine/llama-b13802/llama-server \
+  --model %h/lan-chat/Qwen3-Embedding-0.6B-f16.gguf --alias Qwen3-Embedding-0.6B \
+  --host 127.0.0.1 --port 18082 --embedding --pooling last --gpu-layers 99 --flash-attn on \
+  --parallel 1 --ctx-size 8192 --batch-size 8192 --ubatch-size 2048 --offline --no-webui --no-slots --log-disable
+UMask=0077
+LimitCORE=0
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

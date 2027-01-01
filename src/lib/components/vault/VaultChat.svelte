@@ -7,6 +7,7 @@
 	import ServerStatus from '../common/ServerStatus.svelte';
 	import { createEventDispatcher, getContext, onMount, onDestroy, tick } from 'svelte';
 	import { getModels } from '$lib/apis';
+	import { restoreChatModel } from '$lib/utils/lanModels';
 	import { captureSession, getAccessToken } from '$lib/stores/session';
 	import {
 		streamAnswer,
@@ -70,7 +71,7 @@
 	const i18n: any = getContext('i18n');
 	const dispatch = createEventDispatcher();
 	let entries: Entry[] = [];
-	let models: { id: string; name: string }[] = [];
+	let models: { id: string; name: string; owned_by?: string }[] = [];
 	let model = '';
 	let query = '';
 	let current: Entry;
@@ -247,6 +248,7 @@
 	}
 
 	function newChat() {
+		if (!model) model = models[0]?.id ?? '';
 		editing = editParent = undefined;
 		editText = renaming = newTitle = '';
 		toolsOpen = stopped = false;
@@ -335,7 +337,7 @@
 			}[] = await getModels(getAccessToken(), false, false, { machineId: null });
 			models = available.filter((m) => !m.pipe && !m.pipeline && m.owned_by !== 'router');
 			const preferred = $settings?.models?.[0];
-			model = models.find((m) => m.id === preferred)?.id ?? models[0]?.id ?? '';
+			model = restoreChatModel(preferred ?? '', models, $config?.lan_chat_model) || models[0]?.id || '';
 		});
 	});
 
@@ -356,7 +358,10 @@
 		selection = documentData.vaultDocuments ?? [];
 		web = {
 			enabled: documentData.vaultWeb?.enabled === true,
-			remember: documentData.vaultWeb?.remember === true
+			remember:
+				documentData.vaultWeb?.remember === true &&
+				!!documentData.vaultWeb?.tavily === !!$config?.features?.tavily_fallback,
+			tavily: !!$config?.features?.tavily_fallback
 		};
 		if (!active && id && documentData.chat.history.messages[id]) {
 			if (!branch(documentData.chat.history).some((m) => m.id === id))
@@ -364,8 +369,10 @@
 			focusId = id;
 			focusQuery = words;
 		}
-		const previous = active?.model ?? documentData.chat.models?.[0];
-		if (previous && models.some((m) => m.id === previous)) model = previous;
+		const saved = documentData.chat;
+		const previous = active?.model ?? saved.models?.[0] ??
+			saved.history.messages[saved.history.currentId ?? '']?.model;
+		if (previous) model = restoreChatModel(previous, models, $config?.lan_chat_model);
 		if (focusId) {
 			await tick();
 			messagesPane.querySelector('[data-found]')?.scrollIntoView({ block: 'center' });
@@ -527,7 +534,7 @@
 			choice === 'once',
 			web.remember,
 			() => {
-				web = { ...web, remember: true };
+				web = { ...web, remember: true, tavily: !!$config?.features?.tavily_fallback };
 			},
 			urls,
 			limits,
@@ -1646,7 +1653,9 @@
 				{$i18n.t('vault.working')}
 				{progress}
 			</p>
-		{:else if !model && !busy}<p class="text-sm">{$i18n.t('vault.noModel')}</p>{/if}
+		{:else if !model && !busy}
+			<p class="text-sm">{$i18n.t(models.length ? 'Select a model' : 'vault.noModel')}</p>
+		{/if}
 		<div
 			class="relative rounded-[1.65rem] border border-base-200 dark:border-base-700 bg-base-0 dark:bg-base-850 shadow-[0_4px_18px_rgba(0,0,0,0.065)] px-2 py-2"
 		>
@@ -1856,7 +1865,7 @@
 						<WritingControls context={{owner: session.owner, model, session}}
 							selected={documentData.chat.writingId ?? ''} choose={chooseWriting} disabled={busy} />
 					{/if}
-					{#if models.length > 1}
+					{#if models.length > 1 || (!model && models.length)}
 						<fieldset
 							class="ml-auto min-w-0 max-w-[10rem] sm:max-w-[13rem]"
 							disabled={busy}

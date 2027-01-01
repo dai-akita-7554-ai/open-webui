@@ -1,4 +1,5 @@
 import json
+from itertools import product
 from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, patch
@@ -9,6 +10,58 @@ from open_webui.utils import web_advice as policy
 
 
 class WebAdviceTests(IsolatedAsyncioTestCase):
+    async def test_advice_budget_and_incomplete_answers_on_both_routes(self):
+        question = '今週の公開予定を調べて'
+        message = {'role': 'user', 'content': question}
+        models = [('Mistral-5-Nano-Preview', 128), ('Qwen3.5-122B-A10B', 12), ('other', 12)]
+        cases = [
+            (' yes ', 'stop', True),
+            ('NO', 'stop', False),
+            ('YES', 'length', False),
+            ('YES', 'tool_calls', False),
+            ('YES and more', 'stop', False),
+            ('', 'stop', False),
+        ]
+        for (model, limit), encrypted, (content, finish, expected) in product(models, (True, False), cases):
+            state = SimpleNamespace(MODELS={model: {'id': model, 'provider': 'llama.cpp'}})
+            user = SimpleNamespace(id='test', role='user', encrypted_storage=encrypted)
+            request = SimpleNamespace(app=SimpleNamespace(state=state), state=SimpleNamespace())
+            choice = {'message': {'content': content, 'reasoning_content': 'YES'}, 'finish_reason': finish}
+            with (
+                self.subTest(model=model, encrypted=encrypted, content=content, finish=finish),
+                patch.object(vault, 'authorize') as authorize,
+                patch.object(vault, 'dispatch_chat_completion', return_value={'choices': [choice]}) as dispatch,
+            ):
+                plain = vault.StandardPlan(model=model, purpose='web_advice', prompt=question)
+                if encrypted:
+                    with self.assertRaises(HTTPException) as denied:
+                        await vault.standard_plan(request, plain, user)
+                    self.assertEqual(denied.exception.status_code, 403)
+                    dispatch.assert_not_awaited()
+                    form = vault.Inference(model=model, proof='a' * 64, purpose='web_advice', messages=[message])
+                    reply = await vault.infer(request, form, user, AsyncMock())
+                    authorize.assert_awaited_once()
+                else:
+                    reply = await vault.standard_plan(request, plain, user)
+                self.assertEqual(reply, {'recommend': expected})
+                dispatch.assert_awaited_once()
+                payload = dispatch.await_args.args[1]
+                options = {'enable_thinking': False}
+                if model == 'Mistral-5-Nano-Preview':
+                    options['reasoning_effort'] = 'low'
+                self.assertEqual(
+                    payload,
+                    {
+                        'model': model,
+                        'messages': [{'role': 'system', 'content': policy.ADVICE}, message],
+                        'stream': False,
+                        'temperature': 0,
+                        'max_tokens': limit,
+                        'chat_template_kwargs': options,
+                    },
+                )
+                self.assertTrue(dispatch.await_args.kwargs['bypass_system_prompt'])
+
     async def test_guided_research_closes_native_web_and_honors_revocation(self):
         from open_webui.utils import middleware
 

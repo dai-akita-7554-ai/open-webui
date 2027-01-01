@@ -3,6 +3,7 @@
 import json
 import os
 
+from open_webui.utils import lan_models
 from open_webui.utils.skills import replace_skill_mentions_with_labels
 
 FAST_TEMPLATE = """次の会話の内容を表す短い日本語のタイトルを付けてください。
@@ -14,15 +15,27 @@ FAST_TEMPLATE = """次の会話の内容を表す短い日本語のタイトル�
 
 
 def fast_model(model_id):
-    return bool(model_id) and model_id == os.environ.get('LAN_CHAT_FAST_TITLE_MODEL')
+    default = lan_models.MAIN_MODEL if os.environ.get('LAN_CHAT_LOCAL_GPU') == 'true' else None
+    return bool(model_id) and model_id == os.environ.get('LAN_CHAT_FAST_TITLE_MODEL', default)
 
 
 def configure_fast_title(payload):
     # Only the selected local provider supports this chat template option.
     options = payload.get('chat_template_kwargs') or {}
     payload['chat_template_kwargs'] = {**options, 'enable_thinking': False}
-    limit = payload.get('max_tokens')
-    payload['max_tokens'] = min(limit, 96) if isinstance(limit, int) and limit > 0 else 96
+    # Nano counts reasoning against the same budget as the final title.
+    nano = payload.get('model') == lan_models.NANO_MODEL
+    if nano:
+        payload['chat_template_kwargs']['reasoning_effort'] = 'low'
+    cap = 256 if nano else 96
+    for key in ('max_tokens', 'max_completion_tokens'):
+        limit = payload.get(key)
+        if isinstance(limit, int) and limit > 0:
+            cap = min(limit, cap)
+    payload['max_tokens'] = cap
+    # The OpenAI adapter gives this alias precedence when both are set.
+    if 'max_completion_tokens' in payload:
+        payload['max_completion_tokens'] = cap
 
 
 def clean(value):

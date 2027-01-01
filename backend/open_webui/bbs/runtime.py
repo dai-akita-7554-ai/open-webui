@@ -150,7 +150,7 @@ class Board:
 
         if resident in self.light_residents:
             # A foreground arrival cancels this visit and must wait for GPU release.
-            # self.generating stays false: no 122B request belongs to this visit.
+            # self.generating stays false: this visit never calls the primary model.
             ticket.exclusive = True
             if not await self.local.idle():
                 raise Busy
@@ -160,7 +160,7 @@ class Board:
                         raise Busy
                     return await complete(messages, schema, params)
 
-                draft = await minds.act(context, generate, tool, web)
+                draft = await minds.act(context, generate, tool, web, model=lightweight.MODEL)
         else:
             draft = await minds.act(context, self.complete, tool, web)
         if revoked.is_set():

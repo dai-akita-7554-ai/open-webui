@@ -47,8 +47,8 @@ async def _start(temp, socket):
     if any((load.get(key) or {}).get('free', 0) < limit * 1024**3 for key, limit in [('vram', 6), ('ram', 5)]):
         raise RuntimeError('Insufficient resources for BBS model')
     # Executables stay in the application installation even when the board moves.
-    engine = DATA_DIR.parent / 'engine' / 'llama-b12844'
-    cuda = DATA_DIR.parent / 'engine' / 'cudart-llama-b12844-bin-ubuntu-cuda-12.8-x64'
+    engine = DATA_DIR.parent / 'engine' / 'llama-b13802'
+    cuda = DATA_DIR.parent / 'engine' / 'cudart-llama-b13802-bin-ubuntu-cuda-12.8-x64'
     model = local_images.root() / 'weights' / 'z-encoder.gguf'
     spawn = asyncio.create_subprocess_exec(
         str(engine / 'llama-server'),
@@ -89,6 +89,7 @@ async def _start(temp, socket):
         '--offline',
         '--no-webui',
         '--no-slots',
+        '--no-chat-input-special',
         '--jinja',
         cwd=temp,
         env={'LD_LIBRARY_PATH': f'{engine}:{cuda}', 'HOME': temp, 'LANG': 'C.UTF-8', 'CUDA_CACHE_DISABLE': '1'},

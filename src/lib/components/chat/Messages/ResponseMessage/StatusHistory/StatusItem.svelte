@@ -8,6 +8,11 @@
 	export let status = null;
 	export let done = false;
 	export let clamp = true;
+
+	/** @param {{provider?: string} | null} item */
+	function searchProvider(item) {
+		return item?.provider ? ' · ' + item.provider : '';
+	}
 </script>
 
 {#if !status?.hidden}
@@ -56,7 +61,7 @@
 						? 'shimmer'
 						: ''} text-base-500 dark:text-base-500 text-[0.90625rem] line-clamp-1 text-wrap"
 				>
-					{$i18n.t(`Searching`)}
+					{$i18n.t(`Searching`)}{searchProvider(status)}
 				</div>
 
 				<div class=" flex gap-1 flex-wrap mt-2">

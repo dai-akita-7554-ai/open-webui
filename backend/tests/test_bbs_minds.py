@@ -72,6 +72,66 @@ class Population(unittest.TestCase):
 
 
 class Visit(unittest.IsolatedAsyncioTestCase):
+    async def test_model_limits_are_applied_after_sampling_without_rewriting_the_resident(self):
+        from open_webui.bbs.lightweight import MODEL as light
+        from open_webui.utils.lan_models import NANO_MODEL, QWEN_MODEL
+
+        for model, plan_limit, query_limit, query_temp, post_limits in (
+            (NANO_MODEL, 320, 160, 0.2, (256, 384, 640, 1408, 2304)),
+            (QWEN_MODEL, 192, 96, 0.6, (210, 280, 480, 1180, 2180)),
+            (light, 192, 96, 0.2, (210, 280, 480, 1180, 2180)),
+        ):
+            for length, limit in zip(minds._LENGTHS, post_limits, strict=True):
+                context = board()
+                profile = context['profile']
+                profile.update(length=length, temperature=[1.5, 3.0], mood=[1, 1], pace=0, top_p=[0.96, 0.98])
+                original = json.loads(json.dumps(profile))
+                complete = AsyncMock(side_effect=[{'query': ''}, decide('new'), DRAFT])
+                tool = AsyncMock()
+                with (
+                    self.subTest(model=model, length=length),
+                    patch.object(minds.news, 'consider', return_value=True),
+                    patch.object(minds.news, 'discovery', return_value=('news', None)),
+                    patch.object(minds.random, 'random', return_value=0.5),
+                ):
+                    await minds.act(context, complete, tool, True, model=model)
+                    query, plan, post = [c.args[2] for c in complete.await_args_list]
+                    self.assertEqual((query['max_tokens'], query['temperature']), (query_limit, query_temp))
+                    self.assertEqual(
+                        (plan['max_tokens'], plan['temperature']), (plan_limit, 0.2 if model == NANO_MODEL else 0.6)
+                    )
+                    self.assertEqual(post['max_tokens'], limit)
+                    self.assertAlmostEqual(post['temperature'], 1.275 if model == NANO_MODEL else 3.0)
+                    self.assertAlmostEqual(post['top_p'], 0.98)
+                    self.assertEqual(profile, original)
+                    tool.assert_not_awaited()
+
+    async def test_template_markers_never_reach_posts_or_search(self):
+        for marker in (
+            '[THINK]',
+            '[/INST]',
+            '[TOOL_RESULTS]',
+            '[TOOL_CALLS]',
+            '[MODEL_SETTINGS]',
+            '［ /system_prompt ］',
+            '[ARGS]',
+            '[CALL_ID]',
+            '<analysis>',
+            '</reasoning>',
+        ):
+            with self.subTest(marker=marker):
+                tool = AsyncMock(return_value={'items': []})
+                for action in ('web', 'search', 'semantic'):
+                    plan = decide(action, query='時計' + marker)
+                    with self.assertRaises(ValueError):
+                        await minds.act(board(), AsyncMock(return_value=plan), tool, True)
+                for field in DRAFT:
+                    complete = AsyncMock(side_effect=[decide('new'), DRAFT | {field: marker + '内容'}])
+                    with self.assertRaises(ValueError):
+                        await minds.act(board(), complete, tool, False)
+                tool.assert_not_awaited()
+        self.assertEqual(minds._field('[日記] 明日の予定', 40), '[日記] 明日の予定')
+
     async def test_exploration_is_optional_only_for_new_people_in_all_model_calls(self):
         people = minds.profiles()
         for i, profile in enumerate(people):
@@ -104,13 +164,15 @@ class Visit(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('web', choices(silent.await_args.args))
 
     async def test_first_post_without_web_and_no_leaked_state(self):
+        from open_webui.utils.lan_models import QWEN_MODEL
+
         context = board()
         profile = context['profile']
         profile.update(mood=[0.0, 1.0], pace=0.5, temperature=[0.75, 1.75], top_p=[0.9, 1.0])
         complete = AsyncMock(side_effect=[decide('new', number=1001), DRAFT])
         tool = AsyncMock()
         with patch.object(minds.random, 'random', return_value=0.5):
-            draft = await minds.act(context, complete, tool, False)
+            draft = await minds.act(context, complete, tool, False, model=QWEN_MODEL)
         self.assertEqual(draft, dict(DRAFT, thread_id=None))
         self.assertEqual(profile['mood'], [0.25, 0.75])
         plan, write = [args.args for args in complete.await_args_list]
@@ -212,6 +274,10 @@ class Visit(unittest.IsolatedAsyncioTestCase):
             decide('reply', 12, 1),
             decide('reply', 12, 999),
             decide('reply', 12, True),
+            {'action': 'skip'},
+            decide('skip', query=None),
+            decide('skip', thread=False),
+            decide('skip', number='0'),
             decide('schedule'),
             dict(decide('search', query='x'), owner='other'),
             decide('search', query=''),

@@ -73,6 +73,34 @@ class LoopbackTests(unittest.IsolatedAsyncioTestCase):
             await self.client.embed('本文')
         self.assertEqual(self.calls[-1][0], '/v1/embeddings')
 
+    async def test_nano_uses_low_effort_and_never_returns_internal_markers(self):
+        from open_webui.utils.lan_models import MAIN_MODEL, NANO_MODEL, QWEN_MODEL
+
+        self.assertEqual(local.MODEL, MAIN_MODEL)
+        self.assertEqual(local.EMBED_MODEL, 'Qwen3-Embedding-0.6B')
+        row = dict(finish_reason='stop', message=dict(content='{"query":"星"}', reasoning_content='[THINK]'))
+        self.response = {'choices': [row]}
+        arguments = ([dict(role='user', content='掲示板')], {}, {'max_tokens': 160})
+        for model, expected in (
+            (QWEN_MODEL, {'enable_thinking': False}),
+            (NANO_MODEL, {'enable_thinking': False, 'reasoning_effort': 'low'}),
+        ):
+            with patch.object(local, 'MODEL', model):
+                self.assertEqual(await self.client.complete(*arguments), {'query': '星'})
+                payload = self.calls[-1][1]
+                self.assertEqual(payload['model'], model)
+                self.assertEqual(payload['chat_template_kwargs'], expected)
+                self.assertEqual(payload['max_tokens'], 160)
+                self.assertEqual(arguments[-1], {'max_tokens': 160})
+                if model == NANO_MODEL:
+                    self.assertEqual(payload['reasoning_budget_tokens'], 0)
+                else:
+                    self.assertNotIn('reasoning_budget_tokens', payload)
+        for marker in ('[THINK]', '[INST]', '[TOOL_RESULTS]', '［ＡＲＧＳ］'):
+            row['message']['content'] = json.dumps({'query': marker})
+            with self.assertRaises(ValueError):
+                await self.client.complete(*arguments)
+
     async def test_no_tool_execution_incomplete_output_or_redirect(self):
         expected = {'action': 'skip'}
         row = dict(finish_reason='stop', message=dict(content=json.dumps(expected)))

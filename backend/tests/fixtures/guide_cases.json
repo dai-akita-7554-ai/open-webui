@@ -368,5 +368,13 @@
   {"id": 367, "question": "DOIとは何ですか？", "topic": null, "mode": "normal"},
   {"id": 368, "question": "このチャットでDOIから論文を取得して要点を説明してください。", "topic": null, "mode": "normal"},
   {"id": 369, "question": "添付論文の参考文献を取得してください。", "topic": null, "mode": "normal"},
-  {"id": 370, "question": "このチャットで添付したPDFのDOIを使って原著を比較してください。", "topic": null, "mode": "normal"}
+  {"id": 370, "question": "このチャットで添付したPDFのDOIを使って原著を比較してください。", "topic": null, "mode": "normal"},
+  {"id": 371, "question": "このチャットでWeb検索の送信先を確認するには？", "topic": "privacy", "mode": "direct"},
+  {"id": 372, "question": "この画面でWeb検索を使うと検索語はどこに送られますか？", "topic": "web", "mode": "direct"},
+  {"id": 373, "question": "TavilyとDuckDuckGoの検索結果の違いを調べて", "topic": null, "mode": "normal"},
+  {"id": 374, "question": "Web検索の結果を並べ替えるコードを書いて", "topic": null, "mode": "normal"},
+  {"id": 375, "question": "このチャットでモデルを変更するには？", "topic": "model", "mode": "direct"},
+  {"id": 376, "question": "この画面でモデルを選ぶ方法は？", "topic": "model", "mode": "direct"},
+  {"id": 377, "question": "機械学習でモデルを選ぶ方法を解説して", "topic": null, "mode": "normal"},
+  {"id": 378, "question": "言語モデルを変更して速度を比較する実験を設計して", "topic": null, "mode": "normal"}
 ]
