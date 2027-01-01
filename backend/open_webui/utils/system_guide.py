@@ -102,6 +102,12 @@ MAKAI_HELP = re.compile(
     r'(?:開|読|見|書|投稿|コメント|返信|更新|管理|ログイン).{0,10}'
     r'(?:には|方法|手順|仕方|たい|でき|可能|どうすれ|どうしたら|けない|めない|られない|必要|許可|上限)'
 )
+LAB_HELP = re.compile(
+    r'入口|入り口|使い方|開き方|見方|読み方|探し方|公開範囲|閲覧権限|どこ(?:から|にある|です|[?。]|$)|'
+    r'(?:どこで|どう(?:やって)?|誰が|誰でも)(?:使|開|見|読|探|閲覧|検索|アクセス)|'
+    r'(?:開[くけき]|見|読[みむめ]|閲覧|アクセス|利用|ログイン|探す|検索|絞り込|並べ替|アップロード|コメント)'
+    r'.{0,8}(?:には|方法|手順|たい|でき|可能|ますか|ない|必要)'
+)
 AUTHORITATIVE = {'migration', 'recovery', 'privacy', 'approval', 'admin', 'lock', 'share', 'remove_file', 'bbs'}
 
 
@@ -138,7 +144,7 @@ def best_article(q):
     # Prefer the longest matching label, never append an unrelated second article.
     scores = {}
     for key, terms in TERMS.items():
-        if key in ('overview', 'lock', 'bbs', 'makai', 'local_image', 'pdf'):
+        if key in ('overview', 'lock', 'bbs', 'makai', 'lab', 'local_image', 'pdf'):
             continue
         matches = [term for term in terms if term in q]
         if matches:
@@ -196,6 +202,10 @@ def retrieve(question, *, has_attachments=False):
             intent = 'web'
         elif not intent and (pdf_command or (PDF_HELP.search(q) and HOW.search(q))):
             intent = 'pdf'
+        elif (any(term in q for term in TERMS['lab']) or re.match(r'^/lab(?![a-z0-9_/-])', q)) and (
+            command or LAB_HELP.search(q)
+        ):
+            intent = 'lab'
         elif any(term in q for term in TERMS['makai']) and (command or MAKAI_HELP.search(q)):
             intent = 'makai'
         elif re.search(r'画像(?:を生成|生成)(?:する|の|を|は|が|って)?(?:には|使い方|手順|ボタン|アイコン|どこ|でき|したい|方法|モデル|上限|サイズ)', q) or (
@@ -490,7 +500,7 @@ async def chat_guide(user, form, metadata):
     # Match account help before requesting any shared documents, as in vault chat.
     if query := listing_question(form, metadata):
         topics, direct = retrieve(question, has_attachments=bool(files))
-        if direct and topics in (('privacy',), ('bbs',), ('makai',), ('local_image',)):
+        if direct and topics in (('privacy',), ('bbs',), ('makai',), ('lab',), ('local_image',)):
             return await articles(user, topics), ''
         result = await esa_search.lookup(user, query, details=True)
         if result.answer:

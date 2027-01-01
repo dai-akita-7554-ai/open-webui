@@ -107,7 +107,7 @@
 	};
 
 	/** @param {string | null} id */
-	const publicPage = (id) => id === '/bbs' || id === '/makai';
+	const publicPage = (id) => id === '/bbs' || id === '/makai' || id === '/lab';
 
 	// handle frontend updates (https://svelte.dev/docs/kit/configuration#version)
 	beforeNavigate(async ({ willUnload, from, to, cancel }) => {
@@ -978,7 +978,7 @@
 	};
 
 	onMount(async () => {
-		// Public board tabs never restore a chat session, open its socket or fetch account settings.
+		// Public tabs never restore a chat session, open its socket or fetch account settings.
 		if (publicPage($page.route.id)) {
 			await initI18n();
 			document.getElementById('splash-screen')?.remove();

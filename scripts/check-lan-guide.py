@@ -19,6 +19,7 @@ from pathlib import Path
 import httpx
 from playwright.sync_api import expect, sync_playwright
 
+from check_lab import check_lab, seed_lab
 from check_local_images import mock_local_images
 from check_writing import check_writing, check_writing_migration, setup_vault, writing_response
 
@@ -368,6 +369,9 @@ def staging_server(stage):
                     assert 'lan_chat_model' not in public
                     features = public['features']
                     assert features['bbs'] and features['browser_session_idle_timeout'] == -1
+                    assert not features['lab']
+                    seed_lab(env['HOME'])
+                    assert client.get('/api/config').raise_for_status().json()['features']['lab']
                     assert not client.get('/api/v1/bbs/threads').raise_for_status().json()['items']
                     assert client.get('/api/v1/bbs/admin').status_code in (401, 403)
                     assert client.get('/api/v1/makai/admin').status_code in (401, 403)
@@ -466,6 +470,7 @@ def test_load(page, encrypted):
     expect(panel).to_be_visible()
     expect(panel.get_by_test_id('bbs-link')).to_be_visible()
     expect(panel.get_by_test_id('makai-link')).to_be_visible()
+    expect(panel.get_by_test_id('lab-link')).to_be_visible()
     expect(panel.get_by_test_id('makai-link')).to_have_text('魔界ブログ')
     box = panel.bounding_box()
     assert box['x'] >= 0 and box['x'] + box['width'] <= 390
@@ -704,6 +709,7 @@ def test_bbs_login_link(browser, url):
     username.fill('guest')
     link = page.get_by_test_id('bbs-login-link')
     blog = page.get_by_test_id('makai-login-link')
+    lab = page.get_by_test_id('lab-login-link')
     expect(link).to_have_text('Welcome to the Matrix')
     expect(link).to_have_attribute('href', '/bbs')
     expect(link).to_have_attribute('target', '_blank')
@@ -713,6 +719,8 @@ def test_bbs_login_link(browser, url):
         expect(link).to_be_visible()
         expect(link).to_be_in_viewport(ratio=1)
         expect(blog).to_be_in_viewport(ratio=1)
+        expect(lab).to_be_in_viewport(ratio=1)
+        assert lab.bounding_box()['x'] > blog.bounding_box()['x']
         assert blog.bounding_box()['x'] > link.bounding_box()['x']
         form = page.locator('#auth-login-card form').bounding_box()
         assert link.bounding_box()['y'] >= form['y'] + form['height']
@@ -726,12 +734,18 @@ def test_bbs_login_link(browser, url):
     assert page.evaluate('localStorage.getItem("token")') is None
     config = page.request.get(url + '/api/config').json()
     test_makai(page)
+    check_lab(page)
     config['features']['bbs'] = False
     page.route('**/api/config', lambda route: route.fulfill(json=config))
     page.reload(wait_until='domcontentloaded')
     expect(username).to_be_visible()
     expect(link).to_have_count(0)
     expect(blog).to_have_count(0)
+    expect(lab).to_be_visible()
+    config['features']['lab'] = False
+    page.reload(wait_until='domcontentloaded')
+    expect(username).to_be_visible()
+    expect(lab).to_have_count(0)
     page.context.close()
     print('PASS: desktop and mobile guest BBS and blog links on sign-in, hidden when disabled', flush=True)
 
@@ -1804,6 +1818,7 @@ def exercise(browser, url, admin, bbs_admin, encrypted):
         raise RuntimeError('Unexpected tab icon dimensions')
 
     test_load(page, encrypted)
+    check_lab(page, encrypted)
     test_makai(page, encrypted)
     test_bbs(page, url, bbs_admin, user, encrypted)
     check_images()

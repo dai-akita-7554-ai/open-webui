@@ -132,6 +132,18 @@ class AnswerTests(unittest.IsolatedAsyncioTestCase):
             for fragment in ('承認済み', '60秒', 'メモリだけ', '全利用者の合計', '会話には影響しません'):
                 self.assertIn(fragment, text)
 
+    async def test_public_lab(self):
+        self.permissions.clear()
+        for self.user.encrypted_storage in (False, True):
+            text = await self.answer('Local LLM Labの閲覧にログインは必要ですか？')
+            self.assertEqual(text, await self.answer('/help /lab'))
+            self.assertEqual(text, await self.answer('魔界ブログの隣のLocal LLM Labの使い方は？'))
+            for phrase in (
+                'ログイン画面', '魔界ブログ', '別のタブ', '波形アイコン', '/lab', 'ログインなし',
+                'モデル名', 'カテゴリー', '古い順', 'HTML', 'PDF', '閲覧専用', 'GitHub',
+            ):
+                self.assertIn(phrase, text)
+
     async def test_makai_and_local_images(self):
         self.permissions['chat']['file_upload'] = True
         self.permissions['features']['image_generation'] = True

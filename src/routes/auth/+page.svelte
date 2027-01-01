@@ -754,7 +754,7 @@
 							</div>
 						{/if}
 					</div>
-					{#if $config?.features?.bbs && mode !== 'signup'}
+					{#if ($config?.features?.bbs || $config?.features?.lab) && mode !== 'signup'}
 						<CommunityLinks login placement="flex mt-4 self-center py-2 leading-4" />
 					{/if}
 				{/if}

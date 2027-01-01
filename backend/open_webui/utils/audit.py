@@ -296,8 +296,11 @@ class AuditLoggingMiddleware:
         if request.method not in self.audited_methods:
             return True
 
-        # Board requests must not pair the session with plaintext posts or search results.
-        if request.scope['path'].startswith(('/ws/socket.io', '/api/v1/bbs/', '/api/v1/makai/', '/api/v1/vault/local-images')):
+        # Public pages must not pair a session with posts, searches or report contents.
+        path = request.scope['path']
+        if path == '/api/v1/lab' or path.startswith(
+            ('/ws/socket.io', '/api/v1/bbs/', '/api/v1/makai/', '/api/v1/lab/', '/api/v1/vault/local-images')
+        ):
             return True
 
         path = request.url.path.lower()

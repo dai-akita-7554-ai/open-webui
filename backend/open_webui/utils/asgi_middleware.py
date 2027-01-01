@@ -154,6 +154,7 @@ class AppHTTPMiddleware:
     def _send_with_headers(self, send: Send, start_time: float, path: str) -> Send:
         # An artifact's page sets its own policy, and is always framed by a page without an origin.
         is_artifact_page = path.startswith('/api/v1/artifacts/view/')
+        is_lab = path == '/api/v1/lab' or path.startswith('/api/v1/lab/')
 
         async def send_with_headers(message: Message) -> None:
             if message['type'] == 'http.response.start':
@@ -161,6 +162,11 @@ class AppHTTPMiddleware:
                 headers['X-Process-Time'] = f'{time.monotonic() - start_time:.6f}'
                 for key, value in self._security_headers:
                     if is_artifact_page and (key in headers or key == 'X-Frame-Options'):
+                        continue
+                    # Keep the archive's no-store, no-referrer and same-origin restrictions.
+                    if is_lab and key in headers and key in {
+                        'Cache-Control', 'Referrer-Policy', 'Cross-Origin-Resource-Policy'
+                    }:
                         continue
                     if key == 'Content-Security-Policy':
                         headers.append(key, value)

@@ -634,6 +634,7 @@ type Config = {
 		enable_system_load?: boolean;
 		bbs?: boolean;
 		makai?: boolean;
+		lab?: boolean;
 		enable_signup: boolean;
 		enable_signup_password_confirmation: boolean;
 		enable_login_form: boolean;

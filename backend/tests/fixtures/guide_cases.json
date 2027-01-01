@@ -376,5 +376,13 @@
   {"id": 375, "question": "このチャットでモデルを変更するには？", "topic": "model", "mode": "direct"},
   {"id": 376, "question": "この画面でモデルを選ぶ方法は？", "topic": "model", "mode": "direct"},
   {"id": 377, "question": "機械学習でモデルを選ぶ方法を解説して", "topic": null, "mode": "normal"},
-  {"id": 378, "question": "言語モデルを変更して速度を比較する実験を設計して", "topic": null, "mode": "normal"}
+  {"id": 378, "question": "言語モデルを変更して速度を比較する実験を設計して", "topic": null, "mode": "normal"},
+  {"id": 379, "question": "Local LLM Labはどこから開けますか？", "topic": "lab", "mode": "direct"},
+  {"id": 380, "question": "ローカルLLMラボでモデル名からレポートを探すには？", "topic": "lab", "mode": "direct"},
+  {"id": 381, "question": "ログインしなくてもLocal LLM Labの検証結果は読めますか？", "topic": "lab", "mode": "direct"},
+  {"id": 382, "question": "Local LLM Labのレポートをカテゴリーで絞り込む方法は？", "topic": "lab", "mode": "direct"},
+  {"id": 383, "question": "Local LLM Labの比較結果を要約してください", "topic": null, "mode": "normal"},
+  {"id": 384, "question": "Local LLM Labのレポートで一番速かったモデルはどれ？", "topic": null, "mode": "normal"},
+  {"id": 385, "question": "ローカルLLMラボの実験条件は妥当ですか？", "topic": null, "mode": "normal"},
+  {"id": 386, "question": "Local LLM Labで回答を読み比べて違いを説明して", "topic": null, "mode": "normal"}
 ]

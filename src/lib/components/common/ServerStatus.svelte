@@ -7,7 +7,7 @@
 </script>
 
 {#snippet entrance(placement: string)}
-	{#if $config?.features?.bbs}
+	{#if $config?.features?.bbs || $config?.features?.lab}
 		<CommunityLinks {placement} />
 	{/if}
 {/snippet}

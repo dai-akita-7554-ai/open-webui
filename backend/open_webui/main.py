@@ -817,7 +817,7 @@ app.include_router(retrieval.router, prefix='/api/v1/retrieval', tags=['retrieva
 app.include_router(configs.router, prefix='/api/v1/configs', tags=['configs'])
 
 from open_webui.env import UVICORN_WORKERS, REDIS_URL
-from open_webui.routers import bbs, makai, tether, vault, writing
+from open_webui.routers import bbs, lab, makai, tether, vault, writing
 
 app.include_router(tether.router, prefix='/api/v1/tether', tags=['tether'])
 app.include_router(auths.router, prefix='/api/v1/auths', tags=['auths'])
@@ -830,6 +830,7 @@ app.include_router(apps.router, prefix='/api/v1/apps', tags=['apps'])
 app.include_router(channels.router, prefix='/api/v1/channels', tags=['channels'])
 app.include_router(bbs.router, prefix='/api/v1/bbs', tags=['bbs'])
 app.include_router(makai.router, prefix='/api/v1/makai', tags=['makai'])
+app.include_router(lab.router, prefix='/api/v1/lab', tags=['lab'])
 app.include_router(vault.router, prefix='/api/v1/vault', tags=['vault'])
 app.include_router(writing.router, prefix='/api/v1/vault/writing', tags=['vault'])
 app.include_router(chats.router, prefix='/api/v1/chats', tags=['chats'])
@@ -2599,6 +2600,7 @@ async def get_app_config(request: Request):
             'auth': WEBUI_AUTH,
             'bbs': getattr(app.state, 'bbs', None) is not None,
             'makai': getattr(getattr(app.state, 'bbs', None), 'makai', None) is not None,
+            'lab': await lab.enabled(),
             'auth_trusted_header': bool(WEBUI_AUTH_TRUSTED_EMAIL_HEADER),
             'enable_signup_password_confirmation': ENABLE_SIGNUP_PASSWORD_CONFIRMATION,
             'enable_ldap': config.get('ldap.enable'),
